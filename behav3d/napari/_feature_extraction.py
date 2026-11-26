@@ -940,19 +940,13 @@ class CellTypeFeaturePanel(QWidget):
         contact_help = make_help_row(
             self.contact_threshold,
             "Contact Threshold",
-            "Distance used to decide whether two cell segments are 'in "
-            "contact'.\n\n"
-            "Entered in the unit selected above (µm by default; contact "
-            "distance is computed in real (µm) space using the sample's "
-            "voxel spacing, so pixel-entered values are converted to µm "
-            "before use).\n\n"
-            "A distance transform (using real voxel spacing) is computed "
-            "around each segment's border; any other segment "
-            "found within this distance sets '{type}_contact_on_distance' "
-            "= True and adds its TrackID to 'touching_{type}s'.\n\n"
-            "This value also defines what counts as 'in contact' for the "
-            "Organoid Invasiveness calculation and for the Active Killing "
-            "contact/target matching.",
+            "How close two cells must be to count as 'in contact'.\n\n"
+            "0 = the cells touch (or overlap). This is the minimum: touching "
+            "cells always count.\n\n"
+            "A higher value also counts cells that are close but not touching, "
+            "up to that extra distance.\n\n"
+            "The same setting is used for Organoid Invasiveness and Active "
+            "Killing.",
         )
         contact_row.addLayout(contact_help)
         self._contact_unit_mgr.register(
@@ -965,34 +959,20 @@ class CellTypeFeaturePanel(QWidget):
         if self.category == "immune" and "invasiveness" in self.feature_checks:
             inv_cb = self.feature_checks["invasiveness"]
             inv_cb.setToolTip(
-                "Percentage (0-100%) of the immune cell's boundary voxels that lie "
-                "within the Contact Threshold of an organoid, at each timepoint. "
-                "Requires both immune segments and organoid masks, and Contact."
+                "How much of the immune cell's surface is in contact with an "
+                "organoid (0-100%), at each timepoint. Needs Contact enabled."
             )
             contact_row.addWidget(inv_cb)
             contact_row.addWidget(HelpButton(
                 "Organoid Invasiveness (Advanced)",
-                "Per-timepoint measure of how much of this immune cell's surface\n"
-                "is engaged with an organoid, not a voxel count inside the mask.\n\n"
-                "The cell's 'surface' is its own outermost voxels (its segment\n"
-                "minus a one-voxel erosion). The share of those surface voxels that\n"
-                "lie within the Contact Threshold distance of an organoid segment\n"
-                "gives '{organoid}_invasiveness_perc'. It is always between 0 and\n"
-                "100% and uses the same distance as '{organoid}_contact_on_distance',\n"
-                "so a cell with no contact scores 0%.\n\n"
-                "A Contact Threshold of 0 counts only surface voxels that overlap\n"
-                "the organoid segment. A larger threshold also counts voxels that\n"
-                "are merely close to an organoid, so the percentage rises with the\n"
-                "threshold. Choose it with that in mind.\n\n"
-                "'{organoid}_invasiveness' (bool) is True when that percentage is\n"
-                "≥ 50%. 'any_org_invasiveness[_perc]' aggregates across all\n"
-                "organoid types (max / any).\n\n"
-                "Requires both immune segments and organoid masks; only available "
-                "when Contact is enabled.\n\n"
-                "Features extracted with earlier versions used a different surface\n"
-                "definition and could exceed 100%. Re-run them with Overwrite to\n"
-                "regenerate the combined table. Stale per-sample contact files are\n"
-                "recomputed automatically when this option is checked."
+                "How much of each immune cell's surface is in contact with an\n"
+                "organoid, as a percentage (0-100%), at each timepoint.\n\n"
+                "0% = not touching any organoid. 100% = fully surrounded by\n"
+                "organoid. A cell counts as invasive at 50% or more.\n\n"
+                "'In contact' follows the Contact Threshold: at 0 only surface\n"
+                "touching or inside the organoid counts; a higher value also counts surface\n"
+                "that is close to it, so the percentage goes up.\n\n"
+                "Needs immune cells and organoid masks, and Contact enabled."
             ))
         contact_row.addStretch()
 
@@ -2962,15 +2942,14 @@ class ActiveKillingPanel(QWidget):
             make_help_row(
                 self.contact_column_combo,
                 "Contact Column",
-                "Which per-target-type column decides when a contact event starts/ends:\n\n"
-                "  contact              - pixel/mask adjacency (segments within ~1.73 px);\n"
-                "                         the target must also be within the Feature\n"
-                "                         Extraction Contact Threshold, as the touched-\n"
-                "                         target list is distance-based. Original behavior.\n"
-                "  contact_on_distance  - real (µm) distance-based contact, using the\n"
-                "                         Contact Threshold configured in Feature\n"
-                "                         Extraction. Matches the distance-based matching\n"
-                "                         already used to identify which target was touched.\n\n"
+                "Which per-target-type column decides when a contact event starts/ends.\n\n"
+                "With current Feature Extraction both columns are identical: touching\n"
+                "(1-voxel ring) plus the extra Contact Threshold, the same definition\n"
+                "used to identify which target was touched.\n\n"
+                "The choice only matters for contact files made with older versions:\n"
+                "  contact              - old pixel/mask adjacency (within ~1.73 px).\n"
+                "  contact_on_distance  - old µm distance rule (overlap only at 0 µm).\n"
+                "Re-running Feature Extraction recomputes them with the new definition.\n\n"
                 "Only affects the contact-event gate (start/end/duration); which touched\n"
                 "target is evaluated for killing is unaffected by this setting.",
             ),

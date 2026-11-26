@@ -33,20 +33,21 @@ Flly flexible - works with ANY cell types defined in metadata using prefixes:
 -------------------------------------
 
 DYNAMIC CONTACT FEATURES (generated for ALL cell types in metadata):
-- {cell_type}_contact               (bool) - Pixel-based contact (1.73 diagonal)
-- {cell_type}_contact_on_distance   (bool) - Real distance-based contact
+- {cell_type}_contact               (bool) - Alias of {cell_type}_contact_on_distance (kept for older analyses)
+- {cell_type}_contact_on_distance   (bool) - Touching (1-voxel ring) or within the extra Contact Threshold
 - touching_{cell_type}s             (str)  - Comma-separated TrackIDs
-- any_organoid_contact              (bool) - Any organoid-type pixel-based contact
-- any_organoid_contact_on_distance  (bool) - Any organoid-type real distance-based contact
-- any_immune_cell_contact           (bool) - Any immune-type pixel-based contact
-- any_immune_cell_contact_on_distance (bool) - Any immune-type real distance-based contact
+- any_organoid_contact              (bool) - Alias of any_organoid_contact_on_distance
+- any_organoid_contact_on_distance  (bool) - Any organoid-type contact
+- any_immune_cell_contact           (bool) - Alias of any_immune_cell_contact_on_distance
+- any_immune_cell_contact_on_distance (bool) - Any immune-type contact
 - active_{cell_type}_contact        (bool) - Active interaction (works for any cell type)
 
 INVASIVENESS FEATURES (immune vs organoids):
 - {org_type}_invasiveness           (bool) - True if >= 50% surface in contact
-- {org_type}_invasiveness_perc      (float) - Percentage (0-100) of the cell's boundary voxels within
-                                               contact_threshold of an organoid (same contact definition
-                                               as {org_type}_contact_on_distance)
+- {org_type}_invasiveness_perc      (float) - Percentage (0-100) of the cell's boundary voxels in contact
+                                               with an organoid (overlapping it, touching it, or within the
+                                               extra Contact Threshold; same contact definition as
+                                               {org_type}_contact_on_distance)
 - any_org_invasiveness              (bool) - True if invasive against any organoid type
 - any_org_invasiveness_perc         (float) - Max invasiveness percentage across organoid types
 
@@ -79,16 +80,22 @@ DEATH FEATURES:
 ------ CONTACT FEATURE DETAILS ------
 -------------------------------------
 
+### {cell_type}_contact_on_distance
+- True/False
+The segment's contact zone is the segment grown by one voxel along every axis
+(26-neighbours: face, edge and corner), plus everything within "contact_threshold"
+µm (physical spacing) of that ring. Any other segment in the zone counts as
+contacting, so touching masks always count, as do overlapping ones. The one-voxel
+ring follows the voxel size per axis (e.g. 0.5 µm in XY and 4 µm in Z), and the
+Contact Threshold is extra reach on top of it (0 = touching).
+
+Before CONTACT_VERSION 2 the threshold was measured from the mask itself, so a
+threshold of 0 µm only detected overlapping masks.
+
 ### {cell_type}_contact
 - True/False
-Per segment, uses a pixel-based threshold (1.73 = diagonal distance) without
-physical spacing. More lenient threshold for pixel-touching.
-
-### {cell_type}_contact_on_distance  
-- True/False
-Creates a ZYX cutout with extended range around the segment border and
-calculates a distance transform using physical spacing (µm). Any other cell
-within "contact_threshold" µm counts as contacting.
+Alias of {cell_type}_contact_on_distance. It used to be a separate voxel-based rule
+(segments within 1.73 voxels); it is kept so older analyses and configs still work.
 
 ### touching_{cell_type}s
 - String (comma-separated TrackIDs)
@@ -165,7 +172,13 @@ import pandas as pd
 import warnings
 import json
 
-from scipy.ndimage import binary_erosion, distance_transform_edt, find_objects
+from scipy.ndimage import (
+    binary_dilation,
+    binary_erosion,
+    distance_transform_edt,
+    find_objects,
+    generate_binary_structure,
+)
 from scipy.spatial.distance import cdist
 
 from skimage.measure import regionprops_table
@@ -1066,7 +1079,9 @@ def calculate_image_based_track_features(
         
     if "contact" in features_choice:
         print(f"{get_current_time()} - Calculating contacts between {cell_type} and all other cell types...")
-        print(f"Using a contact threshold of {contact_threshold} um")
+        print(
+            f"Contact = touching (1-voxel ring) + {contact_threshold} um extra Contact Threshold"
+        )
         # Calculate contacts dynamically for all cell types found in metadata
         # The resulting DataFrame will have columns for ALL cell types (e.g., organoid1_contact, macro_contact, etc.)
         
@@ -1686,23 +1701,59 @@ def calculate_cell_distance(
 # Bump when the invasiveness definition changes. Contact CSVs written with an older
 # version are recomputed when invasiveness is requested.
 # 3: invasiveness cutout has at least 1 voxel of margin (see _invasiveness_slicer).
-INVASIVENESS_VERSION = 3
+# 4: a surface voxel counts when it lies in the organoid's contact zone (see _contact_zone),
+#    so voxels touching the organoid count, not only overlapping ones.
+INVASIVENESS_VERSION = 4
+
+# Bump when the contact definition changes. Contact CSVs written with an older version
+# (or without a metadata sidecar) are recomputed.
+# 2: contact zone = 1-voxel 26-neighbour ring + Contact Threshold extra um (see _contact_zone).
+#    Before, a threshold of 0 um only detected overlapping masks.
+CONTACT_VERSION = 2
+
+# 3x3x3 structuring element: face, edge and corner neighbours (26-connectivity).
+_CONTACT_RING_STRUCTURE = generate_binary_structure(3, 3)
+
+
+def _contact_zone(mask, sampling, extra_um):
+    """
+    Voxels that count as 'in contact' with ``mask``.
+
+    The mask grown by one voxel along every axis (26-neighbours, so face, edge and corner
+    neighbours), plus everything within ``extra_um`` um (physical spacing) of that ring.
+    Growing by one voxel per axis keeps the minimum reach at exactly one voxel even when the
+    voxels are anisotropic (e.g. 0.5 um in XY and 4 um in Z). The mask itself is part of the
+    zone, so overlapping segments are always in contact too.
+    """
+    zone = binary_dilation(mask, structure=_CONTACT_RING_STRUCTURE)
+    if extra_um > 0:
+        zone |= distance_transform_edt(~zone, sampling=sampling) <= extra_um
+    return zone
+
+
+def _contact_cutout_margin(contact_threshold, element_size):
+    """Cutout margin (voxels) along one axis: the 1-voxel ring plus room for the extra um."""
+    return 1 + 2 * math.ceil(contact_threshold / element_size)
 
 
 def _surface_contact_percentage(cell_mask, org_cutout, sampling, contact_threshold):
     """
-    Percentage (0-100) of a cell's boundary voxels within contact_threshold um of an organoid.
+    Percentage (0-100) of a cell's boundary voxels that are in contact with an organoid.
+
+    A surface voxel is in contact when it lies in the organoid's contact zone
+    (_contact_zone): inside the organoid, one of its 26 neighbours, or within
+    ``contact_threshold`` um of that. Each surface voxel counts once. This is the same
+    contact definition as {org}_contact_on_distance.
 
     The surface is the cell's own outermost voxels. border_value=1 stops a cell clipped by the
-    cutout border from getting a spurious surface there. Distances use physical spacing, so a
-    voxel counts as in contact exactly when the contact check on distance would.
+    cutout border from getting a spurious surface there.
     """
     surface = cell_mask & ~binary_erosion(cell_mask, border_value=1)
     n_surface = np.count_nonzero(surface)
     if n_surface == 0 or not np.any(org_cutout):
         return 0.0
-    d_org = distance_transform_edt(org_cutout == 0, sampling=sampling)
-    return 100.0 * np.count_nonzero(d_org[surface] <= contact_threshold) / n_surface
+    org_zone = _contact_zone(org_cutout != 0, sampling, contact_threshold)
+    return 100.0 * np.count_nonzero(org_zone[surface]) / n_surface
 
 
 def _invasiveness_slicer(lo, hi, ext, shape):
@@ -1710,13 +1761,11 @@ def _invasiveness_slicer(lo, hi, ext, shape):
     Cutout for the invasiveness of one cell: its bounding box (``lo``/``hi``, inclusive)
     grown by ``ext`` voxels per axis, but by at least 1 voxel.
 
-    The contact cutout uses no margin at a Contact Threshold of 0 um, so the cell then
-    touches the cutout border on every side and border_value=1 in
-    _surface_contact_percentage drops every surface voxel on its bounding-box faces. A
-    cell that fills its bounding box (e.g. a small blocky segment) is left with no surface
-    and reads 0 % even when fully engulfed, and partly embedded cells shift by a few
-    points. With the 1-voxel margin only the true image border is excluded. For
-    thresholds > 0 the margin is already >= 2 voxels, so nothing changes there.
+    Without a margin the cell touches the cutout border on every side and border_value=1
+    in _surface_contact_percentage drops every surface voxel on its bounding-box faces, so
+    a cell that fills its bounding box would read 0 % even when fully engulfed. With at
+    least 1 voxel of margin only the true image border is excluded. The contact cutout
+    margin (_contact_cutout_margin) is always >= 1 voxel, so the floor is a safeguard.
     """
     return tuple(
         slice(max(0, l - max(1, e)), min(n, h + max(1, e) + 1))
@@ -1731,6 +1780,7 @@ def _contact_cache_meta_path(csv_path):
 def _write_contact_cache_meta(csv_path, contact_threshold, has_invasiveness):
     meta = {
         "contact_threshold": float(contact_threshold),
+        "contact_version": CONTACT_VERSION,
         "invasiveness_version": INVASIVENESS_VERSION,
         "has_invasiveness": bool(has_invasiveness),
     }
@@ -1742,19 +1792,20 @@ def _contact_cache_status(csv_path, contact_threshold, want_invasiveness):
     """
     Return (usable, reason) for an existing contact CSV.
 
-    A CSV without a sidecar was written by an older version. It is only recomputed when
-    invasiveness is requested, so existing contact data is not redone otherwise.
+    A CSV without a sidecar, or with an older contact definition (CONTACT_VERSION), was
+    written by an older version and is recomputed: before CONTACT_VERSION 2 a Contact
+    Threshold of 0 um only detected overlapping masks.
     """
     meta_path = _contact_cache_meta_path(csv_path)
     if not meta_path.exists():
-        if want_invasiveness:
-            return False, "no metadata sidecar (written by an older version)"
-        return True, None
+        return False, "no metadata sidecar (written by an older version)"
     try:
         with open(meta_path) as fh:
             meta = json.load(fh)
     except (OSError, ValueError):
         return False, "unreadable metadata sidecar"
+    if meta.get("contact_version") != CONTACT_VERSION:
+        return False, "contact definition changed (touching masks now count, not only overlap)"
     if not math.isclose(float(meta.get("contact_threshold", float("nan"))), float(contact_threshold)):
         return False, f"contact threshold changed to {contact_threshold} um"
     if want_invasiveness and meta.get("invasiveness_version") != INVASIVENESS_VERSION:
@@ -1827,118 +1878,59 @@ def _calculate_contact_single_timepoint(args):
         min_z, min_y, min_x = seg_locs.min(axis=0)
         max_z, max_y, max_x = seg_locs.max(axis=0)
         
-        z_ext = 2 * math.ceil(contact_threshold / element_size_z)
-        y_ext = 2 * math.ceil(contact_threshold / element_size_y)
-        x_ext = 2 * math.ceil(contact_threshold / element_size_x)
-        
+        z_ext = _contact_cutout_margin(contact_threshold, element_size_z)
+        y_ext = _contact_cutout_margin(contact_threshold, element_size_y)
+        x_ext = _contact_cutout_margin(contact_threshold, element_size_x)
+
         slicer = (
             slice(max(0, min_z - z_ext), min(stack_max_z, max_z + z_ext + 1)),
             slice(max(0, min_y - y_ext), min(stack_max_y, max_y + y_ext + 1)),
             slice(max(0, min_x - x_ext), min(stack_max_x, max_x + x_ext + 1))
         )
-        
+
         seg_cutout = current_segments[slicer]
-        
-        real_distances = distance_transform_edt(
-            seg_cutout != segment_id,
-            sampling=[element_size_z, element_size_y, element_size_x]
+        # One contact definition: the cell's 1-voxel (26-neighbour) ring plus the extra
+        # Contact Threshold um. '{type}_contact' is kept as an alias of
+        # '{type}_contact_on_distance' for older analyses and configs.
+        zone = _contact_zone(
+            seg_cutout == segment_id,
+            [element_size_z, element_size_y, element_size_x],
+            contact_threshold,
         )
-        pix_distances = distance_transform_edt(seg_cutout != segment_id)
-        
+
         contact_data = {
             'TrackID': segment_id,
             'position_t': t,
         }
-        any_org_contact = []
-        any_org_contact_on_distance = []
         org_real_contact = {}
+        any_org_contact = []
         any_immune_contact = []
-        any_immune_contact_on_distance = []
-        
-        # Calculate contacts with ALL organoid types
-        for org_type, org_segments in organoid_segments_dict.items():
-            org_cutout = org_segments[slicer]
-            
-            org_contacts = [
-                str(x) for x in np.unique(org_cutout[real_distances <= contact_threshold]) if x != 0
-            ]
-            # If calculating from this organoid type, exclude self-contact
-            if calculate_from == org_type:
-                org_contacts = [x for x in org_contacts if x != str(segment_id)]
-            
-            real_org_contact = len(org_contacts) > 0
-            org_real_contact[org_type] = real_org_contact
 
-            pix_org_contacts = [
-                str(x) for x in np.unique(org_cutout[pix_distances <= 1.73]) if x != 0
-            ]
-            if calculate_from == org_type:
-                pix_org_contacts = [x for x in pix_org_contacts if x != str(segment_id)]
-            pix_org_contact = len(pix_org_contacts) > 0
-            
-            # Add columns for this organoid type
-            contact_data[f'{org_type}_contact'] = pix_org_contact
-            contact_data[f'{org_type}_contact_on_distance'] = real_org_contact
-            contact_data[f'touching_{org_type}s'] = ",".join(org_contacts) if real_org_contact else ""
-            any_org_contact.append(pix_org_contact)
-            any_org_contact_on_distance.append(real_org_contact)
-        
-        # Calculate contacts with ALL immune cell types
+        def _touching(target_type, target_segments):
+            ids = [str(x) for x in np.unique(target_segments[slicer][zone]) if x != 0]
+            # When calculating from this cell type, exclude self-contact
+            if calculate_from == target_type:
+                ids = [x for x in ids if x != str(segment_id)]
+            in_contact = len(ids) > 0
+            contact_data[f'{target_type}_contact'] = in_contact
+            contact_data[f'{target_type}_contact_on_distance'] = in_contact
+            contact_data[f'touching_{target_type}s'] = ",".join(ids)
+            return in_contact
+
+        for org_type, org_segments in organoid_segments_dict.items():
+            org_real_contact[org_type] = _touching(org_type, org_segments)
+            any_org_contact.append(org_real_contact[org_type])
+
         for immune_type, immune_segments in immune_segments_dict.items():
-            immune_cutout = immune_segments[slicer]
-            
-            immune_contacts = [
-                str(x) for x in np.unique(immune_cutout[real_distances <= contact_threshold]) if x != 0
-            ]
-            # If calculating from this immune type, exclude self-contact
-            if calculate_from == immune_type:
-                immune_contacts = [x for x in immune_contacts if x != str(segment_id)]
-            
-            real_immune_contact = len(immune_contacts) > 0
-            
-            pix_immune_contacts = [
-                str(x) for x in np.unique(immune_cutout[pix_distances <= 1.73]) if x != 0
-            ]
-            if calculate_from == immune_type:
-                pix_immune_contacts = [x for x in pix_immune_contacts if x != str(segment_id)]
-            pix_immune_contact = len(pix_immune_contacts) > 0
-            
-            # Add columns for this immune type
-            contact_data[f'{immune_type}_contact'] = pix_immune_contact
-            contact_data[f'{immune_type}_contact_on_distance'] = real_immune_contact
-            contact_data[f'touching_{immune_type}s'] = ",".join(immune_contacts) if real_immune_contact else ""
-            any_immune_contact.append(pix_immune_contact)
-            any_immune_contact_on_distance.append(real_immune_contact)
-        
-        # Calculate contacts with ALL other cell types
+            any_immune_contact.append(_touching(immune_type, immune_segments))
+
         for other_type, other_segments in other_segments_dict.items():
-            other_cutout = other_segments[slicer]
-            
-            other_contacts = [
-                str(x) for x in np.unique(other_cutout[real_distances <= contact_threshold]) if x != 0
-            ]
-            # If calculating from this other type, exclude self-contact
-            if calculate_from == other_type:
-                other_contacts = [x for x in other_contacts if x != str(segment_id)]
-            
-            real_other_contact = len(other_contacts) > 0
-            
-            pix_other_contacts = [
-                str(x) for x in np.unique(other_cutout[pix_distances <= 1.73]) if x != 0
-            ]
-            if calculate_from == other_type:
-                pix_other_contacts = [x for x in pix_other_contacts if x != str(segment_id)]
-            pix_other_contact = len(pix_other_contacts) > 0
-            
-            # Add columns for this other type
-            contact_data[f'{other_type}_contact'] = pix_other_contact
-            contact_data[f'{other_type}_contact_on_distance'] = real_other_contact
-            contact_data[f'touching_{other_type}s'] = ",".join(other_contacts) if real_other_contact else ""
+            _touching(other_type, other_segments)
 
         contact_data['any_organoid_contact'] = any(any_org_contact)
-        contact_data['any_organoid_contact_on_distance'] = any(any_org_contact_on_distance)
+        contact_data['any_organoid_contact_on_distance'] = any(any_org_contact)
         contact_data['any_immune_cell_contact'] = any(any_immune_contact)
-        contact_data['any_immune_cell_contact_on_distance'] = any(any_immune_contact_on_distance)
+        contact_data['any_immune_cell_contact_on_distance'] = any(any_immune_contact)
         
         # Calculate invasiveness for immune cells (only if requested and organoids exist).
         # Uses the same contact definition as {org}_contact_on_distance: an organoid type

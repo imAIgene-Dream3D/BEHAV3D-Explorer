@@ -68,7 +68,7 @@ Each sub-tab lists the feature families as checkboxes. Families that downstream 
 | Control | Default | What it does |
 |---|---|---|
 | **Contact units:** `px` ⇄ `µm` | `µm` | Display unit of the contact threshold. Contact is always computed in µm; a value typed in px is converted with the sample's voxel size. Disabled when the metadata has no pixel size. |
-| Contact threshold (number box next to **Contact**) | `0.00` µm | Distance within which another cell counts as "in contact" for the `*_contact_on_distance` and `touching_*` columns. Also defines the neighbourhood used by **Invasiveness** and by Active Killing. |
+| Contact threshold (number box next to **Contact**) | `0.00` µm | **Extra** distance, on top of touching, within which another cell counts as "in contact" (see [Contact](#contact)). `0` = the masks touch. Also defines the neighbourhood used by **Invasiveness** and by Active Killing. |
 | **Dead mask % threshold:** | `10.0 %` | Share of a cell's voxels that must overlap the dead mask for that timepoint to count as dead. Range 0–100 %, saved to `behav3d_parameters.yml` as a fraction (10 % → `0.1`). Set to **0** to skip the alive/dead classification (no `dead` column). *Only with a dead channel.* |
 | **🔄  Re-run death** | — | Re-classifies alive/dead in the existing combined table with the current threshold, without re-measuring anything. Visible once the combined CSV exists; active only when the threshold differs from the one used. See [Changing the dead threshold later](#changing-the-dead-threshold-later). |
 | **Preview sample:** | first sample | Sample loaded by the preview button below. |
@@ -275,14 +275,23 @@ For every cell type in the metadata — including the cell's own type, i.e. cont
 
 | Column pattern | Meaning |
 |---|---|
-| `<type>_contact` | `True` if this cell is **touching** at least one `<type>` cell (masks within one voxel diagonal, ≈ 1.73 px) |
-| `<type>_contact_on_distance` | `True` if at least one `<type>` cell is within the **contact threshold** |
-| `touching_<type>s` | Comma-separated `TrackID`s of the `<type>` cells within the contact threshold |
+| `<type>_contact_on_distance` | `True` if at least one `<type>` cell is in this cell's **contact zone** (below) |
+| `<type>_contact` | Same value as `<type>_contact_on_distance`, kept so older analyses and configs keep working |
+| `touching_<type>s` | Comma-separated `TrackID`s of the `<type>` cells in the contact zone |
 | `any_organoid_contact` / `any_organoid_contact_on_distance` | Aggregated over every organoid type |
 | `any_immune_cell_contact` / `any_immune_cell_contact_on_distance` | Aggregated over every immune type |
 
+The **contact zone** is the cell's mask grown by **one voxel along every axis** (its 26 neighbours: faces, edges and corners), plus everything within the **contact threshold** (µm) of that ring. So:
+
+- Touching and overlapping masks always count; the threshold can't go below that.
+- The one-voxel ring follows the voxel size per axis. With 0.5 µm XY and 4 µm Z voxels it reaches 0.5 µm sideways and 4 µm up/down, so a large Z step doesn't widen contact in XY.
+- A threshold > 0 adds that many µm of reach on top, to capture near-contacts between cells that don't physically touch.
+
+```{warning}
+Before this definition (contact definition version < 2) the threshold was measured from the mask itself, so at the default 0 µm `*_contact_on_distance`, `touching_*` and invasiveness only counted segments that **overlapped** the cell: touching neighbours were missed, and contacts within one cell type were never found. Those contact files are recomputed automatically on the next extraction. Results from them (contact durations, Active Killing target matching, invasiveness) should be regenerated.
+```
+
 ```{tip}
-`*_contact` answers **"is it touching?"** and `*_contact_on_distance` answers **"is it close enough to interact?"**. With the default threshold of 0 µm, `*_contact_on_distance` and `touching_*` only count segments that **overlap** the cell (possible between cell types, which are segmented separately, never within one type), so a neighbour that merely touches is flagged by `*_contact` alone. Raise the threshold by a few µm to also capture near-contacts between cells that don't physically touch.
 
 Changing the contact threshold changes the contact columns themselves, so it needs a new extraction with **Overwrite All** (Skip / Resume would reuse the cached contact measurements). Plan it as a deliberate re-run rather than interactive trial and error.
 ```
@@ -295,14 +304,14 @@ When ticked, for each organoid type `<org>`:
 
 | Column | Meaning |
 |---|---|
-| `<org>_invasiveness_perc` | Percentage (0–100) of the immune cell's *boundary voxels* that are within the Contact Threshold of an `<org>` cell. It is 0 whenever `<org>_contact_on_distance` is `False` |
+| `<org>_invasiveness_perc` | Percentage (0–100) of the immune cell's *boundary voxels* that are in contact with an `<org>` cell (inside it, touching it, or within the extra Contact Threshold). It is 0 whenever `<org>_contact_on_distance` is `False` |
 | `<org>_invasiveness` | `True` when `<org>_invasiveness_perc ≥ 50%` |
 | `any_org_invasiveness_perc` | Maximum across all organoid types |
 | `any_org_invasiveness` | `True` when the cell is invasive for any organoid type |
 
-Here "surface voxels" are the immune cell's own outermost voxels (its mask minus a one-voxel erosion), and "contacting" uses the same Contact Threshold and real (µm) distance as `<org>_contact_on_distance`.
+Here "surface voxels" are the immune cell's own outermost voxels (its mask minus a one-voxel erosion), and "in contact" uses the same contact zone as `<org>_contact_on_distance`: a surface voxel counts when it overlaps the organoid or is one of its 26 neighbouring voxels, plus the extra Contact Threshold. Each voxel counts once.
 
-This is a **percentage relative to the cell's own size**, not a raw voxel count. With the default contact threshold of `0` µm it is the part of the immune cell that lies inside an organoid mask; a larger threshold also counts organoid tissue just outside the cell. It is analysed in [Invasiveness](population_analysis/invasiveness.md).
+This is a **percentage relative to the cell's own size**, not a raw voxel count. With the default contact threshold of `0` µm it is the part of the immune cell's surface that overlaps or touches an organoid mask; a larger threshold also counts surface just outside the organoid. Files from invasiveness definition version < 4 counted only overlapping voxels at 0 µm and are recomputed automatically. It is analysed in [Invasiveness](population_analysis/invasiveness.md).
 
 The cell's surface is taken from a cutout around it with at least one voxel of margin, so every outer voxel counts except those on the image border (a cell cut by the image edge is measured on its visible part only). Contact files written before this margin was added (invasiveness definition version < 3) are recomputed automatically when invasiveness is requested; at a Contact Threshold of 0 µm, blocky cells that filled their bounding box previously read 0 % even when engulfed.
 

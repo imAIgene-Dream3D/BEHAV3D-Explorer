@@ -87,15 +87,13 @@ def identify_contact_events_global(
     min_contact_duration : int
         Minimum number of timepoints for a valid contact event
     contact_column : str
-        Which per-target contact flag gates a contact event: ``"contact"`` (default) uses
-        ``{target_type}_contact``, the pixel/mask-adjacency flag (segments within ~1.73 px),
-        computed independently of any distance setting. ``"contact_on_distance"`` uses
-        ``{target_type}_contact_on_distance``, which respects the real (µm) Contact Threshold
-        configured in Feature Extraction. Either way, target attribution
-        (``touching_{target_type}s``, used to fill ``target_track_ids`` below) is always
-        distance-based, so choosing ``"contact_on_distance"`` makes the event gate consistent
-        with which targets get attributed to it; choosing ``"contact"`` reproduces this
-        function's original, pixel-gated behavior.
+        Which per-target contact flag gates a contact event: ``"contact"`` (default) or
+        ``"contact_on_distance"``. Since CONTACT_VERSION 2 of Feature Extraction both columns
+        are identical (touching via a 1-voxel ring plus the extra µm Contact Threshold) and
+        match target attribution (``touching_{target_type}s``, used to fill
+        ``target_track_ids`` below). The choice only matters for contact files from older
+        versions, where ``"contact"`` was pixel adjacency (within ~1.73 px) and
+        ``"contact_on_distance"`` the µm distance rule (overlap only at 0 µm).
 
     Returns
     -------
@@ -539,9 +537,9 @@ def run_active_killing_analysis(
         multiplier-based threshold. Useful when organoids start with near-zero signal.
         Default is None (uses killing_threshold_multiplier instead).
     contact_column : str
-        Which per-target contact flag gates a contact event -- ``"contact"`` (default,
-        pixel/mask adjacency) or ``"contact_on_distance"`` (respects the µm Contact Threshold
-        configured in Feature Extraction). See ``identify_contact_events_global`` for details.
+        Which per-target contact flag gates a contact event -- ``"contact"`` (default) or
+        ``"contact_on_distance"``; identical for current Feature Extraction output. See
+        ``identify_contact_events_global`` for details.
     persistent_death_signal : bool
         If True (default), read each target's death_signal_column as a running
         (cumulative) maximum over its own track timeline before computing the
