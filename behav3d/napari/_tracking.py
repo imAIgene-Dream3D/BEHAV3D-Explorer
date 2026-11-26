@@ -896,16 +896,11 @@ class CellTypeTrackingPanel(QWidget):
         tp_form.addRow("Adaptive stop:", make_help_row(
             self.tp_adaptive_stop,
             "Adaptive Stop",
-            "When a frame has too many nearby candidates to link "
-            "unambiguously (an oversized 'subnet'), TrackPy retries by "
-            "shrinking the search range (see Adaptive step) until "
-            "linking succeeds.\n\n"
-            "This value is the lower bound (always in µm, regardless of "
-            "the unit toggle) the search range may shrink to before "
-            "TrackPy gives up and BEHAV3D retries with the slower "
-            "recursive linker.\n\n"
-            "Lower = more retries allowed (more robust, slower on dense "
-            "data). Higher = gives up sooner."
+            "When many cells are close together, tracking retries with a smaller "
+            "search distance. This is the smallest search distance (µm) it will try "
+            "before switching to a slower method.\n"
+            "\n"
+            "Lower = more retries (more robust, slower). Higher = gives up sooner."
         ))
 
         self.tp_adaptive_step = QDoubleSpinBox()
@@ -1000,16 +995,11 @@ class CellTypeTrackingPanel(QWidget):
         bp_form.addRow("Min segment size:", make_help_row(
             self.bp_segment_size_min,
             "Min Segment Size",
-            "Minimum segment size in voxels, applied after watershed.\n\n"
-            "This is NOT the same as a segmentation-stage size filter — "
-            "the input mask is normally already filtered for whole-object "
-            "size before it reaches tracking. This instead cleans up small "
-            "fragments watershed splitting itself can introduce (a merge "
-            "region divided between two tracks, or a small leftover sliver "
-            "spun off into a new track), so it's usually set much lower "
-            "than a segmentation-stage minimum.\n\n"
-            "Segments that are 2D/flat (only 1 voxel thick along any axis) "
-            "are always removed as well, regardless of this value."
+            "Removes small fragments (in voxels) that can appear when tracking splits "
+            "merged cells.\n"
+            "\n"
+            "Usually much smaller than the minimum size used in Segmentation. Flat "
+            "fragments, one voxel thick, are always removed."
         ))
 
         self._method_pages["bounded_propagation"] = self.param_stack.addWidget(bp_page)
@@ -1056,9 +1046,11 @@ class CellTypeTrackingPanel(QWidget):
         rp_form.addRow("Min segment size:", make_help_row(
             self.rp_segment_size_min,
             "Min Segment Size",
-            "Minimum segment size in voxels. Segments smaller than this "
-            "are ignored entirely (treated as noise), both as candidates "
-            "for the 'largest instance' and when grouping."
+            "Removes small fragments (in voxels) that can appear when tracking splits "
+            "merged cells.\n"
+            "\n"
+            "Usually much smaller than the minimum size used in Segmentation. Flat "
+            "fragments, one voxel thick, are always removed."
         ))
 
         self._method_pages["reporter_propagation"] = self.param_stack.addWidget(rp_page)

@@ -930,29 +930,22 @@ class PopulationDynamicsTab(QWidget):
         inv_info_row.addStretch()
         inv_info_row.addWidget(HelpButton(
             "Invasiveness Analysis",
-            "Measures invasiveness of the selected immune cell type(s) against "
-            "one or more targets, over time and summarized per movie. Enable "
-            "'invasiveness' during feature extraction to compute the underlying "
-            "values.\n\n"
-            "Feature extraction records, for every immune cell at every "
-            "timepoint, the % of the cell plus a 2 µm shell around it that "
-            "overlaps a chosen organoid target within the contact threshold "
-            "(at the default 0 µm: the part of the cell inside the organoid "
-            "mask) — a '{target}_invasiveness_perc' value, 0-100 — and a "
-            "boolean invasive flag that is True once that overlap reaches "
-            "≥50%. This step turns those per-cell, per-timepoint values "
-            "into three views:\n\n"
-            "• Fraction over time: % of cells flagged invasive (≥50% "
-            "overlap) at each timepoint.\n"
-            "• Mean / median % over time: average / typical overlap % "
-            "across ALL cells (including non-invasive 0% ones) at each "
+            "Plots how much the selected immune cells invade the organoids, over time "
+            "and per movie. Needs 'Organoid Invasiveness' to be enabled in Feature "
+            "Extraction.\n"
+            "\n"
+            "For each immune cell at each timepoint, invasiveness is the percentage "
+            "of its surface in contact with an organoid (0-100%). A cell counts as "
+            "invasive at 50% or more.\n"
+            "\n"
+            "You get three views:\n"
+            "• Fraction over time: % of cells that are invasive at each timepoint.\n"
+            "• Mean / median % over time: average invasiveness of all cells at each "
             "timepoint.\n"
-            "• Per-movie summary: the chosen over-time curve collapsed to "
-            "one dot per movie (see the 'Per-movie summary stat' help).\n\n"
-            "Fate violins are added automatically when the target organoid's "
-            "filtered CSV has death data: one point per organoid, showing "
-            "overlap %/invasive-cell counts per organoid, split by whether "
-            "that organoid died.",
+            "• Per-movie summary: one dot per movie.\n"
+            "\n"
+            "If the organoids have death data, extra plots compare organoids that "
+            "died with those that survived.",
         ))
         inv_lay.addLayout(inv_info_row)
 
@@ -987,23 +980,15 @@ class PopulationDynamicsTab(QWidget):
         inv_stat_row.addWidget(self.inv_summary_combo)
         inv_stat_row.addWidget(HelpButton(
             "Per-movie summary stat",
-            "Collapses each movie's time series to one value (mean/median/max/AUC). "
-            "Does not affect the separate mean/median-over-time curves.\n\n"
-            "Defines the single number plotted as one dot per movie in the "
-            "'Per-movie' plots (for both the boolean fraction and the "
-            "percentage). For each movie (per immune type / target / line "
-            "condition), the per-timepoint curve is first built by averaging "
-            "across that movie's cells at each timepoint (mean %, or the "
-            "per-timepoint median % when 'median' is selected), then "
-            "collapsed over time using the selected statistic:\n\n"
-            "• mean — average of the per-timepoint values.\n"
-            "• median — median of the per-timepoint values.\n"
-            "• max — highest per-timepoint value reached.\n"
-            "• AUC — area under the per-timepoint curve, normalized by the "
-            "time span (trapezoidal integral / duration), so it stays on "
-            "the same 0-1 / 0-100 scale as the other statistics.\n\n"
-            "This choice only affects the per-movie summary plots/CSV, not "
-            "the separate fraction/mean/median over-time curves.",
+            "How each movie's curve is reduced to one dot in the per-movie plots:\n"
+            "\n"
+            "• mean: average over time.\n"
+            "• median: middle value over time.\n"
+            "• max: highest value reached.\n"
+            "• AUC: area under the curve, scaled to the same range as the other "
+            "options.\n"
+            "\n"
+            "Only changes the per-movie plots, not the curves over time.",
         ))
         inv_stat_row.addStretch()
         inv_lay.addLayout(inv_stat_row)
@@ -2704,14 +2689,11 @@ class AnalysisTab(QWidget):
         grouping_row.addWidget(self.btn_open_grouping)
         grouping_row.addWidget(HelpButton(
             "Group cells together for analysis",
-            "Combine several already-filtered cell types (e.g. CD4 T cells + "
-            "CD8 T cells) into one merged population you can run Population "
-            "Dynamics / Single Cell on as a single group.\n\n"
-            "Each cell keeps its original type too — a new 'origin_cell_type' "
-            "column records which type it came from, so you can still split "
-            "or colour results by the original identity afterwards.\n\n"
-            "Your metadata.csv is never modified; only a new merged results "
-            "file is created.",
+            "Combine several filtered cell types (e.g. CD4 and CD8 T cells) into one "
+            "population, so you can analyse them as a single group.\n"
+            "\n"
+            "Each cell remembers its original type, so you can still split results by "
+            "it later. Your metadata is not changed.",
         ))
         grouping_row.addStretch()
         main_lay.addLayout(grouping_row)

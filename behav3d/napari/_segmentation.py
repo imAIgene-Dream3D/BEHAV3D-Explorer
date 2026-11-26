@@ -3451,16 +3451,11 @@ class CellposeSAMWidget(QWidget):
         env_row.addWidget(self.btn_setup_env)
         env_row.addWidget(HelpButton(
             "Set Up Cellpose-SAM Environment",
-            "Creates a small side ('sidecar') environment containing cellpose "
-            "version 4.\n\n"
-            "Cellpose-SAM needs cellpose>=4, which cannot coexist in the same "
-            "Python environment as the cellpose 3 this app otherwise uses (your "
-            "existing fine-tuned Cellpose models need version 3). This sidecar "
-            "reuses this environment's PyTorch install, so it only adds a few "
-            "MB -- your existing cellpose 3 install and trained models are left "
-            "completely untouched.\n\n"
-            "You only need to do this once per BEHAV3D Python environment "
-            "(redo it after reinstalling BEHAV3D into a new environment)."
+            "Installs what Cellpose-SAM needs in a small separate environment. Your "
+            "current Cellpose models are not affected.\n"
+            "\n"
+            "You only need to do this once, and again only after reinstalling "
+            "BEHAV3D."
         ))
         env_layout.addLayout(env_row)
         content_layout.addWidget(env_group)
@@ -5485,15 +5480,11 @@ class APOCWidget(QWidget):
         force_cpu_row.addWidget(self.btn_force_cpu)
         force_cpu_row.addWidget(HelpButton(
             "Force CPU-only Processing",
-            "Overrides the GPU Device selection above and asks pyclesperanto "
-            "to run APOC pixel classification on the CPU instead of the GPU "
-            "(the EDT/watershed post-processing always runs on the CPU).\n\n"
-            "Requires an OpenCL CPU runtime to be installed (e.g. the Intel "
-            "CPU Runtime for OpenCL). If none is found, pyclesperanto silently "
-            "falls back to whatever OpenCL device it can find and a warning "
-            "is logged.\n\n"
-            "Use this if you don't have a compatible GPU, or if GPU "
-            "processing is unstable/unavailable on this machine."
+            "Run the pixel classifier on the CPU instead of the GPU. Use this if you "
+            "have no compatible GPU or GPU processing is unstable.\n"
+            "\n"
+            "It needs an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL); "
+            "without it the setting may have no effect."
         ))
         force_cpu_row.addStretch()
         layout.addLayout(force_cpu_row)
@@ -5538,17 +5529,14 @@ class APOCWidget(QWidget):
         import_ctrl_lay.addWidget(self.btn_import_training)
         self._btn_import_help = HelpButton(
             "Import Training Data",
-            "Select a training bundle (.zip from 'Export Training Bundle…') or a "
-            "training_metadata.yml from a previous BEHAV3D experiment to reuse its "
-            "labeled training data (pixel features + labels).\n\n"
-            "⚠️ Features and sigma values will be locked to match the imported classifier. "
-            "This is required because the classifier was trained on a specific set of features "
-            "computed at specific scales (sigma values) — changing them would make the classifier "
-            "incompatible with the imported labels.\n\n"
-            "⚠️ Importing adds labelled pixels; it does not load images or replace labeling. "
-            "Click 'Generate Training Data' first, then paint at least a few labels on each cell "
-            "type you want to train — the imported pixels are combined with them when you click "
-            "Train (a cell type with no new labels is skipped)."
+            "Reuse labelled training data from a previous BEHAV3D experiment (a .zip "
+            "training bundle or a training_metadata.yml file).\n"
+            "\n"
+            "The feature settings are locked to match the imported data.\n"
+            "\n"
+            "This only adds labels. First click 'Generate Training Data' and paint a "
+            "few labels for each cell type; the imported labels are added when you "
+            "click Train."
         )
         self._btn_import_help.setToolTip(
             "Requires: a training bundle (.zip) or training_metadata.yml from a previous BEHAV3D experiment.\n"
@@ -6477,14 +6465,11 @@ class APOCWidget(QWidget):
             unify_row.addWidget(self._check_unify_organoids)
             unify_row.addWidget(HelpButton(
                 "Apply Same Settings to All Organoids",
-                "When there are multiple organoid cell types, checking this box "
-                "immediately copies the first organoid tab's configuration "
-                "(selected channels/features, strategy, and EDT/opening/min "
-                "size/fill-holes parameters) to all other organoid tabs.\n\n"
-                "While it stays checked, any later edit on an organoid tab is "
-                "mirrored to the other organoid tabs (the edited tab becomes the "
-                "source). Uncheck it to tune organoid tabs independently.\n\n"
-                "Immune and other non-organoid cell types are not affected."
+                "Copy the first organoid tab's settings to all other organoid tabs. "
+                "While ticked, a change on any organoid tab is copied to the others.\n"
+                "\n"
+                "Untick it to tune each organoid type separately. Immune and other "
+                "cell types are not affected."
             ))
             unify_widget = QWidget()
             unify_widget.setLayout(unify_row)

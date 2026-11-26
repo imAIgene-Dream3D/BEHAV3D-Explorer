@@ -174,17 +174,11 @@ class UnitGroupManager:
         if show_help:
             lay.addWidget(HelpButton(
                 "Physical vs. Pixel Units",
-                "Toggle how the value(s) above are displayed:\n\n"
-                "- 'px' (off): the value is shown in native pixels/voxels — "
-                "the same units used for segmentation parameters.\n"
-                "- 'µm' (on): the value is shown converted to physical units "
-                "(µm for distances, µm³ for volumes) using this sample's pixel "
-                "size ('pixel_distance_xy' / 'pixel_distance_z' from metadata).\n\n"
-                "This only changes how the number is displayed — the value that "
-                "gets saved/used by the pipeline is always converted back to its "
-                "native unit automatically. If the toggle is disabled, the "
-                "metadata has no valid pixel size and only native units are "
-                "available."
+                "Choose how the values above are shown: in pixels (px) or in "
+                "micrometres (µm).\n"
+                "\n"
+                "This only changes the display, the result is the same. If the switch "
+                "is greyed out, the metadata has no pixel size."
             ))
         lay.addStretch(1)
         return row
@@ -365,18 +359,10 @@ class TimeUnitGroupManager:
             lay.addWidget(note)
         lay.addWidget(HelpButton(
             "Frames vs. Hours Units",
-            "Toggle how the time-based filter values above are displayed:\n\n"
-            "- 'frames' (off): the value is shown in frames — Start/End "
-            "timepoint are 0-indexed 'position_t' positions; Max timepoints, "
-            "Min length and Max length are numbers of timepoints.\n"
-            "- 'hours' (on): the value is shown converted to real elapsed "
-            "time using this sample's 'time_interval'/'time_unit' "
-            "metadata.\n\n"
-            "This only changes how the number is displayed — filtering "
-            "always runs on frames under the hood, so 'Split long tracks "
-            "into chunks' behaves the same regardless of which unit is "
-            "shown. If the toggle is disabled, the metadata has no valid "
-            "time interval and only frames are available."
+            "Choose how the time values above are shown: in frames or in hours.\n"
+            "\n"
+            "This only changes the display, the result is the same. If the switch is "
+            "greyed out, the metadata has no time interval."
         ))
         lay.addStretch(1)
         return row

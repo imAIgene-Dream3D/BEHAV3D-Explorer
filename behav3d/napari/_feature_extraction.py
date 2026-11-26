@@ -965,13 +965,16 @@ class CellTypeFeaturePanel(QWidget):
             contact_row.addWidget(inv_cb)
             contact_row.addWidget(HelpButton(
                 "Organoid Invasiveness (Advanced)",
-                "How much of each immune cell's surface is in contact with an\n"
-                "organoid, as a percentage (0-100%), at each timepoint.\n\n"
-                "0% = not touching any organoid. 100% = fully surrounded by\n"
-                "organoid. A cell counts as invasive at 50% or more.\n\n"
-                "'In contact' follows the Contact Threshold: at 0 only surface\n"
-                "touching or inside the organoid counts; a higher value also counts surface\n"
-                "that is close to it, so the percentage goes up.\n\n"
+                "How much of each immune cell's surface is in contact with an "
+                "organoid, as a percentage (0-100%), at each timepoint.\n"
+                "\n"
+                "0% = not touching any organoid. 100% = fully surrounded by organoid. "
+                "A cell counts as invasive at 50% or more.\n"
+                "\n"
+                "'In contact' follows the Contact Threshold: at 0 only surface "
+                "touching or inside the organoid counts; a higher value also counts "
+                "surface that is close to it, so the percentage goes up.\n"
+                "\n"
                 "Needs immune cells and organoid masks, and Contact enabled."
             ))
         contact_row.addStretch()
@@ -1074,16 +1077,13 @@ class CellTypeFeaturePanel(QWidget):
         spinner_row = make_help_row(
             self.spin_dead_threshold,
             "Dead Mask Percentage Threshold",
-            "Percentage of dead-mask pixels overlapping a segment's volume\n"
-            "required to classify the cell as dead.\n\n"
-            "On organoid sub-tabs classification is sticky by default: once a\n"
-            "track crosses this threshold it is marked 'dead' from that timepoint\n"
-            "onward for the rest of the track, even if the percentage later\n"
-            "drops again. On immune/other sub-tabs it is pointwise by default.\n"
-            "Change this in Advanced Configuration below ('Propagate dead signal').\n\n"
-            "Set to 0 to skip dead classification.\n"
-            "Entered as a percentage here; saved to behav3d_parameters.yml\n"
-            "as a fraction (e.g. 3 % is saved as 0.03).",
+            "How much of a cell must be covered by the dead mask to call it dead.\n"
+            "\n"
+            "On organoid tabs a cell stays dead once it crosses this value. On immune "
+            "and other tabs it is judged at each timepoint. You can change this with "
+            "'Propagate dead signal' in Advanced Configuration.\n"
+            "\n"
+            "Set to 0 to skip dead classification.",
         )
         spinner_row.addWidget(self.btn_rerun_death)
         dead_form.addRow("Dead mask % threshold:", spinner_row)
@@ -2835,13 +2835,15 @@ class ActiveKillingPanel(QWidget):
             make_help_row(
                 self.death_signal_combo,
                 "Death Signal Column",
-                "Which target-cell column is read as the death signal:\n\n"
-                "  percentage_dead_mask  - fraction (0-1) of the segment in the dead mask\n"
-                "  mean_dead_dye         - mean dead-dye channel intensity\n"
-                "  nr_dead_mask_pixels   - raw count of dead-mask pixels\n\n"
-                "Switching this changes the units of the Absolute Threshold below,\n"
-                "so re-check that value. For an absolute threshold, nr_dead_mask_pixels\n"
-                "is recommended - a flat pixel count is easiest to reason about.",
+                "Which measurement tells whether a target cell is dying:\n"
+                "\n"
+                "• percentage_dead_mask: share of the cell covered by the dead mask "
+                "(0-1).\n"
+                "• mean_dead_dye: average brightness of the dead dye.\n"
+                "• nr_dead_mask_pixels: number of dead-mask pixels.\n"
+                "\n"
+                "Changing this changes the units of the Absolute Threshold, so check "
+                "that value too.",
             ),
         )
 
@@ -2856,15 +2858,13 @@ class ActiveKillingPanel(QWidget):
             make_help_row(
                 self.spin_threshold_mult,
                 "Killing Threshold Multiplier",
-                "Sets the kill threshold as a multiple of each touched target's OWN\n"
-                "death signal at the contact timepoint t being scored (no sample-wide\n"
-                "or cross-organoid averaging).\n\n"
-                "Active killing at t when, by the end of the observation window\n"
-                "(t + window), the target's signal exceeds  signal_at_t x multiplier.\n\n"
-                "Default 1.5  ->  signal must grow past 150% of its value at t.\n\n"
-                "If the signal is exactly 0 at t, 0.1 is used in its place\n"
-                "so the threshold isn't trivially 0 (which would flag any rise).\n\n"
-                "Ignored when 'Use absolute threshold' is checked.",
+                "How much a target's death signal must grow after contact to count as "
+                "killed.\n"
+                "\n"
+                "1.5 (default) means the signal must rise above 150% of its value at "
+                "the moment of contact, within the observation window.\n"
+                "\n"
+                "Not used when 'Use absolute threshold' is ticked.",
             ),
         )
 
@@ -2942,16 +2942,13 @@ class ActiveKillingPanel(QWidget):
             make_help_row(
                 self.contact_column_combo,
                 "Contact Column",
-                "Which per-target-type column decides when a contact event starts/ends.\n\n"
-                "With current Feature Extraction both columns are identical: touching\n"
-                "(1-voxel ring) plus the extra Contact Threshold, the same definition\n"
-                "used to identify which target was touched.\n\n"
-                "The choice only matters for contact files made with older versions:\n"
-                "  contact              - old pixel/mask adjacency (within ~1.73 px).\n"
-                "  contact_on_distance  - old µm distance rule (overlap only at 0 µm).\n"
-                "Re-running Feature Extraction recomputes them with the new definition.\n\n"
-                "Only affects the contact-event gate (start/end/duration); which touched\n"
-                "target is evaluated for killing is unaffected by this setting.",
+                "Which contact column decides when a contact starts and ends.\n"
+                "\n"
+                "For data extracted with the current version both options give the "
+                "same result, so you can keep the default.\n"
+                "\n"
+                "They only differ for data extracted with older versions. Re-run "
+                "Feature Extraction to update it.",
             ),
         )
         layout.addWidget(params_group)
@@ -2965,15 +2962,11 @@ class ActiveKillingPanel(QWidget):
         adv_killing_row = make_help_row(
             self.check_persistent_death_signal,
             "Persistent Death Signal",
-            "ON (default): each target's death signal is read as a running maximum\n"
-            "over its own track before measuring the increase used for the killing\n"
-            "decision -- e.g. raw values 0,10,20,200,150,100,200,200,250 are read as\n"
-            "0,10,20,200,200,200,200,200,250.\n\n"
-            "Segmentation is sometimes unstable: a target's dead-mask segment can be\n"
-            "included/excluded from frame to frame, making the raw death signal dip\n"
-            "and rise instead of monotonically increasing as the cell actually dies.\n"
-            "This prevents that flicker from being misread as the target un-dying.\n\n"
-            "OFF: use the raw, possibly non-monotonic signal as-is.",
+            "ON (recommended): once a target's death signal has risen, it never goes "
+            "back down. This stops segmentation flicker from making a dying cell look "
+            "alive again.\n"
+            "\n"
+            "OFF: use the raw signal, which can go up and down.",
         )
         adv_killing_section.addLayout(adv_killing_row)
         layout.addWidget(adv_killing_section)

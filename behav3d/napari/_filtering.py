@@ -142,26 +142,14 @@ class CellTypeFilterPanel(QWidget):
         range_row.addWidget(self.en_time_range)
         range_row.addWidget(HelpButton(
             "Restrict To Timepoint Range",
-            "When enabled, only rows whose timepoint falls inside the "
-            "inclusive [Start, End] window are kept. This is an absolute "
-            "window into the experiment (e.g. 'timepoints 20 to 80'), not "
-            "a per-track duration like the filters below.\n\n"
-            "It is the very first filtering step, so 'Max timepoints', "
-            "'Min length' and 'Max length' all measure only what is inside "
-            "the window. Tracks that overlap the window only partially are "
-            "kept and simply cropped \u2014 use 'Min length' to drop the ones "
-            "that end up too short.\n\n"
-            "Measured in frames ('position_t'); displayed in frames or "
-            "hours per the unit toggle at the bottom of this panel.\n\n"
-            "This setting is GLOBAL: it applies to every cell type and is "
-            "mirrored on every tab. Cross-cell-type analyses (interaction, "
-            "invasiveness, multi-organoid death dynamics) join cell types "
-            "on the timepoint axis and silently produce wrong denominators "
-            "or fabricated data when two cell types cover different spans, "
-            "so the window cannot be set per cell type.\n\n"
-            "This complements the timepoint clipping in Data Preparation: "
-            "that one cuts the images before analysis, this one narrows an "
-            "already extracted feature set without re-running anything."
+            "Keep only the timepoints between Start and End (e.g. timepoints 20 to "
+            "80). Tracks that are partly outside the window are cut to fit it.\n"
+            "\n"
+            "This applies to all cell types at once, so they stay comparable in "
+            "combined analyses.\n"
+            "\n"
+            "Unlike clipping in Data Preparation, this does not change the images and "
+            "does not require re-running earlier steps."
         ))
         range_row.addStretch()
         layout.addLayout(range_row)
@@ -210,20 +198,14 @@ class CellTypeFilterPanel(QWidget):
         range_form.addRow(make_help_row(
             self.check_first_tp_from_range,
             "First-Timepoint Filters Over The Range",
-            "The 'min size at first timepoint' and 'dead at first timepoint' "
-            "filters below normally test each track at its first frame of the "
-            "whole movie. When a timepoint range is active that frame has "
-            "usually been cut away, so both filters would silently skip every "
-            "track that started before the window - which is why they are "
-            "greyed out and switched off while this box is unticked.\n\n"
-            "Tick it to re-enable them, measured at each track's first "
-            "timepoint INSIDE the range: a track present from the start of "
-            "the window is judged there, and one that appears part-way "
-            "through is judged at the frame it appears. No track is skipped.\n\n"
-            "Unlike the range itself, this is per cell type.\n\n"
-            "This changes only which row the filters look at. 'position_t' "
-            "is never rewritten - it keeps its original values, so result "
-            "plots still show the original timepoints of the movie."
+            "When a timepoint range is set, the 'min size at first timepoint' and "
+            "'dead at first timepoint' filters are turned off, because the movie's "
+            "first frame is no longer included.\n"
+            "\n"
+            "Tick this to use them again: each track is then checked at its first "
+            "timepoint inside the range.\n"
+            "\n"
+            "This setting is per cell type."
         ))
 
         range_note = QLabel(
@@ -255,15 +237,10 @@ class CellTypeFilterPanel(QWidget):
         exp_row.addWidget(self.en_exp_duration)
         exp_row.addWidget(HelpButton(
             "Trim Full Time Series",
-            "When enabled, only the first 'Max timepoints' frames of the movie "
-            "are kept; every later row is permanently dropped, right after the "
-            "timepoint range and before the size and length filters. It applies "
-            "to the whole dataset, not just individual tracks, so it also caps "
-            "what 'Min length'/'Max length' see afterwards.\n\n"
-            "Measured in frames ('position_t'); displayed in frames or hours "
-            "per the unit toggle at the bottom of this panel.\n\n"
-            "When disabled, no timepoint cutoff is applied and the full "
-            "recorded duration of every sample is kept."
+            "Keep only the first 'Max timepoints' frames of every movie and drop the "
+            "rest. Useful to give all movies the same length.\n"
+            "\n"
+            "When off, the full movies are kept."
         ))
         exp_row.addStretch()
         layout.addLayout(exp_row)
@@ -302,15 +279,10 @@ class CellTypeFilterPanel(QWidget):
         min_row.addWidget(self.en_min_length)
         min_row.addWidget(HelpButton(
             "Filter Short Tracks",
-            "When enabled, whole tracks are dropped if they cover fewer than "
-            "'Min length' timepoints (last − first + 1, counted after the "
-            "'Max timepoints' trim above and the 'Min size at t1' filter have "
-            "already run). A track of exactly 'Min length' timepoints is "
-            "kept.\n\n"
-            "This removes short, unreliable tracks entirely (not just their "
-            "extra timepoints) — use it before the 'Max length' trim/split "
-            "below.\n\n"
-            "When disabled, no minimum-length filter is applied."
+            "Remove tracks shorter than 'Min length' timepoints. Short tracks are "
+            "often unreliable.\n"
+            "\n"
+            "When off, tracks of any length are kept."
         ))
         min_row.addStretch()
         layout.addLayout(min_row)
@@ -348,16 +320,12 @@ class CellTypeFilterPanel(QWidget):
         max_row.addWidget(self.en_max_length)
         max_row.addWidget(HelpButton(
             "Trim Long Tracks",
-            "When enabled, tracks longer than 'Max length' are cut down to "
-            "that length, starting from each track's first timepoint. "
-            "Whether the removed tail is discarded or turned into extra "
-            "tracks depends on the 'Split long tracks into chunks' option "
-            "below.\n\n"
-            "Runs after the min-size and min-length filters above. Useful "
-            "for DTW and other analyses that work best with equal-length "
-            "tracks.\n\n"
-            "When disabled, tracks are left at their full (post min/max "
-            "timepoints and min-length) length."
+            "Cut tracks longer than 'Max length' down to that length, starting from "
+            "their first timepoint. Useful for analyses that work best with tracks of "
+            "equal length.\n"
+            "\n"
+            "What happens to the cut-off part depends on 'Split long tracks into "
+            "chunks' below."
         ))
         max_row.addStretch()
         layout.addLayout(max_row)
@@ -396,25 +364,13 @@ class CellTypeFilterPanel(QWidget):
         split_row.addWidget(self.check_split_long_tracks)
         split_row.addWidget(HelpButton(
             "Split Long Tracks Into Chunks",
-            "When ON: a track longer than 'Max length' is cut into "
-            "consecutive full-length chunks instead of being cropped. The "
-            "first chunk keeps the track's original TrackID; each following "
-            "full-length chunk becomes a new track with a new unique "
-            "TrackID (unique within its sample). Only the final, partial "
-            "remainder (shorter than 'Max length') is discarded. This turns "
-            "one long track into several equal-length tracks instead of "
-            "throwing away most of its data.\n\n"
-            "Every row also keeps an 'original_TrackID' column with the "
-            "pre-filter TrackID, so downstream analysis (DTW, clustering) "
-            "can group/split on the new 'TrackID' while backprojection onto "
-            "segmentation label images can still look cells up by their "
-            "real, unsplit 'original_TrackID'.\n\n"
-            "When OFF: only the first 'Max length' window of each track is "
-            "kept and everything after it is discarded (legacy crop "
-            "behavior).\n\n"
-            "Works the same regardless of the frames/hours display toggle "
-            "below — chunking always runs on frames internally."
-        ))
+            "ON: a long track is split into several tracks of 'Max length' each, so "
+            "less data is thrown away. Only the last, shorter piece is dropped.\n"
+            "\n"
+            "OFF: only the first 'Max length' timepoints of each track are kept.\n"
+            "\n"
+            "Split tracks can still be traced back to the original cell in the "
+            "images."       ))
         split_row.addStretch()
         max_form.addRow(split_row)
 
@@ -434,17 +390,11 @@ class CellTypeFilterPanel(QWidget):
         size_row.addWidget(self.check_filter_min_size)
         size_row.addWidget(HelpButton(
             "Filter By Minimal Size At T1",
-            "When enabled, a track is removed entirely if the cell's size "
-            "at its first timepoint (relative_time == 1) is below 'Min "
-            "size'. 'Min size' is a voxel count, so it is compared against "
-            "the 'nr_pixels' column when available, otherwise 'volume' "
-            "(physical um³) is used as a fallback.\n\n"
-            "Runs after the 'Max timepoints' trim but before the 'Min "
-            "length' and 'Max length' filters, so it removes small/spurious "
-            "objects (e.g. segmentation fragments) before track-length "
-            "filtering is applied.\n\n"
-            "When disabled, tracks are never removed based on their initial "
-            "size."
+            "Remove tracks whose cell is smaller than 'Min size' at its first "
+            "timepoint. This removes small segmentation fragments.\n"
+            "\n"
+            "'Min size' is a number of voxels (3D pixels). When off, tracks are not "
+            "filtered by size."
         ))
         size_row.addStretch()
         layout.addLayout(size_row)
