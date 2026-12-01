@@ -9,9 +9,20 @@ from dtaidistance import dtw_ndim
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
-from behav3d.core.h5_access import write_adata
+from behav3d.core.h5_access import read_h5ad_locked, write_adata
 from behav3d.analysis.behavior.general.umap import fit_umap
-from behav3d.analysis.behavior.track.utils import _resolve_track_paths
+from behav3d.analysis.behavior.state.utils import (
+    _apply_state_order,
+    _get_classification_state_colors,
+    _get_classification_state_order,
+    _normalize_label_color_map,
+    _set_classification_state_colors,
+    _set_classification_state_order,
+)
+from behav3d.analysis.behavior.track.utils import (
+    _resolve_track_paths,
+    get_dtaidistance_track_trajectories_filename,
+)
 from behav3d.analysis.behavior.track.visualization.plots.feature_dtw import (
     plot_cluster_percentage_bars,
     plot_clustering_feature_heatmap,
@@ -20,6 +31,7 @@ from behav3d.analysis.behavior.track.visualization.plots.feature_dtw import (
 from behav3d.analysis.behavior.utils import (
     _categorical_natural_sorted,
     _handle_nan_in_distance_matrix,
+    _mixed_label_sort_key,
     _save_adata_obs_csv,
 )
 from behav3d.core.thread_limits import openmp_thread_cap
@@ -526,6 +538,8 @@ def cluster_umap(
             )
         info_cols = list(dict.fromkeys(metadata_cols + selected_plot_cols))
 
+    raw_cluster_order, raw_cluster_colors = _resolve_feature_dtw_cluster_display(df_umap["ClusterID"])
+
     cluster_UMAP_path = Path(results_outdir, f"BEHAV3D_{cell_type}_UMAP_clusters.pdf")
     print(f"- Plotting clustered UMAP plots with displayed Track features to {cluster_UMAP_path}")
     plot_feature_umap(
@@ -538,6 +552,8 @@ def cluster_umap(
         rows_first_img=2,
         figsize=(8.27, 11.69),
         plot_results=plot_results,
+        cluster_colors=raw_cluster_colors,
+        cluster_order=raw_cluster_order,
     )
 
     cluster_features_heatmap_path = Path(
@@ -553,6 +569,8 @@ def cluster_umap(
         nr_cols=2,
         figsize=(8.27, 11.69),
         plot_results=plot_results,
+        cluster_colors=raw_cluster_colors,
+        cluster_order=raw_cluster_order,
     )
 
     df_clust_perc = _compute_feature_dtw_cluster_percentages(
@@ -568,6 +586,8 @@ def cluster_umap(
         cluster_percentage_plot_prefix,
         group_cols=cluster_percentage_group_by,
         plot_results=plot_results,
+        cluster_colors=raw_cluster_colors,
+        saved_cluster_order=raw_cluster_order,
     )
 
     df_clust_perc_out_path = Path(results_outdir, f"BEHAV3D_{cell_type}_UMAP_cluster_percentages.csv")
@@ -765,13 +785,17 @@ def _feature_dtw_umap_csv_path(output_dir, cell_type):
     return _feature_dtw_raw_outdir(output_dir, cell_type) / f"BEHAV3D_{cell_type}_UMAP_clusters.csv"
 
 
-def _feature_dtw_output_csv_paths(output_dir, cell_type):
-    outdir = _feature_dtw_raw_outdir(output_dir, cell_type)
-    return [
-        outdir / f"BEHAV3D_{cell_type}_UMAP_clusters.csv",
-        outdir / f"BEHAV3D_{cell_type}_combined_track_features_clustered.csv",
-        outdir / f"BEHAV3D_{cell_type}_UMAP_cluster_percentages.csv",
-    ]
+def _original_behav3d_track_adata_path(output_dir, cell_type):
+    """Track-level h5ad (one row per track) that the rename dialog edits."""
+    return _feature_dtw_outdir(output_dir, cell_type).parent / get_dtaidistance_track_trajectories_filename(cell_type)
+
+
+def _original_behav3d_timepoints_path(output_dir, cell_type):
+    """Per-timepoint h5ad of the clustered frames; the backprojection source.
+
+    Lives next to raw/ (not inside it) so raw/ keeps only first-run outputs.
+    """
+    return _feature_dtw_outdir(output_dir, cell_type) / f"BEHAV3D_{cell_type}_original_behav3d_timepoints.h5ad"
 
 
 def _feature_dtw_rename_mapping_path(output_dir, cell_type):
@@ -908,8 +932,304 @@ def _compute_feature_dtw_cluster_percentages(df_umap, cell_type, cluster_percent
     return df_clust_perc.reset_index(drop=True)
 
 
+# ---------------------------------------------------------------------------
+# Cluster display (names / colors / order) and backprojection source
+# ---------------------------------------------------------------------------
+
+_ORIGINAL_BEHAV3D_METHOD = "original_behav3d_feature_dtw"
+_ORIGINAL_CLUSTER_KEY = "ClusterID"
+_TRACK_KEY_COLS = ["sample_name", "TrackID"]
+
+
+def _default_feature_dtw_cluster_colors(labels):
+    """Default per-cluster colors: the same ones the rename dialog shows."""
+    return _normalize_label_color_map([str(x) for x in labels])
+
+
+def _resolve_feature_dtw_cluster_display(labels, colors=None, order=None):
+    """(display order, label -> hex color) for the clusters present in `labels`."""
+    present = sorted(
+        {str(v) for v in pd.Series(labels).dropna().tolist()}, key=_mixed_label_sort_key,
+    )
+    ordered = _apply_state_order(present, order)
+    return ordered, _normalize_label_color_map(ordered, colors=colors)
+
+
+def _feature_dtw_track_index(df):
+    """`TrackID--sample_name` keys, the index of the original-BEHAV3D track h5ad."""
+    track = df["TrackID"] if "TrackID" in df.columns else pd.Series(range(len(df)), index=df.index)
+    sample = df["sample_name"] if "sample_name" in df.columns else pd.Series([""] * len(df), index=df.index)
+    return pd.Index(track.astype(str) + "--" + sample.astype(str), dtype=object)
+
+
+def _load_original_behav3d_track_adata(output_dir, cell_type):
+    """Saved original-BEHAV3D track h5ad, or None when absent or from another method."""
+    path = _original_behav3d_track_adata_path(output_dir, cell_type)
+    if not path.exists():
+        return None
+    try:
+        adata = read_h5ad_locked(path)
+    except Exception as exc:
+        print(f"  Warning: could not read {path} ({exc}); using the raw cluster names instead.")
+        return None
+    meta = adata.uns.get("dtai_trajectory_clustering", {}) or {}
+    if meta.get("method") != _ORIGINAL_BEHAV3D_METHOD:
+        return None
+    return adata
+
+
+def _feature_dtw_plot_frame_from_adata(df_umap, adata_tracks):
+    """Raw UMAP rows relabelled with the (possibly renamed) clusters stored in the h5ad.
+
+    Returns (plot frame, colors, order). Colors and order come from
+    adata.uns["classification"], which the rename dialogs write.
+    """
+    labels = adata_tracks.obs[_ORIGINAL_CLUSTER_KEY]
+    labels = labels[labels.notna()].astype(str)
+    mapped = pd.Series(
+        _feature_dtw_track_index(df_umap).map(labels.to_dict()), index=df_umap.index, dtype=object,
+    )
+    n_missing = int(mapped.isna().sum())
+    if n_missing:
+        print(f"  Warning: {n_missing} track(s) in the raw UMAP table have no cluster in the h5ad; skipped.")
+    df_plot = df_umap.loc[mapped.notna()].copy()
+    order, colors = _resolve_feature_dtw_cluster_display(
+        mapped.dropna(),
+        colors=_get_classification_state_colors(adata_tracks, _ORIGINAL_CLUSTER_KEY),
+        order=_get_classification_state_order(adata_tracks, _ORIGINAL_CLUSTER_KEY),
+    )
+    df_plot[_ORIGINAL_CLUSTER_KEY] = pd.Categorical(mapped.loc[df_plot.index], categories=order)
+    return df_plot, colors, order
+
+
+def _feature_dtw_plot_frame_legacy(df_umap, output_dir, cell_type):
+    """Old projects without a track h5ad: names from ClusterName, colors/order from the YAML."""
+    if "ClusterName" in df_umap.columns:
+        labels = df_umap["ClusterName"].astype(str)
+    elif _ORIGINAL_CLUSTER_KEY in df_umap.columns:
+        labels = df_umap[_ORIGINAL_CLUSTER_KEY].astype(str)
+    else:
+        raise ValueError("Original BEHAV3D UMAP CSV is missing ClusterID.")
+    order, colors = _resolve_feature_dtw_cluster_display(
+        labels,
+        colors=_load_feature_dtw_cluster_colors(output_dir, cell_type),
+        order=_load_feature_dtw_cluster_order(output_dir, cell_type),
+    )
+    df_plot = df_umap.copy()
+    df_plot[_ORIGINAL_CLUSTER_KEY] = pd.Categorical(labels, categories=order)
+    return df_plot, colors, order
+
+
+def _write_original_behav3d_timepoints(output_dir, cell_type):
+    """Save the clustered frames (raw/..._clustered.csv) as an obs-only per-timepoint h5ad.
+
+    Returns (path, per-track frame windows), or (None, None) when the CSV is
+    missing or lacks sample_name/TrackID/position_t.
+    """
+    import anndata as ad
+
+    clustered_csv = _feature_dtw_clustered_csv_path(output_dir, cell_type)
+    if not clustered_csv.exists():
+        return None, None
+    df = pd.read_csv(clustered_csv, low_memory=False)
+    required = _TRACK_KEY_COLS + ["position_t"]
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        print(f"  Warning: cannot enable backprojection, {clustered_csv.name} lacks {missing}.")
+        return None, None
+    # Keys plus numeric/boolean features only: free-text or mixed columns (e.g. a
+    # flag with gaps, read back as object) cannot be written to h5ad. The raw
+    # ClusterID is left out because it goes stale after a rename; backprojection
+    # reads the cluster from the track h5ad instead.
+    features = [
+        c for c in df.columns
+        if c not in required and c != _ORIGINAL_CLUSTER_KEY and pd.api.types.is_numeric_dtype(df[c])
+    ]
+    obs = df[required + features].reset_index(drop=True)
+    obs["sample_name"] = obs["sample_name"].astype(str)
+    obs.index = pd.Index([str(i) for i in range(len(obs))], dtype=object)
+    path = _original_behav3d_timepoints_path(output_dir, cell_type)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_adata(ad.AnnData(X=np.zeros((len(obs), 0), dtype=float), obs=obs), path, compression="gzip")
+    windows = (
+        df.groupby(_TRACK_KEY_COLS, observed=True)["position_t"]
+        .agg(position_t_min="min", position_t_max="max")
+        .reset_index()
+    )
+    return path, windows
+
+
+def _attach_frame_windows(adata_tracks, windows):
+    """Add position_t_min/max so backprojection colors only the clustered frames."""
+    by_key = windows.set_index(_feature_dtw_track_index(windows))
+    keys = pd.Index(adata_tracks.obs_names.astype(str))
+    for col in ("position_t_min", "position_t_max"):
+        adata_tracks.obs[col] = by_key[col].reindex(keys).to_numpy()
+
+
+def _clustering_meta(adata_tracks):
+    return dict(adata_tracks.uns.get("dtai_trajectory_clustering", {}) or {})
+
+
+def _update_clustering_meta(adata_tracks, **values):
+    meta = _clustering_meta(adata_tracks)
+    meta.update(values)
+    adata_tracks.uns["dtai_trajectory_clustering"] = meta
+
+
+def _attach_backprojection_source(adata_tracks, output_dir, cell_type):
+    """Per-frame file + clustered frame windows; True when `adata_tracks` changed."""
+    src = _clustering_meta(adata_tracks).get("source_adata_full_path")
+    if src and Path(str(src)).exists() and "position_t_min" in adata_tracks.obs.columns:
+        return False
+    path, windows = _write_original_behav3d_timepoints(output_dir, cell_type)
+    if path is None:
+        return False
+    _attach_frame_windows(adata_tracks, windows)
+    _update_clustering_meta(adata_tracks, source_adata_full_path=str(path))
+    return True
+
+
+def _migrate_legacy_notebook_names(adata_tracks, output_dir, cell_type):
+    """Older notebook renames kept names/colors/order in a YAML and raw/ CSVs, not
+    in the h5ad. Copy them into the h5ad once; True when `adata_tracks` changed."""
+    if _clustering_meta(adata_tracks).get("legacy_names_migrated"):
+        return False
+    names = _load_feature_dtw_name_mapping(output_dir, cell_type)
+    if names and _feature_dtw_umap_csv_path(output_dir, cell_type).exists():
+        raw_ids = _raw_cluster_ids_for_tracks(output_dir, cell_type, adata_tracks)
+        current = adata_tracks.obs[_ORIGINAL_CLUSTER_KEY].astype(object)
+        never_renamed = all(str(c) == r for r, c in zip(raw_ids, current) if pd.notna(r) and pd.notna(c))
+        if never_renamed:
+            _relabel_by_raw_id(
+                adata_tracks, raw_ids, names,
+                order=_load_feature_dtw_cluster_order(output_dir, cell_type),
+                preset_colors=_load_feature_dtw_cluster_colors(output_dir, cell_type),
+            )
+    _update_clustering_meta(adata_tracks, legacy_names_migrated=True)
+    return True
+
+
+def ensure_original_behav3d_backprojection_source(adata_tracks, output_dir, cell_type):
+    """Bring an original-BEHAV3D track h5ad up to date.
+
+    - copies names from older notebook renames into the h5ad (once);
+    - marks it as having no behavioral states (the state-based classifier needs them);
+    - makes it backprojectable: writes the per-frame file of the clustered
+      frames, adds each track's frame window and records the file as
+      `source_adata_full_path`.
+
+    Returns True when `adata_tracks` was changed (the caller should save it).
+    """
+    meta = _clustering_meta(adata_tracks)
+    if meta.get("method") != _ORIGINAL_BEHAV3D_METHOD:
+        return False
+    changed = _migrate_legacy_notebook_names(adata_tracks, output_dir, cell_type)
+    if meta.get("has_behavioral_states", True):
+        _update_clustering_meta(adata_tracks, has_behavioral_states=False)
+        changed = True
+    return _attach_backprojection_source(adata_tracks, output_dir, cell_type) or changed
+
+
+def _raw_cluster_ids_for_tracks(output_dir, cell_type, adata_tracks):
+    """First-run (raw/) ClusterID of every track in `adata_tracks`, as strings."""
+    raw = pd.read_csv(
+        _feature_dtw_umap_csv_path(output_dir, cell_type),
+        usecols=["TrackID", "sample_name", _ORIGINAL_CLUSTER_KEY],
+        low_memory=False,
+    )
+    by_key = pd.Series(raw[_ORIGINAL_CLUSTER_KEY].astype(str).to_numpy(), index=_feature_dtw_track_index(raw))
+    return by_key.reindex(pd.Index(adata_tracks.obs_names.astype(str)))
+
+
+def _current_name_by_raw_id(raw_ids, current):
+    """First-run cluster id -> the name that cluster carries now."""
+    names = {}
+    for raw_id, label in zip(raw_ids, current):
+        if pd.notna(raw_id) and pd.notna(label):
+            names.setdefault(str(raw_id), str(label))
+    return names
+
+
+def _relabel_by_raw_id(adata, raw_ids, mapping, order=None, preset_colors=None):
+    """Rename clusters in memory by first-run id; colors follow their cluster.
+
+    Ids left out of `mapping` keep their current name. `preset_colors`
+    (keyed by new name) take priority over the carried-over colors.
+    """
+    mapping = {str(k): str(v) for k, v in dict(mapping).items()}
+    current = adata.obs[_ORIGINAL_CLUSTER_KEY].astype(object)
+    current_name = _current_name_by_raw_id(raw_ids, current)
+    new_labels = [
+        mapping.get(str(r), current_name.get(str(r), c)) if pd.notna(r) else c
+        for r, c in zip(raw_ids, current)
+    ]
+    old_colors = _get_classification_state_colors(adata, _ORIGINAL_CLUSTER_KEY)
+    carried = {}
+    for raw_id, name in current_name.items():
+        if name in old_colors:
+            carried.setdefault(mapping.get(raw_id, name), old_colors[name])
+    carried.update({str(k): v for k, v in dict(preset_colors or {}).items()})
+    ordered, colors = _resolve_feature_dtw_cluster_display(new_labels, colors=carried, order=order)
+    adata.obs[_ORIGINAL_CLUSTER_KEY] = pd.Categorical(new_labels, categories=ordered)
+    _set_classification_state_colors(adata, _ORIGINAL_CLUSTER_KEY, colors)
+    _set_classification_state_order(adata, _ORIGINAL_CLUSTER_KEY, ordered)
+
+
+def _require_original_behav3d_track_adata(output_dir, cell_type):
+    adata = _load_original_behav3d_track_adata(output_dir, cell_type)
+    if adata is None or _ORIGINAL_CLUSTER_KEY not in adata.obs.columns:
+        raise FileNotFoundError(
+            "No readable original BEHAV3D trajectory result at "
+            f"{_original_behav3d_track_adata_path(output_dir, cell_type)}. Run the original BEHAV3D clustering first."
+        )
+    return adata
+
+
+def original_behav3d_rename_state(output_dir, cell_type):
+    """(first-run id -> current name, saved display order) for the notebook rename
+    panel, read from the track h5ad so names set in napari show up too.
+    None when there is no track h5ad yet."""
+    adata = _load_original_behav3d_track_adata(output_dir, cell_type)
+    if adata is None or _ORIGINAL_CLUSTER_KEY not in adata.obs.columns:
+        return None
+    raw_ids = _raw_cluster_ids_for_tracks(output_dir, cell_type, adata)
+    names = _current_name_by_raw_id(raw_ids, adata.obs[_ORIGINAL_CLUSTER_KEY].astype(object))
+    return names, _get_classification_state_order(adata, _ORIGINAL_CLUSTER_KEY)
+
+
+def apply_original_behav3d_rename(output_dir, cell_type, mapping, order=None):
+    """Rename original-BEHAV3D clusters in the track h5ad and save it.
+
+    `mapping` is keyed by the first-run (raw/) cluster id, as the notebook
+    rename panel lists them; ids left out keep their current name. Each
+    cluster keeps its color through the rename. raw/ is not modified.
+    """
+    adata = _require_original_behav3d_track_adata(output_dir, cell_type)
+    raw_ids = _raw_cluster_ids_for_tracks(output_dir, cell_type, adata)
+    _relabel_by_raw_id(adata, raw_ids, mapping, order=order)
+    out_path = _original_behav3d_track_adata_path(output_dir, cell_type)
+    write_adata(adata, out_path, compression="gzip")
+    _save_adata_obs_csv(adata, out_path)
+    return adata
+
+
+def _feature_dtw_qc_plot_frame(df_umap, output_dir, cell_type, adata_tracks=None):
+    """(plot frame, colors, order): from the track h5ad when there is one, else
+    from the older ClusterName column / YAML."""
+    if adata_tracks is None:
+        adata_tracks = _load_original_behav3d_track_adata(output_dir, cell_type)
+        if adata_tracks is not None:
+            # Old projects: pick up names from earlier notebook renames.
+            _migrate_legacy_notebook_names(adata_tracks, output_dir, cell_type)
+    if adata_tracks is not None and _ORIGINAL_CLUSTER_KEY in adata_tracks.obs.columns:
+        return _feature_dtw_plot_frame_from_adata(df_umap, adata_tracks)
+    return _feature_dtw_plot_frame_legacy(df_umap, output_dir, cell_type)
+
+
 def _save_feature_dtw_quality_control(
-    output_dir, cell_type, *, outfolder=None, cluster_percentage_group_by=None, proportions_outfolder=None,
+    output_dir, cell_type, *, adata_tracks=None, outfolder=None,
+    cluster_percentage_group_by=None, proportions_outfolder=None,
 ):
     """Regenerate the original-BEHAV3D QC plots ("Create diagnostics").
 
@@ -920,11 +1240,11 @@ def _save_feature_dtw_quality_control(
     when given (e.g. the shared behavioral_trajectories/behavior_proportions folder),
     falling back to `qc_outdir` otherwise.
 
-    Known limitation: colors/order come from this pipeline's standalone YAML mapping
-    (`_load_feature_dtw_cluster_colors`/`_load_feature_dtw_cluster_order`), not from
-    `adata.uns["classification"]` used by every other state/track report — renaming via
-    the napari "Rename Track Clusters" dialog updates the latter but not this YAML, so
-    colors/order here can go stale relative to other reports until fixed separately.
+    Cluster names, colors and order come from the track h5ad (`adata_tracks`, or
+    the saved one when not given): `obs["ClusterID"]` and
+    `adata.uns["classification"]`, which the rename dialogs write. Projects
+    without that h5ad fall back to the older ClusterName column / YAML mapping.
+    Files in raw/ are only read, never written.
     """
     outdir = _feature_dtw_outdir(output_dir, cell_type)
     qc_outdir = outdir if outfolder is None else Path(outfolder)
@@ -935,22 +1255,14 @@ def _save_feature_dtw_quality_control(
     if not umap_csv.exists():
         raise FileNotFoundError(f"Original BEHAV3D UMAP CSV not found: {umap_csv}")
 
-    df_umap = pd.read_csv(umap_csv, low_memory=False)
-    df_plot = df_umap.copy()
-    if "ClusterName" in df_plot.columns:
-        df_plot["ClusterID"] = pd.Categorical(df_plot["ClusterName"].astype(str))
-    elif "ClusterID" in df_plot.columns:
-        df_plot["ClusterID"] = _categorical_natural_sorted(df_plot["ClusterID"])
-    else:
-        raise ValueError("Original BEHAV3D UMAP CSV is missing ClusterID.")
-
+    df_plot, cluster_colors, cluster_order = _feature_dtw_qc_plot_frame(
+        pd.read_csv(umap_csv, low_memory=False), output_dir, cell_type, adata_tracks,
+    )
     sample_cols = _feature_dtw_sample_cols(df_plot)
     info_cols = _feature_dtw_plot_info_cols(df_plot, cell_type=cell_type)
     cluster_umap_path = qc_outdir / f"BEHAV3D_{cell_type}_UMAP_clusters.pdf"
     heatmap_path = qc_outdir / f"BEHAV3D_{cell_type}_UMAP_cluster_feature_heatmap.pdf"
     perc_prefix = prop_outdir / f"BEHAV3D_{cell_type}_UMAP_cluster_percentages"
-    cluster_colors = _load_feature_dtw_cluster_colors(output_dir, cell_type)
-    cluster_order = _load_feature_dtw_cluster_order(output_dir, cell_type)
 
     plot_feature_umap(
         df_umap=df_plot,
@@ -963,6 +1275,7 @@ def _save_feature_dtw_quality_control(
         figsize=(8.27, 11.69),
         plot_results=False,
         cluster_colors=cluster_colors,
+        cluster_order=cluster_order,
     )
     plot_clustering_feature_heatmap(
         df_plot,
@@ -973,6 +1286,8 @@ def _save_feature_dtw_quality_control(
         nr_cols=2,
         figsize=(8.27, 11.69),
         plot_results=False,
+        cluster_colors=cluster_colors,
+        cluster_order=cluster_order,
     )
     df_clust_perc = _compute_feature_dtw_cluster_percentages(
         df_plot, cell_type, cluster_percentage_group_by=cluster_percentage_group_by,
@@ -1002,9 +1317,7 @@ def _create_original_behav3d_adata(output_dir, cell_type):
         behavioral_trajectories/BEHAV3D_{cell_type}_behavioral_trajectories.h5ad
     """
     import anndata as ad
-    from behav3d.analysis.behavior.track.utils import get_dtaidistance_track_trajectories_filename
 
-    outdir = _feature_dtw_outdir(output_dir, cell_type)
     umap_csv = _feature_dtw_umap_csv_path(output_dir, cell_type)
     if not umap_csv.exists():
         raise FileNotFoundError(
@@ -1014,12 +1327,7 @@ def _create_original_behav3d_adata(output_dir, cell_type):
 
     df = pd.read_csv(umap_csv, low_memory=False)
     obs = df.copy()
-    obs.index = pd.Index(
-        obs.get("TrackID", pd.Series(range(len(obs)))).astype(str)
-        + "--"
-        + obs.get("sample_name", pd.Series([""] * len(obs))).astype(str),
-        dtype=object,
-    )
+    obs.index = _feature_dtw_track_index(obs)
     obs.index.name = None
 
     umap_cols = [c for c in ["UMAP1", "UMAP2"] if c in obs.columns]
@@ -1034,11 +1342,24 @@ def _create_original_behav3d_adata(output_dir, cell_type):
 
     adata = ad.AnnData(X=X, obs=obs)
     adata.uns["dtai_trajectory_clustering"] = {
-        "method": "original_behav3d_feature_dtw",
-        "cluster_key": "ClusterID",
+        "method": _ORIGINAL_BEHAV3D_METHOD,
+        "cluster_key": _ORIGINAL_CLUSTER_KEY,
+        "has_behavioral_states": False,
+        # A fresh run starts from numbered clusters; old YAML names do not apply.
+        "legacy_names_migrated": True,
     }
+    if _ORIGINAL_CLUSTER_KEY in obs.columns:
+        _set_classification_state_colors(
+            adata,
+            _ORIGINAL_CLUSTER_KEY,
+            _default_feature_dtw_cluster_colors(obs[_ORIGINAL_CLUSTER_KEY].cat.categories),
+        )
+    try:
+        _attach_backprojection_source(adata, output_dir, cell_type)
+    except Exception as exc:  # backprojection is optional; never lose the clustering result
+        print(f"  Warning: backprojection data could not be prepared ({exc}).")
 
-    out_path = outdir.parent / get_dtaidistance_track_trajectories_filename(cell_type)
+    out_path = _original_behav3d_track_adata_path(output_dir, cell_type)
     write_adata(adata, out_path, compression="gzip")
     _save_adata_obs_csv(adata, out_path)
     print(f"- Saved original BEHAV3D AnnData ({len(adata)} tracks) to {out_path}")

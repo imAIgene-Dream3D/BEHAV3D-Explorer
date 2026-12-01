@@ -21,9 +21,6 @@ from behav3d.analysis.behavior.state.utils import (
     _set_classification_state_order,
     _normalize_label_color_map,
 )
-from behav3d.analysis.behavior.general.visualization.plots.proportion_bars import (
-    hash_stable_label_color_map,
-)
 from behav3d.analysis.behavior.track.bouts import (
     apply_track_classifier_to_subtracks,
     rename_track_clusters,
@@ -41,10 +38,11 @@ from behav3d.analysis.behavior.track.visualization.plots.exemplar_track_per_clus
     select_exemplar_tracks_by_cluster,
 )
 from behav3d.analysis.behavior.track.feature_dtw import (
+    apply_original_behav3d_rename,
+    original_behav3d_rename_state,
     _create_original_behav3d_adata,
     _feature_dtw_clustered_csv_path,
     _feature_dtw_outdir,
-    _feature_dtw_output_csv_paths,
     _feature_dtw_rename_mapping_path,
     _feature_dtw_umap_csv_path,
     _load_feature_dtw_cluster_order,
@@ -1729,24 +1727,32 @@ class TrackClassificationPanel:
         self._track_row_widgets = {}
         self._track_row_order = []
         if bool(self.use_original_behav3d.value):
-            clustered_path = _feature_dtw_clustered_csv_path(self.output_dir, self._current_cell_type())
-            if not clustered_path.exists():
+            ct = self._current_cell_type()
+            # One row per track and no gaps, so ids match the ones the rename uses.
+            umap_path = _feature_dtw_umap_csv_path(self.output_dir, ct)
+            if not umap_path.exists():
                 self.rename_rows.children = []
                 self.rename_status.value = "<i>Run original BEHAV3D clustering first to rename clusters.</i>"
                 self.btn_rename.disabled = True
                 return
             try:
-                df = pd.read_csv(clustered_path, usecols=["ClusterID"], low_memory=False)
+                df = pd.read_csv(umap_path, usecols=["ClusterID"], low_memory=False)
+                rename_state = original_behav3d_rename_state(self.output_dir, ct)
             except Exception as exc:
                 self.rename_rows.children = []
                 self.rename_status.value = f"<i>Could not load original BEHAV3D clusters: {exc}</i>"
                 self.btn_rename.disabled = True
                 return
             mapping = _build_identity_cluster_mapping_from_obs(df, cluster_col="ClusterID")
-            saved_mapping = _load_feature_dtw_name_mapping(self.output_dir, self._current_cell_type())
+            # Current names live in the track h5ad (also when renamed in napari);
+            # the YAML only covers projects without one.
+            if rename_state is not None:
+                saved_mapping, saved_order = rename_state
+            else:
+                saved_mapping = _load_feature_dtw_name_mapping(self.output_dir, ct)
+                saved_order = _load_feature_dtw_cluster_order(self.output_dir, ct)
             for key in list(mapping.keys()):
                 mapping[key] = saved_mapping.get(key, key)
-            saved_order = _load_feature_dtw_cluster_order(self.output_dir, self._current_cell_type())
             label = "Original BEHAV3D clusters"
         else:
             try:
@@ -1869,52 +1875,35 @@ class TrackClassificationPanel:
         ct = self._current_cell_type()
         mapping_path = _feature_dtw_rename_mapping_path(self.output_dir, ct)
         mapping_path.parent.mkdir(parents=True, exist_ok=True)
-        existing_colors = {}
-        if mapping_path.exists():
-            try:
-                existing_colors = (yaml.safe_load(mapping_path.read_text()) or {}).get("cluster_colors", {}) or {}
-            except Exception:
-                existing_colors = {}
-        new_names = sorted(set(str(v) for v in mapping.values()))
-        cluster_colors = hash_stable_label_color_map(new_names, colors=existing_colors)
         new_order = list(dict.fromkeys(
             mapping.get(n, n) for n in getattr(self, "_track_row_order", [])
         ))
+        # The YAML only remembers raw id -> name and the order for this panel's
+        # rows; names/colors/order for plots live in the track h5ad. raw/ stays
+        # untouched.
         with mapping_path.open("w", encoding="utf-8") as f:
             yaml.safe_dump(
                 {
                     "cell_type": ct,
                     "cluster_id_column": "ClusterID",
-                    "cluster_name_column": "ClusterName",
                     "cluster_names": dict(mapping),
-                    "cluster_colors": cluster_colors,
                     "cluster_order": new_order,
                 },
                 f,
                 sort_keys=False,
             )
-
-        updated = []
-        for csv_path in _feature_dtw_output_csv_paths(self.output_dir, ct):
-            if not csv_path.exists():
-                continue
-            df = pd.read_csv(csv_path, low_memory=False)
-            if "ClusterID" not in df.columns:
-                continue
-            df["ClusterName"] = df["ClusterID"].astype(str).map(mapping).fillna(df["ClusterID"].astype(str))
-            df.to_csv(csv_path, index=False)
-            updated.append(csv_path)
+        adata_tracks = apply_original_behav3d_rename(self.output_dir, ct, mapping, order=new_order)
+        self.model_adata = adata_tracks
 
         plot_paths = _save_feature_dtw_quality_control(
             self.output_dir,
             ct,
+            adata_tracks=adata_tracks,
             cluster_percentage_group_by=list(self.apply_group_cols_select.value) or None,
             proportions_outfolder=_resolve_track_paths(self.output_dir, ct).behavior_proportions_outfolder,
         )
         self.plot_status_html.value = "<b>Renamed QC ready:</b> original BEHAV3D diagnostics were written after renaming."
         _winfo("trajectory-dtai-widget", f"Saved original BEHAV3D cluster names: {mapping_path}")
-        for path in updated:
-            _winfo("trajectory-dtai-widget", f"Updated renamed CSV: {path}")
         for path in plot_paths.values():
             _winfo("trajectory-dtai-widget", f"Created renamed QC: {path}")
 

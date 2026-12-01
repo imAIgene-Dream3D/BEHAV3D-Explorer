@@ -36,6 +36,9 @@ def fit_umap(
         min_dist=umap_minimal_distance,
         init="random",
         random_state=random_state,
+        # A seed makes umap-learn run single-threaded anyway (its parallel mode
+        # is not reproducible); saying so explicitly avoids its override warning.
+        n_jobs=1 if random_state is not None else -1,
         metric="precomputed",
     )
     umap_embedding = umap_model.fit_transform(dtw_matrix_values)

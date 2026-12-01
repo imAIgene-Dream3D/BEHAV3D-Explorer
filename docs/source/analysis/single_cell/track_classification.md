@@ -85,7 +85,7 @@ flowchart TD
 | **State-based**, Basis `bouts` | State fractions, bouts, transitions, n-grams | [Behavioral State](state_classification.md) for this cell type |
 
 ```{warning}
-**Without Behavioral State results for the cell type**, the sub-tab shows *"⚠ Behavioral states not found for cell type '…'"* and locks the method to **Feature-based**. You can still cluster, rename, run most **Reports & Plots** and use **Backprojection**. The parts that show behavioural states stay disabled until Behavioral State has been run for that cell type: **Train track classifier**, **Exemplar PDFs**, the **Track Contact Overview**, and contact reports that split contacts by the target's behavioural state. Backprojection is also unavailable when the clustering was run with **Run legacy BEHAV3D**. Once its results exist, the dropdown switches back to **State-based** (unless you had chosen Feature-based yourself).
+**Without Behavioral State results for the cell type**, the sub-tab shows *"⚠ Behavioral states not found for cell type '…'"* and locks the method to **Feature-based**. You can still cluster, rename, run most **Reports & Plots** and use **Backprojection**. The parts that show behavioural states stay disabled until Behavioral State has been run for that cell type: **Train track classifier**, **Exemplar PDFs**, the **Track Contact Overview**, and contact reports that split contacts by the target's behavioural state. With **Run legacy BEHAV3D**, backprojection colours only the frames that were clustered (the first *Trajectory size* frames of each track). Once its results exist, the dropdown switches back to **State-based** (unless you had chosen Feature-based yourself).
 ```
 
 #### Feature-based
@@ -168,7 +168,7 @@ Collapsed by default; the rows shown depend on the method.
 | **Save distance matrix CSV** | off | `dtw` / Feature-based | Also saves the full track-to-track distance matrix (large for many tracks). |
 | **Binary weight** | `1.0` (0–10) | Feature-based | Weight of the binary (e.g. contact) features in the distance: `1` = like one continuous feature, `0` = ignored, > 1 = contacts drive the clustering more. |
 | **UMAP n_neighbors** / **UMAP min_dist** / **UMAP spread** | `15` / `0.1` / `1.0` | `dtw` / Feature-based | Shape of the UMAP drawn in the diagnostics only — never changes the clusters. |
-| **Random seed** | `123` | always | Makes re-runs (and classifier training) reproducible. |
+| **Random seed** | `123` | always | Makes re-runs (and classifier training) reproducible. A seeded UMAP always runs on a single CPU core, because its multi-core mode gives slightly different results on every run. |
 | **Advanced: run legacy BEHAV3D algorithm (DTW → UMAP → KMeans)** | off | Feature-based | Reproduces the trajectory analysis of the [original BEHAV3D](https://www.nature.com/articles/s41587-022-01397-w) pipeline: DTW over the original BEHAV3D features (or your picks), a UMAP embedding of the distances, then K-means on the UMAP instead of **Method**. It also reads the summarised CSV written by [Filtering](../filtering.md#the-summarised-csv). A dialog reminds you that it needs tracks of equal length (filter or trim them in [Filtering](../filtering.md) first); tick **Don't show again** to hide it. |
 | **Use exact original BEHAV3D settings** | on | legacy | Uses the original features — `mean_square_displacement`, `speed`, `mean_dead_dye` and every detected contact column, scaled as in the paper. Untick to use your **Trajectory Features** picks instead. |
 | **UMAP n_neighbors** / **UMAP min_dist** | `15` / `0.1` | legacy | The UMAP that K-means clusters on. |
@@ -224,7 +224,7 @@ Click **✏ Rename Track Clusters** to open **Rename Track Trajectory Clusters**
 
 The names replace the labels in the `ClusterID` column; the labels from before the most recent save are kept in `ClusterID_original`. Colours are stable per name across re-runs unless you pick one. Names, order and colours are used by every report and by backprojection.
 
-Saving regenerates the [Diagnostic](#diagnostic) report and the exemplar/medoid overviews in `clustering/` with the new names (not for the legacy option — re-run **▶ Create Diagnostics** there). Other reports keep the old names until you re-run them.
+Saving regenerates the [Diagnostic](#diagnostic) report and the exemplar/medoid overviews in `clustering/` with the new names and colours. For the legacy option it redraws the original BEHAV3D plots in `original_behav3d/` and the cluster percentages in `behavior_proportions/`. The `raw/` folders always keep the plots from the first run, with the numbered clusters. Other reports keep the old names until you re-run them.
 
 ## Reports & Plots
 
@@ -457,7 +457,8 @@ behavioral_trajectories/
 │                            (Contact Type Comparison: <column>_vs_<column>/)
 ├── classification/          trained classifier (track_classification_random_forest_<cell_type>.pkl),
 │                            qc/ validation, proportions after Apply
-└── original_behav3d/        legacy option only: original BEHAV3D plots and tables
+└── original_behav3d/        legacy option only: original BEHAV3D plots with your names (raw/ = first run),
+                             per-frame table of the clustered frames used by backprojection
 ```
 
 Feature-based clustering on hand-picked features also writes the per-timepoint features it used to `behavioral_trajectories/trajectory_features/`. Exported backprojections go to `behavioral_states/backprojection/` (see [Export backprojection](#export-backprojection)).

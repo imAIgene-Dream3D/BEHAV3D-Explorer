@@ -558,6 +558,9 @@ def _ensure_dtaidistance_umap(
         min_dist=requested_params["min_dist"],
         spread=requested_params["spread"],
         random_state=requested_params["random_state"],
+        # Seeded runs are single-threaded in umap-learn; explicit n_jobs=1
+        # avoids its "n_jobs overridden" warning.
+        n_jobs=1,
     )
     embedding = reducer.fit_transform(np.asarray(distances, dtype=float))
     adata_tracks.obsm["X_umap"] = np.asarray(embedding, dtype=float)
