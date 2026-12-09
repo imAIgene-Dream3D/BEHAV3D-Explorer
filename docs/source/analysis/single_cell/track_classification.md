@@ -248,7 +248,7 @@ The settings a report ran with are saved per cell type in `behav3d_parameters.ym
 
 The **UMAP n_neighbors / min_dist / spread** boxes in this section are the same settings as in Advanced Configuration (change one and the other follows). For the legacy option they are hidden here, because there the UMAP decides the clusters: change it in Advanced Configuration and run again.
 
-**Calculate UMAP only** (`dtw` and Feature-based, after the clustering has run) is the quick way to try UMAP settings. It redraws just the UMAP pages, with the settings above, into `clustering/dtaidistance_umap_plots.pdf` and refreshes `dtaidistance_umap_clusters.csv`. It does not rebuild the cluster sizes, the distance heatmap or the exemplar and medoid overviews, does not touch the diagnostics PDF and does not rewrite the model file. Once the UMAP looks right, press **▶ Create Diagnostics** once to refresh everything; it reuses the UMAP already calculated for the same settings.
+**Calculate UMAP only** (`dtw` and Feature-based, after the clustering has run) is the quick way to try UMAP settings. It redraws just the UMAP pages, with the settings above, into `clustering/dtaidistance_umap_plots.pdf` and refreshes `dtaidistance_umap_clusters.csv`. The 👁 button beside it opens that UMAP PDF in napari once it exists. It does not rebuild the cluster sizes, the distance heatmap or the exemplar and medoid overviews, does not touch the diagnostics PDF and does not rewrite the model file. Once the UMAP looks right, press **▶ Create Diagnostics** once to refresh everything; it reuses the UMAP already calculated for the same settings.
 
 ### Background work
 

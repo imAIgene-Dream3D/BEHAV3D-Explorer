@@ -369,6 +369,8 @@ _UMAP_ONLY_TIP = (
     "example and medoid overviews, and saves the model. "
     "Available once trajectory clustering has been run."
 )
+# The PDF written by "Calculate UMAP only" (and by Create Diagnostics' UMAP pages).
+_UMAP_PDF_GLOB = "*umap_plots*.pdf"
 
 
 def _make_timepoint_time_label() -> QLabel:
@@ -7635,7 +7637,12 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         _style_secondary(self.btn_umap_only)
         self.btn_umap_only.setEnabled(False)
         self.btn_umap_only.setToolTip(_UMAP_ONLY_TIP)
-        g_diag.addWidget(self.btn_umap_only)
+        umap_row = QHBoxLayout()
+        umap_row.addWidget(self.btn_umap_only, stretch=1)
+        self.btn_view_umap = _make_view_btn()
+        self.btn_view_umap.setToolTip("View the latest UMAP plots (enabled once they exist)")
+        umap_row.addWidget(self.btn_view_umap)
+        g_diag.addLayout(umap_row)
         diag_row = QHBoxLayout()
         self.btn_diagnostics = QPushButton("▶ Create Diagnostics")
         _style_secondary(self.btn_diagnostics)
@@ -8405,6 +8412,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.btn_diagnostics.clicked.connect(self._on_diagnostics)
         self.btn_umap_only.clicked.connect(self._on_umap_only)
         _wire_view_btn(self.btn_view_diagnostics, self._on_view, "track_diagnostics")
+        _wire_view_btn(self.btn_view_umap, self._on_view, "track_umap")
         self.btn_track_proportions.clicked.connect(self._on_track_proportions)
         _wire_view_btn(self.btn_view_track_proportions, self._on_view, "track_proportions")
         self.btn_feature_heatmap.clicked.connect(self._on_feature_heatmap)
@@ -8882,6 +8890,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         show_controls = not (is_legacy or is_bouts)
         self._diag_umap_frame.setVisible(show_controls)
         self.btn_umap_only.setVisible(show_controls)
+        self.btn_view_umap.setVisible(show_controls)
         self._diag_umap_legacy_note.setVisible(is_legacy)
 
     def _shows_feature_selector(self, family: Optional[str] = None) -> bool:
@@ -10085,7 +10094,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         if not ct:
             for btn in (
                 self.btn_view_exemplars,
-                self.btn_view_diagnostics, self.btn_view_track_proportions,
+                self.btn_view_diagnostics, self.btn_view_umap, self.btn_view_track_proportions,
                 self.btn_view_feature_heatmap, self.btn_view_window_transitions,
                 self.btn_view_transition_analysis, self.btn_view_track_condition_comparison,
                 self.btn_view_contact_rate, self.btn_view_contact_composition,
@@ -10104,6 +10113,9 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         qc_dirs = self._track_diagnostics_qc_dirs(traj_dir)
         self.btn_view_diagnostics.setEnabled(
             any(any(qc_dir.glob("*.pdf")) for qc_dir in qc_dirs)
+        )
+        self.btn_view_umap.setEnabled(
+            any(any(qc_dir.glob(_UMAP_PDF_GLOB)) for qc_dir in qc_dirs)
         )
         proportions_dir = traj_dir / "behavior_proportions" if traj_dir else None
         self.btn_view_track_proportions.setEnabled(
@@ -13137,6 +13149,12 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 (f.stem, f)
                 for qc_dir in self._track_diagnostics_qc_dirs(traj_dir)
                 for f in sorted(qc_dir.glob("*.pdf"))
+            ]
+        elif kind == "track_umap" and traj_dir:
+            candidates = [
+                (f.stem, f)
+                for qc_dir in self._track_diagnostics_qc_dirs(traj_dir)
+                for f in sorted(qc_dir.glob(_UMAP_PDF_GLOB))
             ]
         elif kind == "track_proportions" and traj_dir:
             proportions_dir = traj_dir / "behavior_proportions"

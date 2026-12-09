@@ -154,3 +154,56 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
             print("PASS", name)
+
+
+def _umap_pdf(out_dir, name="dtaidistance_umap_plots.pdf"):
+    from behav3d.analysis.behavior.track.utils import _peek_track_outfolder
+    clustering = Path(_peek_track_outfolder(Path(out_dir), CT)) / "clustering"
+    clustering.mkdir(parents=True, exist_ok=True)
+    path = clustering / name
+    path.write_bytes(b"%PDF")
+    return path
+
+
+def test_view_umap_button_follows_the_umap_pdf_not_other_diagnostics_pdfs():
+    _app()
+    with tempfile.TemporaryDirectory() as tmp:
+        tab = _tab(tmp)
+        tab._update_view_buttons()
+        assert not tab.btn_view_umap.isEnabled()
+
+        _umap_pdf(tmp, "dtaidistance_clustering_diagnostics.pdf")
+        tab._update_view_buttons()
+        assert tab.btn_view_diagnostics.isEnabled()
+        assert not tab.btn_view_umap.isEnabled()
+
+        _umap_pdf(tmp)
+        tab._update_view_buttons()
+        assert tab.btn_view_umap.isEnabled()
+
+
+def test_view_umap_button_opens_the_umap_pdf():
+    _app()
+    with tempfile.TemporaryDirectory() as tmp:
+        tab = _tab(tmp)
+        _umap_pdf(tmp, "dtaidistance_clustering_diagnostics.pdf")
+        umap = _umap_pdf(tmp)
+        with mock.patch.object(tab, "_open_result") as opened:
+            tab._on_view("track_umap")
+        opened.assert_called_once_with(umap)
+
+
+def test_view_umap_button_hides_with_the_umap_only_button():
+    _app()
+    with tempfile.TemporaryDirectory() as tmp:
+        tab = _tab(tmp)
+        tab._apply_clustering_family_mode("state_based")
+        assert not tab.btn_view_umap.isHidden()
+        tab.combo_clustering_family.blockSignals(True)
+        tab.combo_clustering_family.setCurrentIndex(tab.combo_clustering_family.findData("feature_based"))
+        tab.combo_clustering_family.blockSignals(False)
+        tab.chk_run_legacy_behav3d.blockSignals(True)
+        tab.chk_run_legacy_behav3d.setChecked(True)
+        tab.chk_run_legacy_behav3d.blockSignals(False)
+        tab._apply_clustering_family_mode("feature_based")
+        assert tab.btn_view_umap.isHidden()
