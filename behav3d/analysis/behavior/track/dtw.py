@@ -9,6 +9,7 @@ except Exception:
     dtw_ndim = None
 
 from behav3d.core.state_columns import FULL_STATE_COL
+from behav3d.analysis.behavior.track.dtw_compute import compute_dtw_matrix
 from behav3d.analysis.behavior.track.utils import _winfo
 
 
@@ -319,25 +320,36 @@ def extract_numeric_track_sequences(
 
 def _dtaidistance_ndim_matrix(
     sequences, *, window=None, max_dist=None, max_length_diff=None, penalty=None, psi=None,
-    parallel=True, inner_dist="squared euclidean",
+    parallel=True, inner_dist="squared euclidean", cache_dir=None, route="dtaidistance",
+    log=None,
 ):
+    """DTW matrix via dtaidistance, reusing a saved one when ``cache_dir`` is given
+    and the sequences and DTW settings are unchanged (see ``dtw_compute``)."""
     if dtw_ndim is None:
         raise ImportError(
             "dtaidistance is required for behavioral trajectory classification. "
             "Install the BEHAV3D requirements in the active notebook kernel."
         )
-    distances = dtw_ndim.distance_matrix_fast(
+    distances = compute_dtw_matrix(
         sequences,
-        compact=False,
+        route=route,
+        cache_dir=cache_dir,
+        dtw_kwargs=dict(
+            window=None if window is None else int(window),
+            max_dist=max_dist,
+            max_length_diff=max_length_diff,
+            penalty=penalty,
+            psi=psi,
+            inner_dist=str(inner_dist),
+        ),
         parallel=bool(parallel),
-        inner_dist=str(inner_dist),
-        window=None if window is None else int(window),
-        max_dist=max_dist,
-        max_length_diff=max_length_diff,
-        penalty=penalty,
-        psi=psi,
+        log=(lambda message: None) if log is None else log,
     )
     return _validate_distance_matrix(distances, len(sequences))
+
+
+def _dtw_progress_logger(verbose):
+    return (lambda message: _winfo("trajectory-dtai", message.strip())) if bool(verbose) else None
 
 
 def compute_dtaidistance_numeric_distance_matrix(
@@ -351,8 +363,13 @@ def compute_dtaidistance_numeric_distance_matrix(
     parallel=True,
     inner_dist="squared euclidean",
     verbose=True,
+    cache_dir=None,
 ):
-    """Compute a multivariate DTW distance matrix over numeric per-track feature arrays."""
+    """Compute a multivariate DTW distance matrix over numeric per-track feature arrays.
+
+    With ``cache_dir`` set, the matrix is saved there and reused on later calls
+    whose sequences and DTW settings are identical.
+    """
     if len(sequences) == 0:
         raise ValueError("No sequences available for distance computation.")
     if bool(verbose):
@@ -365,6 +382,7 @@ def compute_dtaidistance_numeric_distance_matrix(
     return _dtaidistance_ndim_matrix(
         sequences, window=window, max_dist=max_dist, max_length_diff=max_length_diff,
         penalty=penalty, psi=psi, parallel=parallel, inner_dist=inner_dist,
+        cache_dir=cache_dir, route="dtaidistance_features", log=_dtw_progress_logger(verbose),
     )
 
 
@@ -379,6 +397,7 @@ def compute_dtaidistance_onehot_distance_matrix(
     parallel=True,
     inner_dist="squared euclidean",
     verbose=True,
+    cache_dir=None,
 ):
     """Compute a DTW distance matrix using dtaidistance over one-hot vectors."""
     encoded_sequences, categories = _one_hot_encode_sequences(sequences)
@@ -392,6 +411,7 @@ def compute_dtaidistance_onehot_distance_matrix(
     distances = _dtaidistance_ndim_matrix(
         encoded_sequences, window=window, max_dist=max_dist, max_length_diff=max_length_diff,
         penalty=penalty, psi=psi, parallel=parallel, inner_dist=inner_dist,
+        cache_dir=cache_dir, route="dtaidistance_states", log=_dtw_progress_logger(verbose),
     )
     return distances, categories
 

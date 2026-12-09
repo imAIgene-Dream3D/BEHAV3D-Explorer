@@ -639,6 +639,19 @@ def _state_tab(params, out_dir, cell_type=CT):
     return StateClassificationSubTab(viewer=None, metadata_loader=loader, cell_type_getter=lambda: cell_type)
 
 
+def _refresh(tab, timeout=10.0):
+    """Start the (background) read of the Killing by State settings and wait for it."""
+    import time
+    app = _app()
+    tab._refresh_state_killing_source()
+    deadline = time.monotonic() + timeout
+    while tab._state_killing_loading and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    app.processEvents()
+    assert not tab._state_killing_loading, "the killing settings were never delivered"
+
+
 def _gui_project(tmp_path):
     """A project where Active Killing ran with window 5 and absolute threshold 10."""
     _extracted_output(tmp_path)
@@ -655,7 +668,7 @@ def _gui_project(tmp_path):
 def test_gui_defaults_follow_the_tab_and_warning_stays_hidden(tmp_path):
     _app()
     tab = _state_tab(_gui_project(tmp_path), tmp_path)
-    tab._refresh_state_killing_source()
+    _refresh(tab)
     assert tab.chk_state_killing_solo.isChecked() and tab.chk_state_killing_full_windows.isChecked()
     assert not tab.chk_state_killing_override.isChecked()
     assert tab.spin_state_killing_window.value() == 5
@@ -671,7 +684,7 @@ def test_gui_defaults_follow_the_tab_and_warning_stays_hidden(tmp_path):
 def test_gui_warning_appears_and_clears_as_values_change(tmp_path):
     _app()
     tab = _state_tab(_gui_project(tmp_path), tmp_path)
-    tab._refresh_state_killing_source()
+    _refresh(tab)
     tab.chk_state_killing_override.setChecked(True)
     assert tab.spin_state_killing_window.isEnabled()
     assert tab.label_state_killing_warning.isHidden()
@@ -707,7 +720,7 @@ def test_gui_override_does_not_round_the_threshold_away(tmp_path, death_column, 
     _extracted_output(tmp_path, threshold=threshold)
     params["active_killing"].update(death_signal_column=death_column, absolute_killing_threshold=threshold)
     tab = _state_tab(params, tmp_path)
-    tab._refresh_state_killing_source()
+    _refresh(tab)
     tab.chk_state_killing_override.setChecked(True)
     assert tab.spin_state_killing_threshold.value() == pytest.approx(shown)
     assert tab.label_state_killing_warning.isHidden()
@@ -721,7 +734,7 @@ def test_gui_multiplier_threshold_keeps_the_tab_precision(tmp_path):
         use_absolute_threshold=False, absolute_killing_threshold=None, killing_threshold_multiplier=1.25,
     )
     tab = _state_tab(params, tmp_path)
-    tab._refresh_state_killing_source()
+    _refresh(tab)
     tab.chk_state_killing_override.setChecked(True)
     assert tab.label_state_killing_threshold.text() == "Threshold (multiplier):"
     assert tab.spin_state_killing_threshold.value() == pytest.approx(1.25)
@@ -734,7 +747,7 @@ def test_gui_explains_missing_killing_features_and_blocks_the_button(tmp_path):
     csv = tmp_path / "analysis" / CT / "track_features" / f"BEHAV3D_{CT}_combined_track_features_filtered.csv"
     pd.DataFrame({"sample_name": ["S1"], "TrackID": [1], "position_t": [0]}).to_csv(csv, index=False)
     tab = _state_tab(params, tmp_path)
-    tab._refresh_state_killing_source()
+    _refresh(tab)
     assert not tab.btn_state_killing_report.isEnabled()
     assert not tab.label_state_killing_warning.isHidden()
     assert "Run Active Killing first, then Filtering" in tab.label_state_killing_warning.text()
@@ -744,7 +757,7 @@ def test_gui_settings_are_saved_and_restored(tmp_path):
     _app()
     params = _gui_project(tmp_path)
     tab = _state_tab(params, tmp_path)
-    tab._refresh_state_killing_source()
+    _refresh(tab)
     tab.chk_state_killing_solo.setChecked(False)
     tab.chk_state_killing_override.setChecked(True)
     tab.spin_state_killing_window.setValue(30)
@@ -760,13 +773,41 @@ def test_gui_settings_are_saved_and_restored(tmp_path):
 
     fresh = _state_tab(saved, tmp_path)
     fresh._queue_report_settings_restore(CT)
-    fresh._refresh_state_killing_source()
+    _refresh(fresh)
     fresh._apply_pending_report_settings()
     assert not fresh.chk_state_killing_solo.isChecked()
     assert fresh.chk_state_killing_override.isChecked()
     assert fresh.spin_state_killing_window.value() == 30
     assert [i.text() for i in fresh.list_state_killing_states.selectedItems()] == ["Dead"]
     assert "Window 30 tp differs" in fresh.label_state_killing_warning.text()
+
+
+def test_gui_reads_killing_settings_in_the_background(tmp_path):
+    from types import SimpleNamespace as NS
+    from unittest import mock
+
+    _app()
+    tab = _state_tab(_gui_project(tmp_path), tmp_path)
+    runs = []
+    tab._killing_bg = NS(run=lambda **kw: runs.append(kw), is_running=lambda: False)
+    from behav3d.napari._single_cell import _LatestOnlyLoader
+    tab._killing_loader = _LatestOnlyLoader(tab._killing_bg)
+    with mock.patch(
+        "behav3d.analysis.behavior.state.killing_by_state.resolve_killing_settings"
+    ) as resolve, mock.patch(
+        "behav3d.analysis.behavior.state.killing_by_state.read_state_labels"
+    ) as labels:
+        tab._refresh_state_killing_source()
+        assert resolve.call_count == 0 and labels.call_count == 0, "no disk read on the GUI thread"
+        assert not tab.btn_state_killing_report.isEnabled()
+        assert tab._state_killing_loading
+        assert len(runs) == 1
+    # The worker result is applied to the controls when it arrives.
+    result = runs[0]["fn"]()
+    runs[0]["on_done"](result)
+    assert not tab._state_killing_loading
+    assert tab.btn_state_killing_report.isEnabled()
+    assert tab.list_state_killing_states.count() == 4
 
 
 def test_gui_view_button_opens_the_report_when_it_exists(tmp_path):

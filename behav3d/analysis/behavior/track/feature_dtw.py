@@ -19,8 +19,11 @@ from behav3d.analysis.behavior.state.utils import (
     _set_classification_state_colors,
     _set_classification_state_order,
 )
+from behav3d.analysis.behavior.track.dtw_compute import compute_dtw_matrix
 from behav3d.analysis.behavior.track.utils import (
+    _dtw_cache_outfolder,
     _resolve_track_paths,
+    _timed_stage,
     get_dtaidistance_track_trajectories_filename,
 )
 from behav3d.analysis.behavior.track.visualization.plots.feature_dtw import (
@@ -403,8 +406,14 @@ def _resolve_selected_plot_feature_columns(
 def calculate_dtw(
     df_tracks,
     features=None,
+    cache_dir=None,
+    parallel=True,
 ):
     """DTW distance matrix over ``features`` (one row per track).
+
+    With ``cache_dir`` set, the matrix is saved there and reused on later calls
+    whose tracks and features are identical, so changing only the UMAP or
+    clustering settings does not repeat the slow DTW step.
 
     ``features=None`` resolves to the original BEHAV3D set: the three z-scored
     kinematic features plus every raw ``*_contact`` column present in
@@ -442,7 +451,14 @@ def calculate_dtw(
         dtw_rownames.append(f"{TrackID}--{sample_name}")
         dtw_input_tracks.append(track_features)
 
-    dtw_distance_matrix = dtw_ndim.distance_matrix_fast(dtw_input_tracks)
+    dtw_distance_matrix = compute_dtw_matrix(
+        dtw_input_tracks,
+        route="original_behav3d",
+        cache_dir=cache_dir,
+        dtw_kwargs=dict(inner_dist="squared euclidean"),
+        parallel=bool(parallel),
+        log=print,
+    )
     dtw_distance_matrix = pd.DataFrame(dtw_distance_matrix, index=dtw_rownames, columns=dtw_rownames)
     dtw_distance_matrix = _handle_nan_in_distance_matrix(
         dtw_distance_matrix, context="DTW distance matrix"
@@ -652,6 +668,7 @@ def run_tcell_analysis(
     min_track_length=None,
     max_track_length=None,
     contact_cols=None,
+    reuse_dtw=True,
 ):
     print(f"--------------- Performing {cell_type} behavioral analysis ---------------")
     start_time = time.time()
@@ -735,29 +752,36 @@ def run_tcell_analysis(
             "Invalid feature_scaling_preset. Supported values are None and 'original_behav3d'."
         )
 
-    dtw_distance_matrix = calculate_dtw(df_tracks, features=dtw_features)
+    with _timed_stage("feature-dtw", "DTW distances"):
+        dtw_distance_matrix = calculate_dtw(
+            df_tracks,
+            features=dtw_features,
+            cache_dir=_dtw_cache_outfolder(output_dir, cell_type) if reuse_dtw else None,
+        )
 
-    umap_embedding = fit_umap(
-        dtw_distance_matrix=dtw_distance_matrix,
-        umap_n_neighbors=umap_n_neighbors,
-        umap_minimal_distance=umap_minimal_distance,
-        random_state=seed,
-    )
+    with _timed_stage("feature-dtw", "UMAP"):
+        umap_embedding = fit_umap(
+            dtw_distance_matrix=dtw_distance_matrix,
+            umap_n_neighbors=umap_n_neighbors,
+            umap_minimal_distance=umap_minimal_distance,
+            random_state=seed,
+        )
 
-    df_clusters = cluster_umap(
-        umap_embedding=umap_embedding,
-        output_dir=output_dir,
-        nr_of_clusters=nr_of_clusters,
-        df_tracks=df_tracks,
-        df_tracks_summarized=df_tracks_summarized,
-        cell_type=cell_type,
-        cluster_percentage_group_by=cluster_percentage_group_by,
-        plot_results=plot_results,
-        random_state=seed,
-        output_subdir_name=output_subdir_name,
-        clear_outputs=clear_outputs,
-        plot_feature_cols=plot_feature_cols,
-    )
+    with _timed_stage("feature-dtw", "K-means clustering and plots"):
+        df_clusters = cluster_umap(
+            umap_embedding=umap_embedding,
+            output_dir=output_dir,
+            nr_of_clusters=nr_of_clusters,
+            df_tracks=df_tracks,
+            df_tracks_summarized=df_tracks_summarized,
+            cell_type=cell_type,
+            cluster_percentage_group_by=cluster_percentage_group_by,
+            plot_results=plot_results,
+            random_state=seed,
+            output_subdir_name=output_subdir_name,
+            clear_outputs=clear_outputs,
+            plot_feature_cols=plot_feature_cols,
+        )
     end_time = time.time()
     h, m, s = format_time(start_time, end_time)
     print(f"### DONE - elapsed time: {h}:{m:02}:{s:02}\n")

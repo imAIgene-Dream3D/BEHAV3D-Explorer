@@ -38,11 +38,14 @@ from behav3d.analysis.behavior.track.dtw import (
 )
 from behav3d.analysis.behavior.track.utils import (
     _default_behavioral_states_path,
+    _dtw_cache_outfolder,
     _filter_tracks_for_dtaidistance,
     _resolve_track_paths,
+    _timed_stage,
     _winfo,
     get_dtaidistance_track_trajectories_filename,
 )
+from behav3d.analysis.behavior.track.umap_pages import draw_umap_pages
 from behav3d.analysis.behavior.track.bouts import (
     _build_track_feature_adata,
     _resolve_track_classifier_path,
@@ -249,50 +252,20 @@ def _save_diagnostics(
 
     with PdfPages(pdf_path) as pdf:
         if umap_embedding is not None:
-            fig, ax = plt.subplots(figsize=(7, 6))
-            for cluster in resolved_cluster_order:
-                mask = labels.to_numpy() == str(cluster)
-                ax.scatter(
-                    umap_embedding[mask, 0],
-                    umap_embedding[mask, 1],
-                    s=18,
-                    alpha=0.8,
-                    color=color_map[cluster],
-                    label=str(cluster),
-                    linewidths=0,
-                )
-            ax.set_xlabel("UMAP1")
-            ax.set_ylabel("UMAP2")
-            ax.set_title(f"{basis_label} UMAP by cluster\n({umap_param_text})")
-            ax.legend(title=str(cluster_key), loc="best", frameon=False, markerscale=1.4)
-            fig.tight_layout()
-            pdf.savefig(fig, bbox_inches="tight")
-            plt.close(fig)
-
-            if resolved_group_col is not None:
-                groups = pd.Series(adata_tracks.obs[resolved_group_col]).astype(str)
-                group_order = sorted(groups.unique().tolist())
-                fig, ax = plt.subplots(figsize=(7, 6))
-                gcmap = plt.get_cmap("Set2")
-                gcolor_map = {grp: gcmap(i % gcmap.N) for i, grp in enumerate(group_order)}
-                for grp in group_order:
-                    mask = groups.to_numpy() == grp
-                    ax.scatter(
-                        umap_embedding[mask, 0],
-                        umap_embedding[mask, 1],
-                        s=18,
-                        alpha=0.8,
-                        color=gcolor_map[grp],
-                        label=grp,
-                        linewidths=0,
-                    )
-                ax.set_xlabel("UMAP1")
-                ax.set_ylabel("UMAP2")
-                ax.set_title(f"{basis_label} UMAP by {resolved_group_col}\n({umap_param_text})")
-                ax.legend(title=str(resolved_group_col), loc="best", frameon=False, markerscale=1.4)
-                fig.tight_layout()
-                pdf.savefig(fig, bbox_inches="tight")
-                plt.close(fig)
+            draw_umap_pages(
+                pdf,
+                umap_embedding,
+                labels=labels.to_numpy(),
+                cluster_order=resolved_cluster_order,
+                color_map=color_map,
+                cluster_key=cluster_key,
+                basis_label=basis_label,
+                umap_param_text=umap_param_text,
+                group_values=(
+                    adata_tracks.obs[resolved_group_col] if resolved_group_col is not None else None
+                ),
+                group_col=resolved_group_col,
+            )
         elif umap_error is not None:
             fig, ax = plt.subplots(figsize=(8, 3))
             ax.axis("off")
@@ -477,6 +450,120 @@ def _write_model_if_requested(adata_tracks, output_dir, cell_type, *, save_outpu
     return output_path
 
 
+def _require_distance_model(meta):
+    if meta.get("method") in FEATURE_ONLY_METHODS:
+        raise ValueError(
+            "Diagnostics are not available for this clustering model — no pairwise "
+            "distance matrix is stored for feature-based clustering methods (e.g. "
+            "'Original BEHAV3D' feature-DTW or bouts/state feature clustering). Use "
+            "the method-appropriate quality-control/diagnostics generator instead."
+        )
+
+
+def _resolve_umap_settings(adata_tracks, *, umap_n_neighbors, umap_min_dist, umap_spread, random_state):
+    """Fill UMAP settings left as None from the model, and remember the result on it.
+
+    Settings fall back to what the model was clustered with (UMAP defaults
+    15 / 0.1 / 1.0 and seed 123 for older models). The chosen values are written
+    back to the in-memory model so a later call without explicit values sees the
+    latest ones, and so the next model save stores them.
+    """
+    meta = _dtai_meta(adata_tracks)
+    resolved = {
+        "umap_n_neighbors": int(meta.get("umap_n_neighbors", 15) if umap_n_neighbors is None else umap_n_neighbors),
+        "umap_min_dist": float(meta.get("umap_min_dist", 0.1) if umap_min_dist is None else umap_min_dist),
+        "umap_spread": float(meta.get("umap_spread", 1.0) if umap_spread is None else umap_spread),
+    }
+    seed = int(meta.get("random_state", 123) if random_state is None else random_state)
+    if isinstance(adata_tracks.uns.get("dtai_trajectory_clustering"), dict):
+        adata_tracks.uns["dtai_trajectory_clustering"].update(resolved)
+    return resolved, seed
+
+
+def save_dtaidistance_umap_only(
+    adata_tracks,
+    output_dir,
+    cell_type,
+    *,
+    cluster_key=None,
+    outfolder=None,
+    group_col=None,
+    random_state=None,
+    umap_n_neighbors=None,
+    umap_min_dist=None,
+    umap_spread=None,
+    verbose=True,
+):
+    """Redraw only the UMAP pages for a saved trajectory model.
+
+    Writes ``dtaidistance_umap_plots.pdf`` and ``dtaidistance_umap_clusters.csv``.
+    It does not rewrite the model, rebuild exemplar or medoid overviews, or touch
+    the full diagnostics PDF. The embedding stays on the in-memory model, so a
+    following ``save_dtaidistance_diagnostics`` call with the same settings
+    reuses it instead of recomputing.
+    """
+    meta = _dtai_meta(adata_tracks)
+    _require_distance_model(meta)
+    paths = _resolve_track_paths(output_dir, cell_type)
+    resolved_cluster_key = _resolve_cluster_key(adata_tracks, cluster_key=cluster_key)
+    settings, seed = _resolve_umap_settings(
+        adata_tracks,
+        umap_n_neighbors=umap_n_neighbors,
+        umap_min_dist=umap_min_dist,
+        umap_spread=umap_spread,
+        random_state=random_state,
+    )
+    distances = _validate_distance_matrix(adata_tracks.X, adata_tracks.n_obs)
+    dest = Path(paths.clustering_outfolder if outfolder is None else outfolder)
+    dest.mkdir(parents=True, exist_ok=True)
+    with _timed_stage("trajectory-dtai", "UMAP"):
+        umap_embedding = _ensure_dtaidistance_umap(
+            adata_tracks,
+            distances,
+            random_state=seed,
+            n_neighbors=settings["umap_n_neighbors"],
+            min_dist=settings["umap_min_dist"],
+            spread=settings["umap_spread"],
+        )
+    labels = pd.Series(adata_tracks.obs[resolved_cluster_key]).astype(str)
+    cluster_order = _apply_state_order(
+        sorted(labels.unique().tolist(), key=_mixed_label_sort_key),
+        _get_classification_state_order(adata_tracks, resolved_cluster_key),
+    )
+    color_map = _normalize_label_color_map(
+        cluster_order, colors=_get_classification_state_colors(adata_tracks, resolved_cluster_key),
+    )
+    resolved_group_col = _resolve_diagnostics_group_col(adata_tracks, group_col=group_col)
+    umap_csv = dest / "dtaidistance_umap_clusters.csv"
+    umap_df = adata_tracks.obs.copy()
+    umap_df["UMAP1"] = umap_embedding[:, 0]
+    umap_df["UMAP2"] = umap_embedding[:, 1]
+    umap_df.to_csv(umap_csv, index=False)
+    umap_pdf = dest / "dtaidistance_umap_plots.pdf"
+    basis_label = (
+        "State-feature DTW" if meta.get("sequence_source") == "features" else "One-hot dtaidistance"
+    )
+    with PdfPages(umap_pdf) as pdf:
+        draw_umap_pages(
+            pdf,
+            umap_embedding,
+            labels=labels.to_numpy(),
+            cluster_order=cluster_order,
+            color_map=color_map,
+            cluster_key=resolved_cluster_key,
+            basis_label=basis_label,
+            umap_param_text=(
+                f"n_neighbors={settings['umap_n_neighbors']}, "
+                f"min_dist={settings['umap_min_dist']:g}, spread={settings['umap_spread']:g}"
+            ),
+            group_values=adata_tracks.obs[resolved_group_col] if resolved_group_col is not None else None,
+            group_col=resolved_group_col,
+        )
+    if bool(verbose):
+        _winfo("trajectory-dtai", f"saved UMAP plots: {umap_pdf}")
+    return {"umap_pdf": str(umap_pdf), "umap_csv": str(umap_csv), "umap_error": None}
+
+
 def save_dtaidistance_diagnostics(
     adata_tracks,
     output_dir,
@@ -485,7 +572,7 @@ def save_dtaidistance_diagnostics(
     cluster_key=None,
     outfolder=None,
     max_heatmap_tracks=200,
-    random_state=123,
+    random_state=None,
     group_col=None,
     umap_n_neighbors=None,
     umap_min_dist=None,
@@ -497,25 +584,20 @@ def save_dtaidistance_diagnostics(
 
     group_col optionally breaks the cluster-count/UMAP diagnostics down by a
     per-track grouping column (default: auto-detects "origin_cell_type" if present).
-    UMAP parameters left as None fall back to the values the model was clustered
-    with (or the UMAP defaults 15 / 0.1 / 1.0 for older models).
+    UMAP parameters and the seed left as None fall back to the values the model
+    was clustered with (UMAP defaults 15 / 0.1 / 1.0 and seed 123 for older
+    models), so the stored UMAP is reused rather than recomputed.
     """
     paths = _resolve_track_paths(output_dir, cell_type)
     resolved_cluster_key = _resolve_cluster_key(adata_tracks, cluster_key=cluster_key)
-    meta = _dtai_meta(adata_tracks)
-    if umap_n_neighbors is None:
-        umap_n_neighbors = meta.get("umap_n_neighbors", 15)
-    if umap_min_dist is None:
-        umap_min_dist = meta.get("umap_min_dist", 0.1)
-    if umap_spread is None:
-        umap_spread = meta.get("umap_spread", 1.0)
-    if meta.get("method") in FEATURE_ONLY_METHODS:
-        raise ValueError(
-            "Diagnostics are not available for this clustering model — no pairwise "
-            "distance matrix is stored for feature-based clustering methods (e.g. "
-            "'Original BEHAV3D' feature-DTW or bouts/state feature clustering). Use "
-            "the method-appropriate quality-control/diagnostics generator instead."
-        )
+    _require_distance_model(_dtai_meta(adata_tracks))
+    settings, seed = _resolve_umap_settings(
+        adata_tracks,
+        umap_n_neighbors=umap_n_neighbors,
+        umap_min_dist=umap_min_dist,
+        umap_spread=umap_spread,
+        random_state=random_state,
+    )
     distances = _validate_distance_matrix(adata_tracks.X, adata_tracks.n_obs)
     plot_paths = _save_diagnostics(
         adata_tracks,
@@ -523,11 +605,11 @@ def save_dtaidistance_diagnostics(
         paths.clustering_outfolder if outfolder is None else outfolder,
         cluster_key=resolved_cluster_key,
         max_heatmap_tracks=int(max_heatmap_tracks),
-        random_state=int(random_state),
+        random_state=seed,
         group_col=group_col,
-        umap_n_neighbors=int(umap_n_neighbors),
-        umap_min_dist=float(umap_min_dist),
-        umap_spread=float(umap_spread),
+        umap_n_neighbors=settings["umap_n_neighbors"],
+        umap_min_dist=settings["umap_min_dist"],
+        umap_spread=settings["umap_spread"],
     )
     adata_tracks.uns.setdefault("visualization", {})
     adata_tracks.uns["visualization"].update(plot_paths)
@@ -552,9 +634,14 @@ def save_dtaidistance_exemplar_overview(
     outfolder=None,
     n_per_cluster=None,
     random_state=None,
+    adata_filt=None,
     verbose=True,
 ):
-    """Save only the exemplar overview grid PDF to outfolder (default: clustering/)."""
+    """Save only the exemplar overview grid PDF to outfolder (default: clustering/).
+
+    ``adata_filt`` is the model's filtered per-timepoint table, already prepared
+    by ``_load_prepared_overview_table``; pass it to avoid reading the big file again.
+    """
     paths = _resolve_track_paths(output_dir, cell_type)
     meta = _dtai_meta(adata_tracks)
     resolved_cluster_key = _resolve_cluster_key(adata_tracks)
@@ -564,12 +651,8 @@ def save_dtaidistance_exemplar_overview(
         n_per_cluster = int(meta.get("n_per_cluster", 10))
     if random_state is None:
         random_state = int(meta.get("random_state", 123))
-    adata_filt = _load_filtered_state_adata_for_model(
-        adata_tracks, output_dir, cell_type, verbose=verbose,
-    )
-    _ensure_exemplar_coordinate_columns(
-        adata_filt, output_dir=output_dir, cell_type=cell_type, require_pixel_for_video=False,
-    )
+    if adata_filt is None:
+        adata_filt = _load_prepared_overview_table(adata_tracks, output_dir, cell_type, verbose=verbose)
     dest = Path(outfolder) if outfolder is not None else paths.clustering_outfolder
     dest.mkdir(parents=True, exist_ok=True)
     fig, _, _ = plot_exemplar_tracks_by_cluster(
@@ -640,23 +723,23 @@ def save_dtaidistance_medoid_overview(
     cell_type,
     *,
     outfolder=None,
+    adata_filt=None,
     verbose=True,
 ):
     """Save a one-page overview PDF with one panel per cluster, each showing only
     that cluster's medoid track - the single track closest (on average) to every
     other track in its cluster under the DTW distance used for clustering.
+
+    ``adata_filt`` is the prepared per-timepoint table (see
+    ``_load_prepared_overview_table``); pass it to avoid reading the big file again.
     """
     paths = _resolve_track_paths(output_dir, cell_type)
     meta = _dtai_meta(adata_tracks)
     resolved_cluster_key = _resolve_cluster_key(adata_tracks)
     state_col = str(meta.get("state_col", FULL_STATE_COL))
     time_col = str(meta.get("time_col", "position_t"))
-    adata_filt = _load_filtered_state_adata_for_model(
-        adata_tracks, output_dir, cell_type, verbose=verbose,
-    )
-    _ensure_exemplar_coordinate_columns(
-        adata_filt, output_dir=output_dir, cell_type=cell_type, require_pixel_for_video=False,
-    )
+    if adata_filt is None:
+        adata_filt = _load_prepared_overview_table(adata_tracks, output_dir, cell_type, verbose=verbose)
     dest = Path(outfolder) if outfolder is not None else paths.clustering_outfolder
     dest.mkdir(parents=True, exist_ok=True)
     fig = _build_medoid_overview_figure(
@@ -674,6 +757,55 @@ def save_dtaidistance_medoid_overview(
     if bool(verbose):
         _winfo("trajectory-dtai", f"saved medoid overview: {medoid_overview_pdf}")
     return str(medoid_overview_pdf)
+
+
+def _load_prepared_overview_table(adata_tracks, output_dir, cell_type, *, verbose=True):
+    """Filtered per-timepoint table with the coordinate columns the overviews need."""
+    adata_filt = _load_filtered_state_adata_for_model(
+        adata_tracks, output_dir, cell_type, verbose=verbose,
+    )
+    _ensure_exemplar_coordinate_columns(
+        adata_filt, output_dir=output_dir, cell_type=cell_type, require_pixel_for_video=False,
+    )
+    return adata_filt
+
+
+def save_dtaidistance_overviews(
+    adata_tracks,
+    output_dir,
+    cell_type,
+    *,
+    outfolder=None,
+    verbose=True,
+):
+    """Exemplar and medoid overview PDFs from a single read of the per-timepoint file.
+
+    Models built without behavioral states have no state bars to draw, so they
+    return an empty result without opening the big file. A medoid failure keeps
+    the exemplar PDF and is reported under ``medoid_error``.
+    """
+    if not bool(_dtai_meta(adata_tracks).get("has_behavioral_states", True)):
+        return {}
+    with _timed_stage("trajectory-dtai", "load per-timepoint data for overviews"):
+        adata_filt = _load_prepared_overview_table(adata_tracks, output_dir, cell_type, verbose=verbose)
+    result = {
+        "exemplar_overview_pdf": save_dtaidistance_exemplar_overview(
+            adata_tracks, output_dir, cell_type,
+            outfolder=outfolder, adata_filt=adata_filt, verbose=verbose,
+        ),
+        "medoid_overview_pdf": None,
+        "medoid_error": None,
+    }
+    try:
+        result["medoid_overview_pdf"] = save_dtaidistance_medoid_overview(
+            adata_tracks, output_dir, cell_type,
+            outfolder=outfolder, adata_filt=adata_filt, verbose=verbose,
+        )
+    except Exception as exc:
+        result["medoid_error"] = str(exc)
+        if bool(verbose):
+            _winfo("trajectory-dtai", f"skipping medoid overview due to error: {exc}")
+    return result
 
 
 def _load_filtered_state_adata_for_model(
@@ -984,8 +1116,13 @@ def run_categorical_dtaidistance_trajectory_clustering(
     output_subdir_name=None,
     random_state=123,
     verbose=True,
+    reuse_dtw=True,
 ):
     """Cluster categorical state trajectories with dtaidistance over one-hot encodings.
+
+    reuse_dtw=True keeps the DTW distances in ``analysis/<cell_type>/dtw_cache`` and
+    reuses them on later runs with identical tracks and DTW settings, so changing
+    only the clustering, UMAP or seed settings skips the slow DTW step.
 
     clustering_method="agglomerative" (default) uses AgglomerativeClustering with a
     fixed n_clusters/linkage. clustering_method="leiden" instead runs Leiden graph
@@ -1040,7 +1177,8 @@ def run_categorical_dtaidistance_trajectory_clustering(
 
     if bool(verbose):
         _winfo("trajectory-dtai", f"loading per-timepoint data: {adata_full_path}")
-    adata_full = sc.read_h5ad(adata_full_path)
+    with _timed_stage("trajectory-dtai", "load per-timepoint data"):
+        adata_full = sc.read_h5ad(adata_full_path)
 
     sequence_source = str(sequence_source).strip().lower()
     if sequence_source not in {"states", "features"}:
@@ -1085,16 +1223,17 @@ def run_categorical_dtaidistance_trajectory_clustering(
             f"filtering tracks with min_length={min_length}, {action_text} {length_text} | "
             f"state_col={state_col if state_col is not None else 'none'}",
         )
-    adata_filt = _filter_tracks_for_dtaidistance(
-        adata_full,
-        groupby_cols=list(groupby_cols),
-        time_col=str(time_col),
-        trajectory_size=trajectory_size,
-        min_length=min_length,
-        trim_mode=trim_mode,
-        split_long_tracks=split_long_tracks,
-        window_col=trajectory_window_col,
-    )
+    with _timed_stage("trajectory-dtai", "filter tracks"):
+        adata_filt = _filter_tracks_for_dtaidistance(
+            adata_full,
+            groupby_cols=list(groupby_cols),
+            time_col=str(time_col),
+            trajectory_size=trajectory_size,
+            min_length=min_length,
+            trim_mode=trim_mode,
+            split_long_tracks=split_long_tracks,
+            window_col=trajectory_window_col,
+        )
 
     # Full-tracklet net displacement: distance from each trajectory unit's own
     # first timepoint (0 at that first timepoint). Computed here, after the split
@@ -1216,22 +1355,24 @@ def run_categorical_dtaidistance_trajectory_clustering(
         psi=psi,
         parallel=parallel,
         verbose=verbose,
+        cache_dir=_dtw_cache_outfolder(output_dir, cell_type) if bool(reuse_dtw) else None,
     )
-    if sequence_source == "features":
-        if bool(verbose):
-            _winfo(
-                "trajectory-dtai",
-                f"computing pairwise feature dtaidistance distances for {len(numeric_sequences)} tracks",
-            )
-        distances = compute_dtaidistance_numeric_distance_matrix(numeric_sequences, **dtw_kwargs)
-        categories = sorted({str(v) for seq in sequences for v in seq})
-    else:
-        if bool(verbose):
-            _winfo(
-                "trajectory-dtai",
-                f"computing pairwise one-hot dtaidistance distances for {len(sequences)} tracks",
-            )
-        distances, categories = compute_dtaidistance_onehot_distance_matrix(sequences, **dtw_kwargs)
+    with _timed_stage("trajectory-dtai", "DTW distances"):
+        if sequence_source == "features":
+            if bool(verbose):
+                _winfo(
+                    "trajectory-dtai",
+                    f"computing pairwise feature dtaidistance distances for {len(numeric_sequences)} tracks",
+                )
+            distances = compute_dtaidistance_numeric_distance_matrix(numeric_sequences, **dtw_kwargs)
+            categories = sorted({str(v) for seq in sequences for v in seq})
+        else:
+            if bool(verbose):
+                _winfo(
+                    "trajectory-dtai",
+                    f"computing pairwise one-hot dtaidistance distances for {len(sequences)} tracks",
+                )
+            distances, categories = compute_dtaidistance_onehot_distance_matrix(sequences, **dtw_kwargs)
     dtw_backend = "dtaidistance"
 
     clustering_method = str(clustering_method).strip().lower()
@@ -1254,11 +1395,12 @@ def run_categorical_dtaidistance_trajectory_clustering(
     else:
         if bool(verbose):
             _winfo("trajectory-dtai", f"clustering precomputed distances with n_clusters={int(n_clusters)}")
-        raw_labels, _ = _cluster_precomputed_distances(
-            distances,
-            n_clusters=int(n_clusters),
-            linkage=str(linkage),
-        )
+        with _timed_stage("trajectory-dtai", "agglomerative clustering"):
+            raw_labels, _ = _cluster_precomputed_distances(
+                distances,
+                n_clusters=int(n_clusters),
+                linkage=str(linkage),
+            )
     labels, size_mapping = _relabel_by_cluster_size(raw_labels)
     track_obs[cluster_key] = _categorical_natural_sorted(labels)
     track_obs[f"{cluster_key}_raw"] = _categorical_natural_sorted(labels)

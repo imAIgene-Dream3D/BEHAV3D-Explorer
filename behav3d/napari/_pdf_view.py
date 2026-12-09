@@ -23,11 +23,12 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
-from qtpy.QtCore import QUrl
+from qtpy.QtCore import QObject, QUrl, Signal
 from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import (
     QDialog,
@@ -87,6 +88,9 @@ def show_matplotlib_figure(fig, title="BEHAV3D", parent=None):
 # ---------------------------------------------------------------------------
 # PDF rasterization
 # ---------------------------------------------------------------------------
+_PDF_RENDER_LOCK = threading.Lock()
+
+
 def is_pdf_viewable(path: Path) -> bool:
     """Return True when ``path`` is an existing ``.pdf`` file."""
     return path.suffix.lower() == ".pdf" and path.is_file()
@@ -115,21 +119,24 @@ def pdf_to_stack(
     """
     import pypdfium2 as pdfium  # local import keeps module load fast
 
-    pdf = pdfium.PdfDocument(str(path))
     scale = dpi / 72.0
     pages: list[np.ndarray] = []
-    try:
-        for i in range(len(pdf)):
-            if max_pages is not None and i >= max_pages:
-                break
-            page = pdf[i]
-            try:
-                img = page.render(scale=scale).to_pil().convert("RGBA")
-                pages.append(np.asarray(img))
-            finally:
-                page.close()
-    finally:
-        pdf.close()
+    # pdfium is not safe to use from two threads at once, and PDFs can now be
+    # rendered on worker threads as well as directly.
+    with _PDF_RENDER_LOCK:
+        pdf = pdfium.PdfDocument(str(path))
+        try:
+            for i in range(len(pdf)):
+                if max_pages is not None and i >= max_pages:
+                    break
+                page = pdf[i]
+                try:
+                    img = page.render(scale=scale).to_pil().convert("RGBA")
+                    pages.append(np.asarray(img))
+                finally:
+                    page.close()
+        finally:
+            pdf.close()
 
     if not pages:
         # Return a single-pixel white image so callers don't crash on
@@ -263,6 +270,83 @@ def open_pdf_in_napari(
         raise ValueError(f"Not a viewable PDF: {path}")
 
     stack = pdf_to_stack(path, dpi=dpi, max_pages=max_pages)
+    return show_pdf_stack(path, stack, reuse=reuse)
+
+
+class _GuiCaller(QObject):
+    """Runs a callable on the GUI thread when a worker thread emits it.
+
+    Must be created on the GUI thread (``_gui_caller`` does that on first use,
+    which happens from a click handler), so queued signals land there.
+    """
+
+    call = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self.call.connect(self._run)
+
+    def _run(self, fn):
+        fn()
+
+
+_GUI_CALLER: Optional[_GuiCaller] = None
+
+
+def _gui_caller() -> _GuiCaller:
+    global _GUI_CALLER
+    if _GUI_CALLER is None:
+        _GUI_CALLER = _GuiCaller()
+    return _GUI_CALLER
+
+
+def open_pdf_in_napari_async(
+    path: Path,
+    *,
+    dpi: int = 150,
+    reuse: bool = True,
+    max_pages: Optional[int] = None,
+    on_done: Optional[Callable] = None,
+    on_error: Optional[Callable[[Exception], None]] = None,
+) -> None:
+    """Like :func:`open_pdf_in_napari`, but renders the pages on a worker thread.
+
+    Returns at once. The image layer is added on the GUI thread when rendering
+    is done, then ``on_done(viewer)`` is called; a failure while rendering or
+    showing calls ``on_error(exception)`` instead. Call from the GUI thread.
+    """
+    path = Path(path)
+    if not is_pdf_viewable(path):
+        raise ValueError(f"Not a viewable PDF: {path}")
+    caller = _gui_caller()
+
+    def _fail(exc):
+        if on_error is not None:
+            on_error(exc)
+
+    def _show(stack):
+        try:
+            viewer = show_pdf_stack(path, stack, reuse=reuse)
+        except Exception as exc:
+            _fail(exc)
+            return
+        if on_done is not None:
+            on_done(viewer)
+
+    def _work():
+        try:
+            stack = pdf_to_stack(path, dpi=dpi, max_pages=max_pages)
+        except Exception as exc:
+            caller.call.emit(lambda exc=exc: _fail(exc))
+            return
+        caller.call.emit(lambda stack=stack: _show(stack))
+
+    threading.Thread(target=_work, name="behav3d-pdf-render", daemon=True).start()
+
+
+def show_pdf_stack(path: Path, stack, *, reuse: bool = True):
+    """Add an already rendered page stack to the result viewer (GUI thread only)."""
+    path = Path(path)
     viewer = _result_viewer(reuse=reuse)
 
     # Always add a fresh layer — keep previously opened BEHAV3D results
@@ -367,7 +451,9 @@ def reveal_in_folder(path: Path) -> bool:
 __all__ = [
     "is_pdf_viewable",
     "pdf_to_stack",
+    "show_pdf_stack",
     "open_pdf_in_napari",
+    "open_pdf_in_napari_async",
     "open_image_in_napari",
     "open_externally",
     "reveal_in_folder",

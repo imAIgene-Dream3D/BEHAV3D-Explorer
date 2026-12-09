@@ -167,11 +167,11 @@ Collapsed by default; the rows shown depend on the method.
 | **Parallel computation** | on | `dtw` / Feature-based | Uses several CPU cores for the distance calculation. |
 | **Save distance matrix CSV** | off | `dtw` / Feature-based | Also saves the full track-to-track distance matrix (large for many tracks). |
 | **Binary weight** | `1.0` (0–10) | Feature-based | Weight of the binary (e.g. contact) features in the distance: `1` = like one continuous feature, `0` = ignored, > 1 = contacts drive the clustering more. |
-| **UMAP n_neighbors** / **UMAP min_dist** / **UMAP spread** | `15` / `0.1` / `1.0` | `dtw` / Feature-based | Shape of the UMAP drawn in the diagnostics only — never changes the clusters. |
+| **UMAP n_neighbors** / **UMAP min_dist** / **UMAP spread** | `15` / `0.1` / `1.0` | `dtw` / Feature-based | Shape of the UMAP drawn in the diagnostics only, never changes the clusters. The same three boxes sit in the [Diagnostic](#diagnostic) section and stay in step with these. |
 | **Random seed** | `123` | always | Makes re-runs (and classifier training) reproducible. A seeded UMAP always runs on a single CPU core, because its multi-core mode gives slightly different results on every run. |
 | **Advanced: run legacy BEHAV3D algorithm (DTW → UMAP → KMeans)** | off | Feature-based | Reproduces the trajectory analysis of the [original BEHAV3D](https://www.nature.com/articles/s41587-022-01397-w) pipeline: DTW over the original BEHAV3D features (or your picks), a UMAP embedding of the distances, then K-means on the UMAP instead of **Method**. It also reads the summarised CSV written by [Filtering](../filtering.md#the-summarised-csv). A dialog reminds you that it needs tracks of equal length (filter or trim them in [Filtering](../filtering.md) first); tick **Don't show again** to hide it. |
 | **Use exact original BEHAV3D settings** | on | legacy | Uses the original features — `mean_square_displacement`, `speed`, `mean_dead_dye` and every detected contact column, scaled as in the paper. Untick to use your **Trajectory Features** picks instead. |
-| **UMAP n_neighbors** / **UMAP min_dist** | `15` / `0.1` | legacy | The UMAP that K-means clusters on. |
+| **UMAP n_neighbors** / **UMAP min_dist** | `15` / `0.1` | legacy | The UMAP that K-means clusters on. Changing them changes the clusters, so run again (the saved distances, see [Saved distances](#saved-distances), make that quick). |
 
 ### Choose a number of clusters
 
@@ -186,6 +186,12 @@ Click **▶ Run Track Clustering** (labelled **▶ Run Bout/Proportion Clusterin
 ```{warning}
 Running the clustering again **replaces the whole previous State Trajectory result of this cell type** — cluster names, reports and the trained classifier included. There is no Overwrite / Skip prompt.
 ```
+
+The **Log** shows which computer resources the distance step uses (and warns if it can only use one core), an estimate of how long it will take, then the percentage done with the time left, and the time each stage took (loading, filtering, distances, clustering).
+
+#### Saved distances
+
+The track-to-track distances are the slow part, so they are saved once per cell type and reused. Run again with a different number of clusters, linkage, method, seed or UMAP settings and the Log says *Reusing saved DTW distances*; the distance step is skipped. They are recalculated only when the tracks or the distance settings (for example the chosen features or the binary weight) change. They live in `analysis/<cell_type>/dtw_cache/` (one file per clustering basis, replaced when the input changes), outside the folder a new run clears. A file takes about 8 bytes per pair of tracks: roughly 16 MB for 2,000 tracks, 100 MB for 5,000 and 400 MB for 10,000. Delete the folder to free the space.
 
 When clustering finishes, a first **exemplar overview** is drawn automatically in `clustering/raw/`: `example_tracks_overview.pdf` (**Exemplars / cluster** random tracks per cluster, default 10, drawn as state bars) and, for the DTW options (State-based `dtw`, Feature-based), `medoid_tracks_overview.pdf` (the most central track of each cluster). The automatic overview is skipped for the legacy option and for Feature-based clusters on hand-picked features. If Behavioral State has been run for the cell type, you can still draw the exemplars for these clusters with the [Exemplar Tracks](#exemplar-tracks) report.
 
@@ -239,6 +245,14 @@ The settings a report ran with are saved per cell type in `behav3d_parameters.ym
 - **State-based `dtw` and Feature-based**: a UMAP of the trajectories coloured by cluster (drawn with the current **UMAP** settings of Advanced Configuration, so you can redraw it without re-clustering), cluster sizes and a heatmap of the track-to-track distances (up to 200 tracks). It also refreshes the exemplar and medoid overviews.
 - **bouts**: UMAP and correlation matrix, descriptor heatmap, matrix plot and cluster-occurrence ranking, plus the exemplar overview.
 - **Legacy option**: the original BEHAV3D UMAP, cluster-feature heatmap and cluster percentages.
+
+The **UMAP n_neighbors / min_dist / spread** boxes in this section are the same settings as in Advanced Configuration (change one and the other follows). For the legacy option they are hidden here, because there the UMAP decides the clusters: change it in Advanced Configuration and run again.
+
+**Calculate UMAP only** (`dtw` and Feature-based, after the clustering has run) is the quick way to try UMAP settings. It redraws just the UMAP pages, with the settings above, into `clustering/dtaidistance_umap_plots.pdf` and refreshes `dtaidistance_umap_clusters.csv`. It does not rebuild the cluster sizes, the distance heatmap or the exemplar and medoid overviews, does not touch the diagnostics PDF and does not rewrite the model file. Once the UMAP looks right, press **▶ Create Diagnostics** once to refresh everything; it reuses the UMAP already calculated for the same settings.
+
+### Background work
+
+Reading files and preparing results never freezes the window: the **👁** PDF buttons, renaming clusters (the report refresh after a rename included), the backprojection and Find a Behavior buttons, and the Filtering track length preview all run in the background and show a progress bar. While one of these runs, other analysis buttons ask you to wait.
 
 ### Exemplar Tracks
 
@@ -461,7 +475,7 @@ behavioral_trajectories/
                              per-frame table of the clustered frames used by backprojection
 ```
 
-Feature-based clustering on hand-picked features also writes the per-timepoint features it used to `behavioral_trajectories/trajectory_features/`. Exported backprojections go to `behavioral_states/backprojection/` (see [Export backprojection](#export-backprojection)).
+The saved track-to-track distances (see [Saved distances](#saved-distances)) sit next to it in `analysis/<cell_type>/dtw_cache/`, so a new run does not clear them. Feature-based clustering on hand-picked features also writes the per-timepoint features it used to `behavioral_trajectories/trajectory_features/`. Exported backprojections go to `behavioral_states/backprojection/` (see [Export backprojection](#export-backprojection)).
 
 ## Tips & best practices
 

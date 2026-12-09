@@ -1,3 +1,5 @@
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,6 +11,27 @@ from behav3d.analysis.behavior.utils import _sanitize_filename_token
 
 def _winfo(prefix, message):
     print(f"[{prefix}] INFO {message}")
+
+
+@contextmanager
+def _timed_stage(prefix, label):
+    """Log how long a pipeline stage took, so slow steps are easy to spot."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        _winfo(prefix, f"[timing] {label}: {time.perf_counter() - started:.1f}s")
+
+
+def _dtw_cache_outfolder(output_dir, cell_type):
+    """Folder for saved DTW distance matrices (no directories are created).
+
+    Sits next to, not inside, the trajectories folder, because the GUI deletes
+    that whole folder at the start of every clustering run.
+    """
+    if cell_type is None or len(str(cell_type).strip()) == 0:
+        raise ValueError("cell_type is required.")
+    return Path(output_dir).expanduser() / "analysis" / str(cell_type) / "dtw_cache"
 
 
 def get_track_classifier_filename(cell_type):
