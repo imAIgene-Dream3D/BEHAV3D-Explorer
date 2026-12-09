@@ -20,7 +20,7 @@ from behav3d.analysis.behavior.utils import (
     _vstart,
 )
 from behav3d.analysis.behavior.general.visualization.plots.proportion_bars import (
-    hash_stable_label_color,
+    hash_stable_label_color_map,
 )
 
 
@@ -58,19 +58,17 @@ def _default_label_color_map(labels, cmap_name="tab20"):
     labels = [] if labels is None else [str(x) for x in list(labels)]
     if len(labels) == 0:
         return {}
-    return {label: _coerce_hex_color(hash_stable_label_color(label, cmap_name=cmap_name)) for label in labels}
+    unique = hash_stable_label_color_map(labels, cmap_name=cmap_name)
+    return {label: _coerce_hex_color(unique[label]) for label in labels}
 
 
 def _normalize_label_color_map(labels, colors=None, cmap_name="tab20"):
     labels = [] if labels is None else [str(x) for x in list(labels)]
-    defaults = _default_label_color_map(labels, cmap_name=cmap_name)
     raw = {}
     if isinstance(colors, dict):
-        raw = {str(k): v for k, v in colors.items()}
-    return {
-        label: _coerce_hex_color(raw.get(label, defaults.get(label)), fallback=defaults.get(label, "#808080"))
-        for label in labels
-    }
+        raw = {str(k): _coerce_hex_color(v) for k, v in colors.items() if v is not None}
+    unique = hash_stable_label_color_map(labels, colors=raw, cmap_name=cmap_name)
+    return {label: _coerce_hex_color(unique[label]) for label in labels}
 
 
 def _get_classification_state_colors(adata, state_col):

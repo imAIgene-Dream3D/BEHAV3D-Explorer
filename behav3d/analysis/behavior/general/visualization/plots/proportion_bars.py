@@ -54,11 +54,59 @@ def hash_stable_label_color(label, cmap_name="tab20"):
     return str(mcolors.to_hex(cmap(idx / max(n - 1, 1))))
 
 
+def _distinct_palette(n_needed, cmap_name="tab20"):
+    """Ordered list of distinct hex colors, at least `n_needed` long.
+
+    Starts from `cmap_name`; for the default tab20 it is extended with tab20b/tab20c (60 colors),
+    and beyond that with evenly spaced hues, so large cluster sets never have to repeat a color.
+    """
+    cmap = plt.get_cmap(cmap_name)
+    n = max(int(getattr(cmap, "N", 20)), 1)
+    palette = [str(mcolors.to_hex(cmap(i / max(n - 1, 1)))) for i in range(n)]
+    if cmap_name == "tab20":
+        for extra in ("tab20b", "tab20c"):
+            ecmap = plt.get_cmap(extra)
+            palette += [str(mcolors.to_hex(ecmap(i / (ecmap.N - 1)))) for i in range(ecmap.N)]
+    palette = list(dict.fromkeys(palette))
+    k = 0
+    while len(palette) < n_needed:
+        hue = (k * 0.618033988749895) % 1.0
+        cand = str(mcolors.to_hex(mcolors.hsv_to_rgb((hue, 0.65, 0.9))))
+        if cand not in palette:
+            palette.append(cand)
+        k += 1
+    return palette
+
+
 def hash_stable_label_color_map(labels, colors=None, cmap_name="tab20"):
-    """Like _normalize_label_color_map, but the default fill is hash-stable, not position-based."""
+    """Per-label colors that never repeat within `labels`.
+
+    Saved colors are kept as is. Every other label prefers its hash-stable color (so a label
+    looks the same across reports when there is no clash) and, if that color is already taken
+    by another label in this set, takes the next free color of a larger palette instead.
+    """
     labels = [str(x) for x in list(labels or [])]
     saved = {str(k): v for k, v in dict(colors or {}).items()} if colors else {}
-    return {label: saved.get(label, hash_stable_label_color(label, cmap_name=cmap_name)) for label in labels}
+    result = {label: saved[label] for label in labels if label in saved}
+
+    def _key(c):
+        try:
+            return str(mcolors.to_hex(c, keep_alpha=False)).lower()
+        except Exception:
+            return str(c)
+
+    used = {_key(c) for c in result.values()}
+    pending = [label for label in labels if label not in result]
+    palette = _distinct_palette(len(used) + len(pending), cmap_name=cmap_name)
+    for label in pending:
+        pref = _key(hash_stable_label_color(label, cmap_name=cmap_name))
+        if pref not in used:
+            choice = pref
+        else:
+            choice = next((c for c in palette if _key(c) not in used), pref)
+        result[label] = choice
+        used.add(_key(choice))
+    return {label: result[label] for label in labels}
 
 
 def legend_layout(n_labels, *, max_ncol=8, row_height_in=0.22, base_margin_in):
