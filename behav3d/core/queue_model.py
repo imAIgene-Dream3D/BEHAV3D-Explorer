@@ -30,14 +30,15 @@ class StepIO:
     ``requires`` is a list of groups: every group is needed, any member of a
     group is enough.  ``uses`` are optional inputs, relevant for ordering only.
     ``modifies`` are artifacts rewritten (or left outdated) without being
-    created.  An ``exclusive`` step cannot usefully be queued twice for the
-    same output.
+    created, ``deletes`` those removed.  An ``exclusive`` step cannot usefully
+    be queued twice for the same output.
     """
 
     requires: Tuple[Tuple[Artifact, ...], ...] = ()
     uses: FrozenSet[Artifact] = frozenset()
     produces: FrozenSet[Artifact] = frozenset()
     modifies: FrozenSet[Artifact] = frozenset()
+    deletes: FrozenSet[Artifact] = frozenset()
     exclusive: bool = False
 
     @property
@@ -85,7 +86,8 @@ class Verdict:
 
     ``index`` is where it goes; ``item`` the row it replaces or must precede;
     ``missing`` the inputs nobody provides; ``outdated`` the ids of running or
-    finished rows that will need to be run again.
+    finished rows that will need to be run again.  ``destroys`` means *item*
+    removes something the new step reads, rather than the other way round.
     """
 
     kind: VerdictKind
@@ -93,6 +95,7 @@ class Verdict:
     item: Optional[QueueItem] = None
     missing: Tuple[Artifact, ...] = ()
     outdated: Tuple[int, ...] = ()
+    destroys: bool = False
 
 
 _PIXEL_CLASSIFIER = Artifact("classifier")
@@ -146,10 +149,33 @@ def step_io(step_id: str, params: Mapping, cell_types: Sequence[str]) -> StepIO:
     if step_id == "sc_state_cluster":
         return StepIO(requires=need("filtered", "features"), produces=each("state_full"),
                       exclusive=True)
+    if step_id == "sc_apply_hmm":
+        return StepIO(requires=need("filtered", "features"), produces=each("state_full"),
+                      exclusive=True)
     if step_id == "sc_track_cluster":
         requires = (need("state_full") if params.get("needs_states", True)
                     else need("filtered", "features"))
-        return StepIO(requires=requires, produces=each("track_model"), exclusive=True)
+        # The whole trajectory folder is replaced, trained classifier included.
+        # Only a clustering of behavioral states can be learnt by a classifier.
+        trainable = each("state_clustering")
+        if params.get("needs_states", True):
+            return StepIO(requires=requires, produces=each("track_model") | trainable,
+                          deletes=each("track_classifier"), exclusive=True)
+        return StepIO(requires=requires, produces=each("track_model"),
+                      deletes=each("track_classifier") | trainable, exclusive=True)
+    if step_id == "sc_train_track":
+        return StepIO(requires=need("state_clustering"), uses=each("state_full"),
+                      produces=each("track_classifier"), exclusive=True)
+    if step_id == "sc_apply_track":
+        # Files the user picked themselves are not tied to the queue.
+        requires = ()
+        if params.get("needs_classifier", True):
+            requires += need("track_classifier")
+        if params.get("needs_states", True):
+            requires += need("state_full")
+        # The applied result replaces the clustering the classifier learns from.
+        return StepIO(requires=requires, produces=each("track_model"),
+                      deletes=each("state_clustering"), exclusive=True)
     raise ValueError(f"Unknown queue step: {step_id}")
 
 
@@ -159,15 +185,30 @@ _USABLE = (ItemStatus.PENDING, ItemStatus.RUNNING, ItemStatus.DONE)
 def missing_inputs(before: Iterable[QueueItem], new: QueueItem,
                    exists: Callable[[Artifact], bool]) -> Tuple[Artifact, ...]:
     """First alternative of every input group of *new* that nothing provides."""
-    provided = {a for item in before if item.status in _USABLE for a in item.io.produces}
+    provided: set = set()
+    removed: set = set()
+    for item in before:
+        if item.status not in _USABLE:
+            continue
+        provided -= item.io.deletes
+        if item.status is not ItemStatus.DONE:  # a finished step shows on disk
+            removed |= item.io.deletes
+        provided |= item.io.produces
+        removed -= item.io.produces
     return tuple(
         group[0] for group in new.io.requires
-        if not any(a in provided or exists(a) for a in group)
+        if not any(a in provided or (a not in removed and exists(a)) for a in group)
     )
 
 
 def _outdates(later: QueueItem, earlier: QueueItem) -> bool:
-    """True if running *later* after *earlier* leaves *earlier*'s result outdated."""
+    """True if running *later* after *earlier* leaves *earlier*'s result outdated.
+
+    A step that reads what *earlier* writes belongs after it, whatever else it
+    rewrites (applying a classifier after training it, for example).
+    """
+    if earlier.io.produces & later.io.consumes:
+        return False
     return bool(later.io.rewrites & earlier.io.consumes)
 
 
@@ -193,6 +234,15 @@ def assess(items: Sequence[QueueItem], new: QueueItem,
             break
 
     missing = missing_inputs(items[:index], new, exists)
+    if missing and blocker is None:
+        # A waiting step may remove what *new* reads: then *new* goes first,
+        # unless that step would also wipe out or replace what *new* makes.
+        for position, item in enumerate(items):
+            if (item.status is ItemStatus.PENDING and item.io.deletes & new.io.consumes
+                    and not (item.io.rewrites | item.io.deletes) & new.io.produces
+                    and not missing_inputs(items[:position], new, exists)):
+                return Verdict(VerdictKind.PLACE_BEFORE, index=position, item=item,
+                               destroys=True)
     if missing:
         return Verdict(VerdictKind.MISSING, index=index, missing=missing)
     if blocker is not None:
@@ -265,7 +315,7 @@ def consumers_of(items: Sequence[QueueItem], failed: QueueItem) -> List[QueueIte
     Optional inputs and inputs with an untouched alternative do not count. The
     pixel classifier does: segmenting with the previous one would mislead.
     """
-    broken = set(failed.io.rewrites)
+    broken = set(failed.io.rewrites | failed.io.deletes)
     found: List[QueueItem] = []
     for item in items:
         if item is failed or item.status is not ItemStatus.PENDING:
@@ -273,5 +323,5 @@ def consumers_of(items: Sequence[QueueItem], failed: QueueItem) -> List[QueueIte
         lost = any(all(a in broken for a in group) for group in item.io.requires)
         if lost or _PIXEL_CLASSIFIER in (item.io.uses & broken):
             found.append(item)
-            broken |= item.io.rewrites
+            broken |= item.io.rewrites | item.io.deletes
     return found

@@ -6,7 +6,7 @@ a frozen step to its runner (see :mod:`behav3d.napari._queue_runners`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from behav3d.core.queue_model import ItemStatus, QueueItem, step_io
@@ -32,7 +32,10 @@ class StepType(Enum):
     MULTI_ORG_INTERACTION = "multi_org_interaction"
     INVASIVENESS = "invasiveness"
     SC_STATE_CLUSTER = "sc_state_cluster"
+    SC_APPLY_HMM = "sc_apply_hmm"
     SC_TRACK_CLUSTER = "sc_track_cluster"
+    SC_TRAIN_TRACK = "sc_train_track"
+    SC_APPLY_TRACK = "sc_apply_track"
 
     @property
     def label(self):
@@ -57,8 +60,17 @@ _LABELS = {
     StepType.MULTI_ORG_INTERACTION: "🤝 Interaction Overview",
     StepType.INVASIVENESS: "🧗 Invasiveness Analysis",
     StepType.SC_STATE_CLUSTER: "🔬 State Clustering",
+    StepType.SC_APPLY_HMM: "🧬 Apply Saved HMM",
     StepType.SC_TRACK_CLUSTER: "🛤️ Track Clustering",
+    StepType.SC_TRAIN_TRACK: "🌳 Train Track Classifier",
+    StepType.SC_APPLY_TRACK: "🎯 Apply Track Classifier",
 }
+
+#: Steps set up in the Single Cell tab for one cell type.
+SINGLE_CELL_STEPS = frozenset({
+    StepType.SC_STATE_CLUSTER, StepType.SC_APPLY_HMM, StepType.SC_TRACK_CLUSTER,
+    StepType.SC_TRAIN_TRACK, StepType.SC_APPLY_TRACK,
+})
 
 #: Segmentation methods that run for one cell type per step.
 PER_CELL_TYPE_SEGMENT_STEPS = frozenset({
@@ -75,6 +87,7 @@ POPULATION_STEPS = frozenset({
 #: Parameter keys holding frozen widget settings (not useful to show elsewhere).
 FROZEN_KEYS = frozenset({
     "run_params", "panel_params", "mc_params", "settings", "job", "needs_states",
+    "needs_classifier",
 })
 
 
@@ -114,7 +127,7 @@ class QueueStep(QueueItem):
             detail = f"{immune} → {targets}" if immune and targets else immune
         elif step_type in POPULATION_STEPS:
             detail = ", ".join(params.get("cell_types") or [])
-        elif step_type in (StepType.SC_STATE_CLUSTER, StepType.SC_TRACK_CLUSTER):
+        elif step_type in SINGLE_CELL_STEPS:
             detail = cell_type or ""
         return f"{step_type.label}: {detail}" if detail else step_type.label
 
@@ -205,6 +218,17 @@ def _collect_single_cell(owner, step_type: StepType, params: dict):
     if step_type == StepType.SC_STATE_CLUSTER:
         ok, settings = sc.state_tab.collect_queue_settings(ct)
         return {**params, "settings": settings} if ok else None
+    if step_type == StepType.SC_APPLY_HMM:
+        job = sc.state_tab.collect_apply_hmm(ct)
+        return None if job is None else {**params, "job": job}
+    if step_type == StepType.SC_TRAIN_TRACK:
+        return _collect_train_track(owner, sc, ct, params)
+    if step_type == StepType.SC_APPLY_TRACK:
+        job = sc.track_tab.collect_apply_track(ct, params.get("source", "apply"))
+        if job is None:
+            return None
+        return {**params, "job": job, "needs_classifier": job["needs_classifier"],
+                "needs_states": job["needs_states"]}
     states_expected = any(
         s.step_type == StepType.SC_STATE_CLUSTER and s.params.get("cell_type") == ct
         and s.status in (StepStatus.PENDING, StepStatus.RUNNING)
@@ -223,6 +247,25 @@ def _collect_single_cell(owner, step_type: StepType, params: dict):
         job["is_bouts"] or not job["features_only"] or job["use_state_preset"]
     )
     return {**params, "job": job, "needs_states": needs_states}
+
+
+def _collect_train_track(owner, sc, ct: str, params: dict):
+    """The classifier is trained on behavioral states, so check the clustering is."""
+    waiting = [
+        s for s in owner._steps
+        if s.step_type == StepType.SC_TRACK_CLUSTER and s.params.get("cell_type") == ct
+        and s.status in (StepStatus.PENDING, StepStatus.RUNNING)
+    ]
+    if waiting and not waiting[-1].params.get("needs_states", True):
+        owner._inform(
+            "Cannot Add to Queue",
+            "The track classifier needs a clustering based on behavioral states, and "
+            "the queued track clustering is feature based.",
+        )
+        return None
+    job = sc.track_tab.collect_train_track(ct)
+    sc.track_tab._persist_track_cfg(ct)
+    return {**params, "job": job}
 
 
 def _collect(owner, step_type: StepType, params: dict):
@@ -250,7 +293,7 @@ def _collect(owner, step_type: StepType, params: dict):
     if step_type == StepType.DEATH_DYNAMICS and owner.analysis_tab is not None:
         dd = owner._require_population_dynamics_tab()
         return {"group_cols": dd._selected_dd_group_cols(), **params}
-    if step_type in (StepType.SC_STATE_CLUSTER, StepType.SC_TRACK_CLUSTER):
+    if step_type in SINGLE_CELL_STEPS:
         return _collect_single_cell(owner, step_type, params)
     return params
 
@@ -276,10 +319,7 @@ def build(owner, step_type: StepType, params: dict | None = None):
     io = step_io(step_type.value, params, reads)
     if writes != reads:
         written = step_io(step_type.value, params, writes)
-        io = type(io)(
-            requires=io.requires, uses=io.uses, produces=written.produces,
-            modifies=io.modifies, exclusive=io.exclusive,
-        )
+        io = replace(io, produces=written.produces)
     return QueueStep(id=0, step_id=step_type.value, params=params, io=io,
                      context=project_context(owner.metadata_loader))
 
@@ -312,5 +352,8 @@ def launch(owner, step: QueueStep, *, plan, skip_existing: bool, callbacks: dict
         StepType.INVASIVENESS: owner._run_invasiveness,
         StepType.SC_STATE_CLUSTER: owner._run_sc_state_cluster,
         StepType.SC_TRACK_CLUSTER: owner._run_sc_track_cluster,
+        StepType.SC_APPLY_HMM: owner._run_sc_apply_hmm,
+        StepType.SC_TRAIN_TRACK: owner._run_sc_train_track,
+        StepType.SC_APPLY_TRACK: owner._run_sc_apply_track,
     }
     return unplanned[step_type](step, callbacks)

@@ -31,6 +31,7 @@ from qtpy.QtWidgets import (
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QCursor
 
+from behav3d.core.queue_model import Artifact
 from behav3d.core.run_plan import RunPlan, Status, scan_feature_items
 from behav3d.core.qt_help import HelpButton, make_help_row, reset_scroll_on_page_change
 from behav3d.napari._analysis import CollapsibleSection
@@ -3127,7 +3128,7 @@ class ActiveKillingPanel(QWidget):
         """Set the callback used by the cart button to enqueue this analysis."""
         self._queue_callback = callback
         if hasattr(self, "btn_queue"):
-            self.btn_queue.setEnabled(callback is not None and self.btn_run.isEnabled())
+            self._validate()
 
     def get_queue_params(self) -> dict:
         """Snapshot the current Active Killing analysis settings for the queue."""
@@ -3141,10 +3142,15 @@ class ActiveKillingPanel(QWidget):
             self.log("⚠️ Active Killing queue is not connected.")
             return
         self._validate()
-        if not self.btn_run.isEnabled():
+        if not self.btn_queue.isEnabled():
             return
         self._persist()
         self._queue_callback()
+
+    _will_produce = None
+
+    def _features_queued(self, immune: str) -> bool:
+        return bool(self._will_produce and self._will_produce(Artifact("features", immune)))
 
     def _validate(self):
         immune = self._get_immune_type()
@@ -3176,7 +3182,14 @@ class ActiveKillingPanel(QWidget):
             self.validation_label.setStyleSheet("color: #E57373; font-size: 10px;")
             self.btn_run.setEnabled(False)
             if hasattr(self, "btn_queue"):
-                self.btn_queue.setEnabled(self._queue_callback is not None and False)
+                self.btn_queue.setEnabled(False)
+            if self._features_queued(immune):
+                self.validation_label.setText(
+                    f"\u23f3 {immune} features will be created by the queued steps."
+                )
+                self.validation_label.setStyleSheet("color: #aaa; font-size: 10px;")
+                if hasattr(self, "btn_queue"):
+                    self.btn_queue.setEnabled(self._queue_callback is not None)
             return
 
         contact_column = self.contact_column_combo.currentText()
@@ -3199,7 +3212,10 @@ class ActiveKillingPanel(QWidget):
             self.validation_label.setStyleSheet("color: #E57373; font-size: 10px;")
             self.btn_run.setEnabled(False)
             if hasattr(self, "btn_queue"):
-                self.btn_queue.setEnabled(self._queue_callback is not None and False)
+                # A queued feature extraction may add the column.
+                self.btn_queue.setEnabled(
+                    self._queue_callback is not None and self._features_queued(immune)
+                )
         else:
             self.validation_label.setText(f"\u2713 Ready  \u2014  using: {csv.name}")
             self.validation_label.setStyleSheet("color: #66BB6A; font-size: 10px;")
@@ -4144,6 +4160,13 @@ class FeatureExtractionTab(QWidget):
         self.panels[ct] = panel
         icon = color_map.get(category, "")
         self.cell_tabs.addTab(panel, f"{icon} {ct}")
+
+    def refresh_queue_availability(self):
+        """Re-check Active Killing after the queue changed."""
+        panel = self.active_killing_panel
+        if panel is not None and self._queue_panel is not None and not panel._bg.is_running():
+            panel._will_produce = self._queue_panel.will_produce
+            panel._validate()
 
     def set_queue_panel(self, queue_panel):
         """Attach the processing queue so Active Killing can enqueue itself."""

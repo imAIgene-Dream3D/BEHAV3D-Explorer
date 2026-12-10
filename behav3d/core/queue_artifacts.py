@@ -29,6 +29,28 @@ def _listed(metadata, sample: str, artifact: Artifact) -> bool:
     return False
 
 
+def _trained_on_states(folder: Path, ct: str) -> bool:
+    """True if the saved clustering is one a track classifier can learn from."""
+    if not folder.is_dir():
+        return False
+    path = folder / f"BEHAV3D_{ct}_behavioral_trajectories.h5ad"
+    if not path.exists():
+        path = next(iter(sorted(folder.glob("*.h5ad"))), None)
+    if path is None:
+        return False
+    try:
+        import h5py
+
+        with h5py.File(path, "r") as handle:
+            meta = handle.get("uns/dtai_trajectory_clustering")
+            if meta is None or "source_adata_full_path" not in meta:
+                return False
+            flag = meta.get("has_behavioral_states")
+            return True if flag is None else bool(flag[()])
+    except OSError:
+        return False
+
+
 def artifact_exists(artifact: Artifact, out_dir, samples: Iterable[str],
                     *, partial: bool = False, metadata=None) -> bool:
     """True if *artifact* is present under *out_dir*.
@@ -70,6 +92,13 @@ def artifact_exists(artifact: Artifact, out_dir, samples: Iterable[str],
         return filtered_track_features_csv(out, ct).exists()
     if kind == "state_full":
         return (analysis / "behavioral_states" / f"BEHAV3D_{ct}_behavioral_states.h5ad").exists()
+    if kind == "track_classifier":
+        from behav3d.analysis.behavior.track.utils import get_track_classifier_filename
+
+        name = get_track_classifier_filename(ct)
+        return any((analysis / d / "classification" / name).exists() for d in _TRAJECTORY_DIRS)
+    if kind == "state_clustering":
+        return any(_trained_on_states(analysis / d, ct) for d in _TRAJECTORY_DIRS)
     if kind == "track_model":
         return any(any((analysis / d).glob("*.h5ad")) for d in _TRAJECTORY_DIRS)
     return False

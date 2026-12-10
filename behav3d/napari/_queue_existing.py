@@ -29,6 +29,13 @@ PLANNED_STEP_TYPES = frozenset({
 })
 
 
+_SINGLE_CELL_OUTPUTS = {
+    StepType.SC_APPLY_HMM: ("state_full", "Behavioral state results"),
+    StepType.SC_TRAIN_TRACK: ("track_classifier", "Trained track classifier"),
+    StepType.SC_APPLY_TRACK: ("track_model", "Trajectory results"),
+}
+
+
 class QueueExistingDataMixin:
     def _check_existing_data(self, exclude_types=frozenset(), steps=None) -> List[str]:
         """Return list of descriptions of data that will be overwritten.
@@ -213,6 +220,12 @@ class QueueExistingDataMixin:
                 if artifact_exists(Artifact(kind, ct), out_dir, samples):
                     what = "Behavioral state" if state else "Trajectory"
                     warnings.append(f"{what} results for {ct} (the folder is replaced)")
+
+            elif step.step_type in _SINGLE_CELL_OUTPUTS:
+                ct = step.params.get("cell_type", "")
+                kind, what = _SINGLE_CELL_OUTPUTS[step.step_type]
+                if artifact_exists(Artifact(kind, ct), out_dir, md["sample_name"].tolist()):
+                    warnings.append(f"{what} for {ct}")
 
         return warnings
 

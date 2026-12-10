@@ -7,6 +7,14 @@ from pathlib import Path
 from behav3d.napari._queue_steps import QueueStep
 
 
+def _all_invasiveness_targets(out_dir: Path, immune) -> list:
+    """Every target present in the filtered data of the given immune types."""
+    from behav3d.napari._analysis import _filtered_csv, _invasiveness_targets_in_csv
+
+    found = [t for im in immune for t in _invasiveness_targets_in_csv(_filtered_csv(out_dir, im))]
+    return sorted(set(found))
+
+
 class QueueRunnersMixin:
     # ── Step runners (non-interactive) ─────────────────────────────────
 
@@ -341,11 +349,12 @@ class QueueRunnersMixin:
         analysis_period_t = step.params.get("analysis_period_t")
         if analysis_period_t is None:
             analysis_period_t = step.params.get("analysis_period_min")
+        out_dir = Path(self.metadata_loader.output_dir)
         return self._run_async_analysis(
             dd,
             lambda: dd.run_invasiveness_for(
                 immune,
-                targets,
+                targets or _all_invasiveness_targets(out_dir, immune),
                 summary_stat=summary_stat,
                 group_by_line_condition=group_by_line_condition,
                 analysis_period_t=analysis_period_t,
@@ -573,4 +582,19 @@ class QueueRunnersMixin:
         sc.track_tab.run_track_clustering(
             interactive=False, extra_callbacks=extra_callbacks, job=step.params.get("job"),
         )
+        return sc.track_tab
+
+    def _run_sc_apply_hmm(self, step: QueueStep, extra_callbacks):
+        sc = self._require_single_cell_tab()
+        sc.state_tab.run_apply_hmm(step.params["job"], extra_callbacks)
+        return sc.state_tab
+
+    def _run_sc_train_track(self, step: QueueStep, extra_callbacks):
+        sc = self._require_single_cell_tab()
+        sc.track_tab.run_train_track(step.params["job"], extra_callbacks)
+        return sc.track_tab
+
+    def _run_sc_apply_track(self, step: QueueStep, extra_callbacks):
+        sc = self._require_single_cell_tab()
+        sc.track_tab.run_apply_track(step.params["job"], extra_callbacks)
         return sc.track_tab

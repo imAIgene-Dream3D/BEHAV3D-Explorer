@@ -7,6 +7,7 @@ from qtpy.QtCore import Qt, QSize, QEvent, QThread, QTimer
 from qtpy.QtGui import QIcon
 import logging
 import os
+import traceback
 import napari
 
 from behav3d.napari._background_runner import (
@@ -355,6 +356,23 @@ class BEHAV3DWidget(QWidget):
         sc.track_tab.btn_queue_track_cluster.clicked.connect(
             lambda: self._add_sc_step_to_queue(StepType.SC_TRACK_CLUSTER)
         )
+        sc.state_tab.btn_queue_apply_hmm.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_HMM)
+        )
+        sc.track_tab.btn_queue_train_track.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_TRAIN_TRACK)
+        )
+        sc.track_tab.btn_queue_apply_track.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_TRACK, source="apply")
+        )
+        sc.track_tab.btn_queue_apply_pretrained.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_TRACK, source="pretrained")
+        )
+
+        # Let the tabs offer steps whose input an earlier queued step creates.
+        for tab in (sc.state_tab, sc.track_tab, dd):
+            tab.set_queue_lookup(self.queue_panel.will_produce)
+        self.queue_panel.queue_changed.connect(self._on_queue_changed, Qt.QueuedConnection)
 
         # Cellpose +🛒 button
         cp = self.segmentation_tab.cellpose_page
@@ -778,8 +796,8 @@ class BEHAV3DWidget(QWidget):
     def _add_invasiveness_to_queue(self):
         dd = self.analysis_tab.population_dynamics_tab
         immune_list = dd._selected_invasiveness_immune()
-        targets = dd._selected_invasiveness_targets()
-        if not immune_list or not targets:
+        targets = dd.invasiveness_queue_targets()  # [] = all, decided at run time
+        if not immune_list or targets is None:
             from qtpy.QtWidgets import QMessageBox
             QMessageBox.warning(
                 self, "Cannot Add to Queue",
@@ -878,8 +896,8 @@ class BEHAV3DWidget(QWidget):
         # Invasiveness (immune-cell perspective) uses its own selectors,
         # independent of the target/interaction pickers above.
         inv_immune = dd._selected_invasiveness_immune()
-        inv_targets = dd._selected_invasiveness_targets()
-        if inv_immune and inv_targets:
+        inv_targets = dd.invasiveness_queue_targets()
+        if inv_immune and inv_targets is not None:
             self.queue_panel.add_step(
                 StepType.INVASIVENESS,
                 params={
@@ -907,7 +925,23 @@ class BEHAV3DWidget(QWidget):
             )
 
     # ── Single Cell queue helpers ───────────────────────────────────────
-    def _add_sc_step_to_queue(self, step_type):
+    def _on_queue_changed(self):
+        """Refresh what can be queued; a running queue is left alone."""
+        if self.queue_panel.engine.running:
+            return
+        sc = self.analysis_tab.single_cell_tab
+        for refresh in (
+            sc.state_tab._check_prerequisites,
+            sc.track_tab._check_prerequisites,
+            self.analysis_tab.population_dynamics_tab.refresh_queue_availability,
+            self.feature_extraction_tab.refresh_queue_availability,
+        ):
+            try:
+                refresh()
+            except Exception:
+                traceback.print_exc()
+
+    def _add_sc_step_to_queue(self, step_type, **extra):
         """Add a single-cell analysis step to the queue, tagging the
         currently selected cell type in the SingleCellTab."""
         try:
@@ -916,7 +950,7 @@ class BEHAV3DWidget(QWidget):
         except Exception:
             ct = ""
         params = {"cell_type": ct} if ct else {}
-        self.queue_panel.add_step(step_type, params=params)
+        self.queue_panel.add_step(step_type, params={**params, **extra})
 
     def _on_tab_changed(self, index):
         """Intercept tab switches to handle exit warnings and missing output dir."""

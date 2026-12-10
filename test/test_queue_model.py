@@ -215,3 +215,121 @@ def test_failed_filtering_leaves_steps_that_can_use_raw_features():
     report = make("death_dynamics", ["tcell"], item_id=3)
 
     assert consumers_of([filtering, states, report], filtering) == [report]
+
+
+def _chain():
+    """Clustering, then training on it, then applying the trained classifier."""
+    states = disk(Artifact("state_full", T))
+    cluster = make("sc_track_cluster", [T], item_id=1)
+    train = make("sc_train_track", [T], item_id=2)
+    apply = make("sc_apply_track", [T], item_id=3,
+                 params={"needs_classifier": True, "needs_states": True})
+    return states, cluster, train, apply
+
+
+def test_cluster_train_apply_can_be_queued_in_that_order():
+    states, cluster, train, apply = _chain()
+
+    assert assess([cluster], train, states).kind is VerdictKind.OK
+    assert assess([cluster, train], apply, states).kind is VerdictKind.OK
+
+
+def test_clustering_deletes_the_classifier_already_on_disk():
+    on_disk = disk(Artifact("state_full", T), Artifact("track_classifier", T))
+    _, cluster, _, apply = _chain()
+
+    verdict = assess([cluster], apply, on_disk)
+
+    assert verdict.kind is VerdictKind.MISSING
+    assert verdict.missing == (Artifact("track_classifier", T),)
+
+
+def test_clustering_added_after_a_waiting_apply_runs_after_it():
+    on_disk = disk(Artifact("state_full", T), Artifact("track_classifier", T))
+    _, cluster, _, apply = _chain()
+
+    verdict = assess([apply], cluster, on_disk)
+
+    assert (verdict.kind, verdict.index) == (VerdictKind.OK, 1)
+
+
+def test_apply_with_files_chosen_by_the_user_needs_nothing_from_the_queue():
+    apply = make("sc_apply_track", [T], params={"needs_classifier": False, "needs_states": False})
+
+    assert assess([], apply, disk()).kind is VerdictKind.OK
+
+
+def test_saved_hmm_provides_the_states_that_trajectories_need():
+    features = disk(Artifact("features", T))
+    hmm = make("sc_apply_hmm", [T], item_id=1)
+    cluster = make("sc_track_cluster", [T], item_id=2)
+
+    assert assess([], hmm, features).kind is VerdictKind.OK
+    assert assess([hmm], cluster, features).kind is VerdictKind.OK
+
+
+def _trained_on_disk():
+    return disk(Artifact("state_full", T), Artifact("state_clustering", T),
+                Artifact("track_classifier", T))
+
+
+def _own_files(item_id):
+    return make("sc_apply_track", [T], item_id=item_id,
+                params={"needs_classifier": False, "needs_states": False})
+
+
+def test_applying_after_a_waiting_training_keeps_the_training_first():
+    train = make("sc_train_track", [T], item_id=1)
+
+    verdict = assess([train], _own_files(2), _trained_on_disk())
+
+    assert (verdict.kind, verdict.index) == (VerdictKind.OK, 1)
+
+
+def test_training_added_after_a_waiting_apply_is_placed_before_it():
+    apply = _own_files(1)
+
+    verdict = assess([apply], make("sc_train_track", [T], item_id=2), _trained_on_disk())
+
+    assert (verdict.kind, verdict.index) == (VerdictKind.PLACE_BEFORE, 0)
+    assert verdict.destroys
+    assert can_move([make("sc_train_track", [T], item_id=2), apply], 1, -1,
+                    _trained_on_disk()) is not None
+
+
+def test_feature_based_clustering_gives_nothing_to_train_on():
+    cluster = make("sc_track_cluster", [T], item_id=1, params={"needs_states": False})
+
+    verdict = assess([cluster], make("sc_train_track", [T], item_id=2), _trained_on_disk())
+
+    assert verdict.kind is VerdictKind.MISSING
+
+
+def test_a_finished_training_does_not_survive_a_later_clustering():
+    train = make("sc_train_track", [T], item_id=1, status=ItemStatus.DONE)
+    cluster = make("sc_track_cluster", [T], item_id=2, status=ItemStatus.DONE)
+    apply = make("sc_apply_track", [T], item_id=3)
+
+    verdict = assess([train, cluster], apply, disk(Artifact("state_full", T)))
+
+    assert verdict.kind is VerdictKind.MISSING
+
+
+def test_only_a_state_based_clustering_on_disk_can_be_trained_on(tmp_path):
+    import h5py
+
+    from behav3d.core.queue_artifacts import artifact_exists
+
+    folder = tmp_path / "analysis" / T / "behavioral_trajectories"
+    folder.mkdir(parents=True)
+    path = folder / f"BEHAV3D_{T}_behavioral_trajectories.h5ad"
+    wanted = Artifact("state_clustering", T)
+    for source, has_states, expected in ((None, True, False), ("x.h5ad", False, False),
+                                         ("x.h5ad", True, True)):
+        with h5py.File(path, "w") as handle:
+            meta = handle.create_group("uns/dtai_trajectory_clustering")
+            meta["has_behavioral_states"] = has_states
+            if source:
+                meta["source_adata_full_path"] = source
+
+        assert artifact_exists(wanted, tmp_path, ["s1"]) is expected

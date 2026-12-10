@@ -161,3 +161,58 @@ def test_multicolor_tracking_provides_the_merged_cell_type(tmp_path, monkeypatch
     panel.tracking_tab._multicolor_panels = {"tcell": SimpleNamespace(channel_types=["tcell_a"])}
     step = _queue_steps.build(panel, StepType.TRACK)
     assert Artifact("tracks", "tcell_merged") in step.io.produces
+
+
+def test_the_panel_says_what_the_queue_will_create(tmp_path, monkeypatch):
+    panel = _panel(tmp_path, monkeypatch)
+    changes = []
+    panel.queue_changed.connect(lambda: changes.append(True))
+
+    panel.add_step(StepType.SEGMENT)
+
+    assert panel.will_produce(Artifact("segments", "tcell"))
+    assert not panel.will_produce(Artifact("tracks", "tcell"))
+    assert changes
+    panel.clear_queue()
+    assert not panel.will_produce(Artifact("segments", "tcell"))
+
+
+@pytest.mark.parametrize("queued, ticked, stored", [
+    (True, {}, []),                                      # no boxes yet: all
+    (True, {"organoid": True, "caf": True}, []),         # all ticked: all
+    (True, {"organoid": True, "caf": False}, ["organoid"]),
+    (False, {"organoid": True, "caf": True}, ["organoid", "caf"]),
+    (False, {}, None),                                   # nothing to add
+    (True, {"organoid": False}, None),
+])
+def test_invasiveness_targets_stored_in_the_queue(queued, ticked, stored):
+    from types import SimpleNamespace
+
+    from behav3d.napari._analysis import PopulationDynamicsTab
+
+    tab = SimpleNamespace(
+        _inv_target_checks=dict(ticked),
+        _selected_invasiveness_targets=lambda: [t for t, on in ticked.items() if on],
+        invasiveness_waits_for_queue=lambda: queued,
+    )
+
+    assert PopulationDynamicsTab.invasiveness_queue_targets(tab) == stored
+
+
+def test_invasiveness_waits_when_filtering_is_queued_over_an_old_file(tmp_path):
+    from types import SimpleNamespace
+
+    from behav3d.napari._analysis import PopulationDynamicsTab
+
+    folder = tmp_path / "analysis" / "tcell" / "track_features"
+    folder.mkdir(parents=True)
+    (folder / "BEHAV3D_tcell_combined_track_features_filtered.csv").write_text(
+        "TrackID,organoid_invasiveness_perc\n1,0.5\n"
+    )
+    tab = SimpleNamespace(
+        _selected_invasiveness_immune=lambda: ["tcell"],
+        metadata_loader=SimpleNamespace(output_dir=str(tmp_path)),
+        _filtering_queued=lambda ct: True,
+    )
+
+    assert PopulationDynamicsTab.invasiveness_waits_for_queue(tab)

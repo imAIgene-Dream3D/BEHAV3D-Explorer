@@ -21,7 +21,7 @@ from qtpy.QtWidgets import (
 from behav3d.core.queue_artifacts import artifact_exists
 from behav3d.core.queue_engine import QueueEngine
 from behav3d.core.queue_model import (
-    VerdictKind, assess, can_move, dependents_of, missing_inputs,
+    Artifact, VerdictKind, assess, can_move, dependents_of, missing_inputs,
 )
 from behav3d.napari import _queue_steps
 from behav3d.napari._background_runner import (
@@ -46,6 +46,11 @@ _INPUTS = {
     "features": ("extracted features", StepType.FEATURE_EXTRACT),
     "filtered": ("filtered tracks", StepType.FILTER),
     "state_full": ("behavioral states", StepType.SC_STATE_CLUSTER),
+    "track_model": ("a trajectory clustering", StepType.SC_TRACK_CLUSTER),
+    "track_classifier": ("a trained track classifier", StepType.SC_TRAIN_TRACK),
+    "state_clustering": (
+        "a trajectory clustering based on behavioral states", StepType.SC_TRACK_CLUSTER,
+    ),
 }
 
 _WAITING = (StepStatus.PENDING, StepStatus.FAILED, StepStatus.SKIPPED)
@@ -56,6 +61,8 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
 
     # Emitted when queue finishes (success or with errors)
     queue_finished = Signal()
+    # Emitted when steps are added, removed, reordered or change status
+    queue_changed = Signal()
 
     # StepType.SEGMENT is a placeholder meaning "the active segmentation method".
     # _on_preset_selected replaces it at load-time with the real step type
@@ -271,6 +278,13 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
                 "color: #e0e0e0; font-size: 12px; font-weight: bold;"
             )
 
+    def will_produce(self, artifact: Artifact) -> bool:
+        """True if a step that is still to run creates *artifact*."""
+        return any(
+            artifact in s.io.produces for s in self._steps
+            if s.status in (StepStatus.PENDING, StepStatus.RUNNING)
+        )
+
     # ── Dialogs ────────────────────────────────────────────────────────
 
     def _confirm(self, title: str, text: str, yes_label: str) -> bool:
@@ -360,10 +374,16 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
             return self._replace(step, verdict)
         if kind is VerdictKind.PLACE_BEFORE and step.step_type != StepType.TRAIN:
             blocker = verdict.item.display_label
+            reason = (
+                f"{blocker} replaces data that {step.display_label} needs, so "
+                f"{step.display_label} has to run first."
+                if verdict.destroys else
+                f"{blocker} uses the result of {step.display_label}. Running it "
+                f"afterwards would leave {blocker} outdated."
+            )
             if not self._confirm(
                 "Order of Steps",
-                f"{blocker} uses the result of {step.display_label}. Running it "
-                f"afterwards would leave {blocker} outdated.",
+                reason,
                 f"Place it before {verdict.item.step_type.label}",
             ):
                 return False
@@ -391,7 +411,7 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
         params = None
         if producer is None:
             producer, params = self._active_segment_step()
-        elif producer == StepType.SC_STATE_CLUSTER:
+        elif producer in _queue_steps.SINGLE_CELL_STEPS:
             params = {"cell_type": artifact.cell_type}
         if producer is None:
             self._inform(
@@ -490,6 +510,7 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
         self.empty_label.setVisible(not self._steps)
         self._update_badge()
         self._refresh_run_buttons()
+        self.queue_changed.emit()
 
     def _refresh_run_buttons(self) -> None:
         running = self.engine.running
