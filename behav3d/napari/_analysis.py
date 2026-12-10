@@ -2280,8 +2280,9 @@ class PopulationDynamicsTab(QWidget):
         cts = list(cell_types)
         ints = list(interaction_cell_types)
         if not cts or not ints:
-            return
+            return False
         out_dir = str(Path(self.metadata_loader.output_dir).expanduser())
+        any_ok = False
         for ct in cts:
             csv = _filtered_csv(Path(out_dir), ct)
             if not csv.exists():
@@ -2308,11 +2309,13 @@ class PopulationDynamicsTab(QWidget):
                     group_by_line_condition=group_by_line_condition,
                 )
                 self._log(f"✅ Interaction Analysis complete for {ct}.")
+                any_ok = True
             except Exception as e:
                 traceback.print_exc()
                 self._log(f"❌ Interaction Analysis failed for {ct}: {e}")
                 if not interactive:
                     raise
+        return any_ok
 
     def run_multi_organoid_interaction_for(
         self,
@@ -2343,7 +2346,7 @@ class PopulationDynamicsTab(QWidget):
         cts = list(cell_types)
         ints = list(interaction_cell_types)
         if not cts or not ints:
-            return
+            return False
         if not _has_dead_channel(self.metadata_loader.metadata):
             self._log(
                 "ⓘ Running Interaction Overview without dead "
@@ -2378,7 +2381,7 @@ class PopulationDynamicsTab(QWidget):
                 f"⏭ Skipping Interaction Overview: no targets with "
                 f"usable data."
             )
-            return
+            return False
 
         try:
             self._log(
@@ -2397,11 +2400,13 @@ class PopulationDynamicsTab(QWidget):
                 show_plots=show_plots,
             )
             self._log("✅ Interaction Overview complete.")
+            return True
         except Exception as e:
             traceback.print_exc()
             self._log(f"❌ Interaction Overview failed: {e}")
             if not interactive:
                 raise
+            return False
 
     # ── Invasiveness Analysis (Step 3, immune-cell perspective) ─────────
     def _selected_invasiveness_immune(self) -> list[str]:

@@ -3294,14 +3294,34 @@ class ActiveKillingPanel(QWidget):
             return
         if refuse_if_busy(self, "starting Active Killing", bg=self._bg):
             return
-
-        from behav3d.features.advanced_timepoint_features import run_active_killing_analysis
-
         # Persist + snapshot widget state before running.
         self._persist()
-        immune = self._get_immune_type()
-        targets = self._get_selected_targets()
-        params = self._collect_params()
+        self._start_analysis(self._get_immune_type(), self._collect_params())
+
+    def run_analysis(self, interactive: bool = True, extra_callbacks=None, *, params=None):
+        """Queue entry point: run with the settings frozen when the step was added.
+
+        ``params`` is the dict from :meth:`get_queue_params`; by default the
+        current widget values are used.
+        """
+        if params is None:
+            params = self.get_queue_params()
+        params = dict(params)
+        immune = params.pop("immune_type", None) or self._get_immune_type()
+        if not params.get("target_types"):
+            self.log("\u26a0\ufe0f No target cell types selected for active killing.")
+            fire_extra_callback(extra_callbacks, "on_failed", "no target cell types selected")
+            return
+        if self._bg.is_running():
+            fire_extra_callback(extra_callbacks, "on_failed", "already running")
+            return
+        self._start_analysis(immune, params, interactive=interactive,
+                             extra_callbacks=extra_callbacks)
+
+    def _start_analysis(self, immune, params, *, interactive=True, extra_callbacks=None):
+        from behav3d.features.advanced_timepoint_features import run_active_killing_analysis
+
+        targets = list(params["target_types"])
         md = self.metadata_loader.metadata
 
         self.btn_run.setText("\u23f3 Running\u2026")
@@ -3370,11 +3390,24 @@ class ActiveKillingPanel(QWidget):
                     "was built before this run and doesn't include these results yet."
                 )
             self.btn_run.setText("\u25b6  Run Active Killing Analysis")
-            self._offer_open_folder(results_dir, stale_filtered_cell_types=stale_filtered)
+            notify_results_changed(self)
+            if interactive:
+                self._offer_open_folder(results_dir, stale_filtered_cell_types=stale_filtered)
+
+        def _finish(result):
+            try:
+                _on_done(result)
+            except Exception as e:
+                import traceback as _tb
+                _tb.print_exc()
+                _on_failed(str(e))
+                return
+            fire_extra_callback(extra_callbacks, "on_done", result)
 
         def _on_failed(err: str):
             self.log(f"\u274c Active Killing Analysis error: {err}")
             self.btn_run.setText("\u25b6  Run Active Killing Analysis")
+            fire_extra_callback(extra_callbacks, "on_failed", err)
 
         self._bg.run(
             fn=_do_active_killing,
@@ -3382,7 +3415,7 @@ class ActiveKillingPanel(QWidget):
             progress_row=self.tab_progress_row,
             buttons=[self.btn_run],
             viewer=self.viewer,
-            on_done=_on_done,
+            on_done=_finish,
             on_failed=_on_failed,
             inject_progress=False,
             indeterminate=True,
@@ -3504,108 +3537,6 @@ class ActiveKillingPanel(QWidget):
                 self.log(f"  📊 Saved: {combined_path.relative_to(Path(self.metadata_loader.output_dir))}")
             except ValueError:
                 self.log(f"  📊 Saved: {combined_path}")
-
-    def run_analysis(self, interactive: bool = True, extra_callbacks=None):
-        """Synchronous Active Killing analysis used by the processing queue.
-
-        Kept blocking on purpose: the queue iterates steps serially and
-        relies on each step completing before moving on.  GUI button
-        clicks go through :meth:`_on_run_clicked` instead, which routes
-        through ``BackgroundOperation`` for napari responsiveness.
-
-        ``extra_callbacks`` is the queue's chaining hook fired once the
-        synchronous analysis finishes.
-        """
-        self._validate()
-        if not self.btn_run.isEnabled():
-            fire_extra_callback(extra_callbacks, "on_failed", "run button disabled")
-            return
-
-        from behav3d.features.advanced_timepoint_features import run_active_killing_analysis
-
-        immune = self._get_immune_type()
-        params = self._collect_params()
-        md = self.metadata_loader.metadata
-        targets = params.get("target_types", self.target_types)
-        if not targets:
-            self.log("⚠️ No organoid target types detected — cannot run active killing analysis.")
-            fire_extra_callback(extra_callbacks, "on_failed", "no organoid target types")
-            return
-
-        self.btn_run.setEnabled(False)
-        self.btn_run.setText("⏳ Running…")
-        if hasattr(self, "btn_queue"):
-            self.btn_queue.setEnabled(False)
-        try:
-            self.log(
-                f"▶ Active Killing Analysis: {immune} vs {targets}  "
-                f"(window={params['observation_window']}, "
-                f"signal={params['death_signal_column']}, "
-                f"persistent_signal={params['persistent_death_signal']}, "
-                f"multiplier={params['killing_threshold_multiplier']}, "
-                f"contact_column={params['contact_column']})…"
-            )
-
-            output_dir_str = str(self.metadata_loader.output_dir)
-            df_killing, df_summary, stats = None, None, None
-
-            def run_for_targets(t_list, subfolder):
-                return run_active_killing_analysis(
-                    metadata=md,
-                    output_dir=output_dir_str,
-                    immune_cell_type=immune,
-                    target_cell_types=t_list,
-                    observation_window=params["observation_window"],
-                    death_signal_column=params["death_signal_column"],
-                    persistent_death_signal=params["persistent_death_signal"],
-                    killing_threshold_multiplier=params["killing_threshold_multiplier"],
-                    absolute_killing_threshold=params.get("absolute_killing_threshold"),
-                    min_contact_duration=params["min_contact_duration"],
-                    contact_column=params["contact_column"],
-                    save_results=True,
-                    output_subfolder=subfolder
-                )
-            
-            for t in targets:
-                self.log(f"--- Running independent analysis for target: {t} ---")
-                df_killing, df_summary, stats = run_for_targets([t], t)
-                self._save_plots(df_killing, immune, self._active_killing_dir(immune) / t)
-
-            if len(targets) > 1:
-                self.log("--- Running combined analysis for all selected targets ---")
-                combined_subfolder = "combined"
-                df_killing, df_summary, stats = run_for_targets(targets, combined_subfolder)
-                self._save_plots(df_killing, immune, self._active_killing_dir(immune) / combined_subfolder)
-            else:
-                combined_subfolder = targets[0]
-
-            results_dir = self._active_killing_dir(immune) / combined_subfolder
-            n_active = int(stats.get("total_active_killing_timepoints", 0))
-            rate = stats.get("overall_killing_rate", 0.0)
-            stale_filtered = stats.get("filtering_needs_rerun_for") or []
-            self.log(
-                f"✅ Active Killing Analysis complete — "
-                f"{n_active} active killing timepoints ({rate:.1%} of contact timepoints)."
-            )
-            if stale_filtered:
-                self.log(
-                    f"⚠️ Re-run Filtering for {', '.join(stale_filtered)} — its filtered CSV "
-                    "was built before this run and doesn't include these results yet."
-                )
-            if interactive:
-                self._offer_open_folder(results_dir, stale_filtered_cell_types=stale_filtered)
-            fire_extra_callback(extra_callbacks, "on_done", (df_killing, df_summary, stats, combined_subfolder))
-        except Exception as e:
-            import traceback as _tb
-            _tb.print_exc()
-            self.log(f"❌ Active Killing Analysis error: {e}")
-            fire_extra_callback(extra_callbacks, "on_failed", str(e))
-        finally:
-            self.btn_run.setEnabled(True)
-            if hasattr(self, "btn_queue"):
-                self.btn_queue.setEnabled(self._queue_callback is not None and self.btn_run.isEnabled())
-            self.btn_run.setText("▶  Run Active Killing Analysis")
-            notify_results_changed(self)
 
     # ── Folder open popup ──────────────────────────────────────────────────────
     def _offer_open_folder(self, results_dir: Path, stale_filtered_cell_types=None):
@@ -4489,8 +4420,25 @@ class FeatureExtractionTab(QWidget):
         """User-triggered batch run — asynchronous."""
         self.run_batch_feature_extraction(interactive=True, block=False)
 
+    def collect_run_params(self, applied: bool = False) -> dict:
+        """Save and snapshot every panel's settings (GUI thread only).
+
+        ``applied`` marks the death threshold as the one the results now use,
+        which is only true when the extraction starts straight away.
+        """
+        self._sync_global_threshold_to_params()
+        panel_params = {}
+        for ct, panel in self.panels.items():
+            marker = getattr(panel, "_last_persisted_threshold", None)
+            panel._persist()
+            if not applied:
+                panel._last_persisted_threshold = marker
+            panel_params[ct] = panel._collect_params()
+        return {"panel_params": panel_params}
+
     def run_batch_feature_extraction(self, interactive=True, skip_existing=False,
-                                     block=True, extra_callbacks=None, plan=None):
+                                     block=True, extra_callbacks=None, plan=None,
+                                     run_params=None):
         """Run feature extraction for all cell types sequentially.
 
         ``block=True`` (default, queue) runs synchronously.  ``block=False``
@@ -4520,8 +4468,10 @@ class FeatureExtractionTab(QWidget):
         ):
             return
 
-        # Persist global organoid threshold before any panel runs
-        self._sync_global_threshold_to_params()
+        # Persist global organoid threshold before any panel runs. A queued run
+        # saved its settings when it was added.
+        if run_params is None:
+            self._sync_global_threshold_to_params()
 
         if self.active_killing_panel is not None:
             self.active_killing_panel.set_queue_callback(
@@ -4575,10 +4525,9 @@ class FeatureExtractionTab(QWidget):
 
         # Persist + snapshot every panel's Qt widget state on the Qt
         # thread — the worker must not read widgets.
-        panel_params: dict[str, dict] = {}
-        for ct, panel in self.panels.items():
-            panel._persist()
-            panel_params[ct] = panel._collect_params()
+        if run_params is None:
+            run_params = self.collect_run_params(applied=True)
+        panel_params: dict[str, dict] = run_params["panel_params"]
 
         SCALE = 100  # sub-units per cell-type step (for ETA granularity)
 
@@ -4668,10 +4617,11 @@ class FeatureExtractionTab(QWidget):
 
         def _on_failed(err: str):
             self._log(f"❌ Batch feature extraction error: {err}")
-            _QMB.critical(
-                self, "Batch Feature Extraction Error",
-                f"Batch feature extraction failed:\n\n{err}",
-            )
+            if interactive:
+                _QMB.critical(
+                    self, "Batch Feature Extraction Error",
+                    f"Batch feature extraction failed:\n\n{err}",
+                )
             try:
                 self.results_panel.refresh()
             except Exception:

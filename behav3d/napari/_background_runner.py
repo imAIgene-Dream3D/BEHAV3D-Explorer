@@ -87,6 +87,21 @@ __all__ = [
 ]
 
 
+def guarded(on_done, on_failed):
+    """Report an exception in a completion handler instead of losing it.
+
+    A queued step waits for a callback, so a handler that raises would leave the
+    queue running for ever.
+    """
+    def _run(result):
+        try:
+            on_done(result)
+        except Exception as exc:
+            traceback.print_exc()
+            on_failed(str(exc))
+    return _run
+
+
 def fire_extra_callback(extra_callbacks, key: str, *args) -> None:
     """Best-effort fire of ``extra_callbacks[key](*args)``.
 

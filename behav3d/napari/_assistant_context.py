@@ -792,6 +792,8 @@ _MISSING = _Missing()
 
 
 def serialize_queue(queue_panel) -> list[dict]:
+    from behav3d.napari._queue_steps import FROZEN_KEYS
+
     steps = getattr(queue_panel, "_steps", None) or []
     out = []
     for step in steps:
@@ -799,7 +801,10 @@ def serialize_queue(queue_panel) -> list[dict]:
             "type": _safe(lambda s=step: s.step_type.value, "?"),
             "label": _safe(lambda s=step: s.display_label, ""),
             "status": _safe(lambda s=step: s.status.value, "?"),
-            "params": _safe(lambda s=step: dict(s.params), {}) or {},
+            # Frozen widget snapshots are internal and not always JSON-safe.
+            "params": _safe(lambda s=step: {
+                k: v for k, v in s.params.items() if k not in FROZEN_KEYS
+            }, {}) or {},
         })
     return out
 

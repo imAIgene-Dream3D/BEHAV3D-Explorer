@@ -2361,8 +2361,24 @@ class TrackingTab(QWidget):
             members[ALL_ORGANOIDS] = list(self._organoid_types)
         return members
 
+    def collect_run_params(self) -> dict:
+        """Save and snapshot every panel's settings (GUI thread only)."""
+        for panel in self.panels.values():
+            panel._persist()
+        for mc_panel in self._multicolor_panels.values():
+            mc_panel._persist()
+        return {
+            "panel_params": {
+                ct: panel.collect_runtime_params() for ct, panel in self.panels.items()
+            },
+            "mc_params": {
+                base: mc_panel._inner_panel.collect_runtime_params()
+                for base, mc_panel in self._multicolor_panels.items()
+            },
+        }
+
     def run_batch_tracking(self, interactive=True, skip_existing=False, block=True,
-                           extra_callbacks=None, plan=None):
+                           extra_callbacks=None, plan=None, run_params=None):
         """Sequential run for all configured cell type panels.
 
         When ``interactive=False``, skips overwrite and visualization
@@ -2434,21 +2450,13 @@ class TrackingTab(QWidget):
                         fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                         return
 
-        # Persist all panel params before starting so config is saved even if an error occurs
-        for ct, panel in self.panels.items():
-            panel._persist()
-        for base, mc_panel in self._multicolor_panels.items():
-            mc_panel._persist()
-
-        # Snapshot every panel's Qt widget state so the worker thread
-        # never has to read from Qt (only safe to read widgets here).
-        panel_params: dict[str, dict] = {
-            ct: panel.collect_runtime_params() for ct, panel in self.panels.items()
-        }
-        mc_params: dict[str, dict] = {
-            base: mc_panel._inner_panel.collect_runtime_params()
-            for base, mc_panel in self._multicolor_panels.items()
-        }
+        # Persist and snapshot every panel's Qt widget state so the worker thread
+        # never has to read from Qt. The queue passes the snapshot it took when
+        # the step was added.
+        if run_params is None:
+            run_params = self.collect_run_params()
+        panel_params: dict[str, dict] = run_params["panel_params"]
+        mc_params: dict[str, dict] = run_params["mc_params"]
 
         # Cell-type-level progress: one "step" per cell-type panel.  We
         # scale each step into 100 sub-units so the activity dock can

@@ -1,320 +1,57 @@
 """
-BEHAV3D napari plugin – Processing Queue.
+BEHAV3D napari plugin: Processing Queue.
 
-Provides a collapsible bottom panel for queueing Train → Segment → Track
-steps with preset workflows and sequential execution.
+A collapsible bottom panel that queues pipeline and analysis steps and runs them
+one after the other, in the order they were added.  The order rules live in
+:mod:`behav3d.core.queue_model`, the run state machine in
+:mod:`behav3d.core.queue_engine`, step set-up in ``_queue_steps`` and the code
+that starts each step in ``_queue_runners``.
 """
 import sys
-import time
 import traceback
-from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Dict, List
 
+from qtpy.QtCore import Qt, QTimer, Signal, Slot
 from qtpy.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QFrame, QSizePolicy, QMessageBox, QScrollArea,
-    QProgressBar, QStackedWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
-from qtpy.QtCore import Qt, Signal, Slot, QObject, QTimer
-from qtpy.QtGui import QFont
 
+from behav3d.core.queue_artifacts import artifact_exists
+from behav3d.core.queue_engine import QueueEngine
+from behav3d.core.queue_model import (
+    VerdictKind, assess, can_move, dependents_of, missing_inputs,
+)
+from behav3d.napari import _queue_steps
 from behav3d.napari._background_runner import (
     ProgressBarRow,
     queue_dispatch,
     set_queue_active,
     warn_if_busy,
 )
+from behav3d.napari._queue_existing import PLANNED_STEP_TYPES, QueueExistingDataMixin
+from behav3d.napari._queue_rows import QueueStepRow
+from behav3d.napari._queue_runners import QueueRunnersMixin
+from behav3d.napari._queue_steps import (
+    PER_CELL_TYPE_SEGMENT_STEPS, POPULATION_STEPS, QueueStep, StepStatus, StepType,
+)
+
+__all__ = ["ProcessingQueuePanel", "QueueStep", "StepStatus", "StepType"]
+
+#: How each missing input is named, and the step that creates it.
+_INPUTS = {
+    "segments": ("segmentation", None),  # the active segmentation method
+    "tracks": ("tracking", StepType.TRACK),
+    "features": ("extracted features", StepType.FEATURE_EXTRACT),
+    "filtered": ("filtered tracks", StepType.FILTER),
+    "state_full": ("behavioral states", StepType.SC_STATE_CLUSTER),
+}
+
+_WAITING = (StepStatus.PENDING, StepStatus.FAILED, StepStatus.SKIPPED)
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# Data model
-# ═══════════════════════════════════════════════════════════════════════════
-
-class StepType(Enum):
-    TRAIN = "train"
-    SEGMENT = "segment"
-    CELLPOSE_SEGMENT = "cellpose_segment"
-    CELLPOSE_SAM_SEGMENT = "cellpose_sam_segment"
-    DEAD_MASK = "dead_mask"
-    APOC_SEGMENT = "apoc_segment"
-    CONVPAINT_SEGMENT = "convpaint_segment"
-    TRACK = "track"
-    FEATURE_EXTRACT = "feature_extract"
-    ACTIVE_KILLING = "active_killing"
-    FILTER = "filter"
-    DEATH_DYNAMICS = "death_dynamics"
-    MULTI_ORG_DEATH = "multi_org_death"
-    INTERACTION = "interaction"
-    MULTI_ORG_INTERACTION = "multi_org_interaction"
-    INVASIVENESS = "invasiveness"
-    SC_STATE_CLUSTER = "sc_state_cluster"
-    SC_TRAIN_STATE = "sc_train_state"
-    SC_APPLY_STATE = "sc_apply_state"
-    SC_TRACK_CLUSTER = "sc_track_cluster"
-
-    @property
-    def label(self):
-        return {
-            StepType.TRAIN: "🧠 Train Classifier",
-            StepType.SEGMENT: "🦠 Segmentation",
-            StepType.CELLPOSE_SEGMENT: "🦠 Segmentation",
-            StepType.CELLPOSE_SAM_SEGMENT: "🦠 Segmentation",
-            StepType.DEAD_MASK: "☠ Dead Mask (Otsu)",
-            StepType.APOC_SEGMENT: "🦠 Segmentation",
-            StepType.CONVPAINT_SEGMENT: "🦠 Segmentation",
-            StepType.TRACK: "📍 Batch Tracking",
-            StepType.FEATURE_EXTRACT: "🧪 Feature Extraction",
-            StepType.ACTIVE_KILLING: "🔥 Active Killing",
-            StepType.FILTER: "🧹 Filtering",
-            StepType.DEATH_DYNAMICS: "💀 Death Dynamics",
-            StepType.MULTI_ORG_DEATH: "💀 Combined Death Dynamics",
-            StepType.INTERACTION: "🤝 Interaction Analysis",
-            StepType.MULTI_ORG_INTERACTION: "🤝 Interaction Overview",
-            StepType.INVASIVENESS: "🧗 Invasiveness Analysis",
-            StepType.SC_STATE_CLUSTER: "🔬 State Clustering",
-            StepType.SC_TRAIN_STATE: "🔬 Train State Classifier",
-            StepType.SC_APPLY_STATE: "🔬 Apply State Classifier",
-            StepType.SC_TRACK_CLUSTER: "🛤️ Track Clustering",
-        }[self]
-
-    @property
-    def order(self):
-        return {
-            StepType.TRAIN: 0,
-            StepType.SEGMENT: 1,
-            StepType.CELLPOSE_SEGMENT: 1.5,
-            StepType.CELLPOSE_SAM_SEGMENT: 1.5,
-            StepType.DEAD_MASK: 1.6,
-            StepType.APOC_SEGMENT: 1.5,
-            StepType.CONVPAINT_SEGMENT: 1.5,
-            StepType.TRACK: 2,
-            StepType.FEATURE_EXTRACT: 3,
-            StepType.ACTIVE_KILLING: 3.5,
-            StepType.FILTER: 4,
-            StepType.DEATH_DYNAMICS: 5,
-            StepType.MULTI_ORG_DEATH: 5.5,
-            StepType.INTERACTION: 6,
-            StepType.MULTI_ORG_INTERACTION: 6.5,
-            StepType.INVASIVENESS: 6.75,
-            StepType.SC_STATE_CLUSTER: 7,
-            StepType.SC_TRAIN_STATE: 7.5,
-            StepType.SC_APPLY_STATE: 8,
-            StepType.SC_TRACK_CLUSTER: 8.5,
-        }[self]
-
-
-#: Segmentation methods that run for one cell type per step. APOC and ConvPaint
-#: instead segment every cell type in a single step, so they are excluded.
-_PER_CELL_TYPE_SEGMENT_STEPS = frozenset({
-    StepType.CELLPOSE_SEGMENT,
-    StepType.CELLPOSE_SAM_SEGMENT,
-})
-
-#: Steps whose existing outputs are planned per sample x cell type (see
-#: ``behav3d.core.run_plan``); every other step keeps the coarse check.
-_PLANNED_STEP_TYPES = frozenset({
-    StepType.SEGMENT,
-    StepType.CELLPOSE_SEGMENT,
-    StepType.CELLPOSE_SAM_SEGMENT,
-    StepType.DEAD_MASK,
-    StepType.APOC_SEGMENT,
-    StepType.CONVPAINT_SEGMENT,
-    StepType.TRACK,
-    StepType.FEATURE_EXTRACT,
-    StepType.FILTER,
-})
-
-
-class StepStatus(Enum):
-    PENDING = "pending"
-    RUNNING = "running"
-    DONE = "done"
-    ERROR = "error"
-
-
-@dataclass
-class QueueStep:
-    step_type: StepType
-    params: dict = field(default_factory=dict)
-    status: StepStatus = StepStatus.PENDING
-    error_msg: str = ""
-    elapsed: float = 0.0
-
-    @property
-    def display_label(self):
-        """Label for queue row display. Includes cell type/strategy where relevant."""
-        cell_type = self.params.get("cell_type")
-        if self.step_type == StepType.SEGMENT:
-            return "🦠 Segmentation — CPU Pixel Classifier"
-        if self.step_type == StepType.APOC_SEGMENT:
-            strat = self.params.get("strategy_name", "")
-            base = "🦠 Segmentation — APOC (GPU)"
-            return f"{base} — {strat}" if strat else base
-        if self.step_type == StepType.CONVPAINT_SEGMENT:
-            strat = self.params.get("strategy_name", "")
-            base = "🦠 Segmentation — ConvPaint"
-            return f"{base} — {strat}" if strat else base
-        if self.step_type == StepType.CELLPOSE_SEGMENT:
-            base = "🦠 Segmentation — Cellpose"
-            return f"{base} — {cell_type}" if cell_type else base
-        if self.step_type == StepType.CELLPOSE_SAM_SEGMENT:
-            base = "🦠 Segmentation — Cellpose-SAM"
-            if self.params.get("all_cell_types"):
-                return f"{base} — all cell types"
-            return f"{base} — {cell_type}" if cell_type else base
-        if self.step_type == StepType.ACTIVE_KILLING:
-            immune = self.params.get("immune_type", "")
-            return f"🔥 Active Killing — {immune}" if immune else self.step_type.label
-        if self.step_type in (
-            StepType.DEATH_DYNAMICS,
-            StepType.INTERACTION,
-        ):
-            cts = self.params.get("cell_types", [])
-            if cts:
-                return f"{self.step_type.label} — {', '.join(cts)}"
-        if self.step_type in (
-            StepType.MULTI_ORG_DEATH,
-            StepType.MULTI_ORG_INTERACTION,
-        ):
-            cts = self.params.get("cell_types", [])
-            if cts:
-                return f"{self.step_type.label} — {', '.join(cts)}"
-        if self.step_type == StepType.INVASIVENESS:
-            immune = self.params.get("immune_cell_type", "")
-            tgts = self.params.get("targets", [])
-            if immune:
-                suffix = f"{immune} → {', '.join(tgts)}" if tgts else immune
-                return f"{self.step_type.label} — {suffix}"
-        return self.step_type.label
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Queue step row widget
-# ═══════════════════════════════════════════════════════════════════════════
-
-class QueueStepRow(QFrame):
-    """One row in the queue list, showing status icon + name + delete button."""
-
-    remove_requested = Signal()
-
-    _STATUS_ICONS = {
-        StepStatus.PENDING: "⏸️",
-        StepStatus.RUNNING: "⏳",
-        StepStatus.DONE: "✅",
-        StepStatus.ERROR: "❌",
-    }
-
-    def __init__(self, step: QueueStep, parent=None):
-        super().__init__(parent)
-        self.step = step
-        self.setFixedHeight(24)
-        self.setStyleSheet(
-            "QFrame { background: #2b2b2b; border: 1px solid #444; "
-            "border-radius: 2px; padding: 0; margin: 0; }"
-        )
-        row = QHBoxLayout(self)
-        row.setContentsMargins(4, 0, 4, 0)
-        row.setSpacing(4)
-
-        self.status_label = QLabel(self._STATUS_ICONS[step.status])
-        self.status_label.setFixedWidth(28)
-        row.addWidget(self.status_label)
-
-        self.name_label = QLabel(step.display_label)
-        self.name_label.setStyleSheet("color: #ddd; font-size: 10px;")
-        row.addWidget(self.name_label, stretch=1)
-
-        # Right-side stack: shows the elapsed-time label by default and
-        # swaps to an inline mini progress bar while the step is RUNNING.
-        # Both widgets share the same fixed footprint so the row height
-        # stays at 24 px regardless of state.
-        self.right_stack = QStackedWidget()
-        self.right_stack.setFixedSize(60, 14)
-
-        self.time_label = QLabel("")
-        self.time_label.setStyleSheet("color: #888; font-size: 9px;")
-        self.time_label.setAlignment(Qt.AlignCenter)
-        self.right_stack.addWidget(self.time_label)
-
-        self.mini_bar = QProgressBar()
-        self.mini_bar.setRange(0, 0)  # busy by default; switches to determinate via update_progress
-        self.mini_bar.setTextVisible(False)
-        self.mini_bar.setFixedHeight(8)
-        self.mini_bar.setStyleSheet(
-            "QProgressBar { border: 1px solid #444; border-radius: 2px; "
-            "background: #1a1a1a; }"
-            "QProgressBar::chunk { background: #28a745; border-radius: 2px; }"
-        )
-        self.right_stack.addWidget(self.mini_bar)
-
-        self.right_stack.setCurrentWidget(self.time_label)
-        row.addWidget(self.right_stack)
-
-        self.btn_remove = QPushButton("x")
-        self.btn_remove.setFixedSize(16, 16)
-        self.btn_remove.setStyleSheet(
-            "QPushButton { background: transparent; border: none; font-size: 10px; color: #888; }"
-            "QPushButton:hover { background: #dc3545; color: white; border-radius: 2px; }"
-        )
-        self.btn_remove.setToolTip("Remove from queue")
-        self.btn_remove.clicked.connect(self.remove_requested.emit)
-        row.addWidget(self.btn_remove)
-
-    def refresh(self):
-        """Update visual state from the step data."""
-        self.status_label.setText(self._STATUS_ICONS[self.step.status])
-        if self.step.status == StepStatus.RUNNING:
-            # Show mini progress bar (busy by default; ``update_progress``
-            # may switch it to determinate once sample-level ticks arrive).
-            self.right_stack.setCurrentWidget(self.mini_bar)
-            self.time_label.setStyleSheet("color: #888; font-size: 9px;")
-        elif self.step.status == StepStatus.DONE:
-            self.right_stack.setCurrentWidget(self.time_label)
-            secs = self.step.elapsed
-            if secs >= 60:
-                self.time_label.setText(f"{secs/60:.1f}m")
-            else:
-                self.time_label.setText(f"{secs:.0f}s")
-            self.time_label.setStyleSheet("color: #888; font-size: 9px;")
-        elif self.step.status == StepStatus.ERROR:
-            self.right_stack.setCurrentWidget(self.time_label)
-            self.time_label.setText("failed")
-            self.time_label.setStyleSheet("color: #dc3545; font-size: 10px;")
-        else:
-            self.right_stack.setCurrentWidget(self.time_label)
-            self.time_label.setText("")
-            self.time_label.setStyleSheet("color: #888; font-size: 9px;")
-        # Disable delete while running/done
-        self.btn_remove.setEnabled(self.step.status == StepStatus.PENDING)
-
-    def update_progress(self, current: int, total: int) -> None:
-        """Drive the inline mini progress bar (only meaningful while RUNNING).
-
-        Called by :class:`ProcessingQueuePanel` from the active step's
-        ``BackgroundOperation.progress`` signal.  ``total <= 0`` keeps the
-        bar in busy/indeterminate mode; otherwise we switch to a
-        determinate range and clamp the current value.
-        """
-        if total > 0:
-            if self.mini_bar.maximum() != total:
-                self.mini_bar.setRange(0, total)
-            self.mini_bar.setValue(max(0, min(current, total)))
-        else:
-            self.mini_bar.setRange(0, 0)
-
-    def reset_progress(self) -> None:
-        """Reset the mini bar to busy/indeterminate state."""
-        self.mini_bar.setRange(0, 0)
-        self.mini_bar.setValue(0)
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Main Queue Panel
-# ═══════════════════════════════════════════════════════════════════════════
-
-class ProcessingQueuePanel(QWidget):
+class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
     """Collapsible bottom panel for managing the processing queue."""
 
     # Emitted when queue finishes (success or with errors)
@@ -340,12 +77,30 @@ class ProcessingQueuePanel(QWidget):
         self.filtering_tab = filtering_tab
         self.analysis_tab = analysis_tab
 
-        self._steps: List[QueueStep] = []
+        self.engine = QueueEngine(
+            self._launch_item,
+            precheck=self._precheck,
+            on_change=self._rebuild_list,
+            on_finished=self._finalize_queue,
+            defer=lambda fn: QTimer.singleShot(0, fn),
+        )
         self._step_rows: List[QueueStepRow] = []
-        self._is_running = False
-        self._step_plans: Dict[int, Any] = {}
+        self._step_plans: dict = {}
+        self._skip_existing = False
+        self._run_ids: set = set()
+        self._active_progress_conn = None
 
         self._init_ui()
+        self._assert_seg_method_alignment()
+        self._rebuild_list()
+
+    @property
+    def _steps(self) -> List[QueueStep]:
+        return self.engine.items
+
+    def items(self) -> List[QueueStep]:
+        """The queued steps, in run order."""
+        return list(self.engine.items)
 
     # ── UI ─────────────────────────────────────────────────────────────────
 
@@ -425,6 +180,13 @@ class ProcessingQueuePanel(QWidget):
         )
         self.btn_clear.clicked.connect(self.clear_queue)
         preset_row.addWidget(self.btn_clear)
+
+        self.btn_clear_finished = QPushButton("Clear finished")
+        self.btn_clear_finished.setFixedHeight(24)
+        self.btn_clear_finished.setStyleSheet(self.btn_clear.styleSheet())
+        self.btn_clear_finished.setToolTip("Remove the steps that have completed or did not run")
+        self.btn_clear_finished.clicked.connect(lambda _c=False: self.engine.clear_finished())
+        preset_row.addWidget(self.btn_clear_finished)
         body_layout.addLayout(preset_row)
 
         # Active segmentation indicator — updated whenever the method combo changes.
@@ -509,234 +271,157 @@ class ProcessingQueuePanel(QWidget):
                 "color: #e0e0e0; font-size: 12px; font-weight: bold;"
             )
 
-    # ── Adding / Removing steps ────────────────────────────────────────
+    # ── Dialogs ────────────────────────────────────────────────────────
 
-    @Slot(object)
-    def add_step(self, step_type: StepType, params: dict = None):
-        """Add a step to the queue, with conditional dependency prompting.
+    def _confirm(self, title: str, text: str, yes_label: str) -> bool:
+        box = QMessageBox(QMessageBox.Question, title, text, parent=self)
+        yes = box.addButton(yes_label, QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec_()
+        return box.clickedButton() is yes
 
-        For CELLPOSE_SEGMENT steps, *params* must contain at least
-        ``{"cell_type": ..., "model_path": ...}``.  Multiple cellpose steps
-        with different cell types are allowed; duplicates (same cell type)
-        are silently ignored. CELLPOSE_SAM_SEGMENT behaves the same way, except
-        that an "all cell types" step covers every type in one go.
-        """
-        if params is None:
-            params = {}
+    def _inform(self, title: str, text: str) -> None:
+        QMessageBox.information(self, title, text)
 
-        # Dedup: per-cell-type methods dedup by (step_type, cell_type); others by step_type
-        if step_type in _PER_CELL_TYPE_SEGMENT_STEPS:
-            ct = params.get("cell_type", "")
-            all_cts = bool(params.get("all_cell_types"))
-            for s in self._steps:
-                if s.step_type != step_type:
-                    continue
-                # An all-cell-types step subsumes any single-cell-type step, and
-                # vice versa, so either combination is a duplicate.
-                if s.params.get("all_cell_types") or all_cts:
-                    return
-                if s.params.get("cell_type") == ct:
-                    return  # same cell type already queued
-        else:
-            if any(s.step_type == step_type for s in self._steps):
-                return
+    # ── Adding / moving / removing steps ───────────────────────────────
 
-        from qtpy.QtWidgets import QMessageBox
-
-        # Dependency chain logic
-        added_already = [s.step_type for s in self._steps]
-
-        # 1. TRACK needs segmentation data
-        if step_type == StepType.TRACK and StepType.SEGMENT not in added_already:
-            missing = self._check_input_data_missing(StepType.TRACK)
-            if missing:
-                # Check if all missing cell types are covered by another
-                # segmentation step already in the queue (APOC, ConvPaint,
-                # or per-cell-type Cellpose).
-                if not self._segmentation_covers_all_cell_types():
-                    res = QMessageBox.question(
-                        self, "Missing Segmentation Data",
-                        "Segmentation data is missing for some samples/cell types.\n\n"
-                        "Would you like to add Batch Segmentation to the pipeline?",
-                        QMessageBox.Yes | QMessageBox.No
-                    )
-                    if res == QMessageBox.Yes:
-                        self.add_step(StepType.SEGMENT)
-                    else:
-                        return  # Cancel adding Track
-
-        # 2. FEATURE_EXTRACT needs TRACK
-        elif step_type == StepType.FEATURE_EXTRACT and StepType.TRACK not in added_already:
-            missing = self._check_input_data_missing(StepType.FEATURE_EXTRACT)
-            if missing:
-                res = QMessageBox.question(
-                    self, "Missing Tracking Data",
-                    "Tracking data is missing for some samples/cell types.\n\n"
-                    "Would you like to add Batch Tracking to the pipeline?",
-                    QMessageBox.Yes | QMessageBox.No
-                )
-                if res == QMessageBox.Yes:
-                    self.add_step(StepType.TRACK)
-                else:
-                    return  # Cancel adding Feature Extract
-
-        # 3. FILTER needs FEATURE_EXTRACT
-        elif step_type == StepType.FILTER and StepType.FEATURE_EXTRACT not in added_already:
-            missing = self._check_input_data_missing(StepType.FILTER)
-            if missing:
-                res = QMessageBox.question(
-                    self, "Missing Feature Data",
-                    "Feature extraction data is missing for some cell types.\n\n"
-                    "Would you like to add Feature Extraction to the pipeline?",
-                    QMessageBox.Yes | QMessageBox.No
-                )
-                if res == QMessageBox.Yes:
-                    self.add_step(StepType.FEATURE_EXTRACT)
-                else:
-                    return  # Cancel adding Filter
-
-        # 4. ACTIVE_KILLING needs FEATURE_EXTRACT for the selected immune type
-        elif step_type == StepType.ACTIVE_KILLING and StepType.FEATURE_EXTRACT not in added_already:
-            missing = self._check_input_data_missing(StepType.ACTIVE_KILLING, params=params)
-            if missing:
-                res = QMessageBox.question(
-                    self, "Missing Feature Data",
-                    "Active Killing data is missing for the selected immune type.\n\n"
-                    "Would you like to add Feature Extraction to the pipeline?",
-                    QMessageBox.Yes | QMessageBox.No
-                )
-                if res == QMessageBox.Yes:
-                    self.add_step(StepType.FEATURE_EXTRACT)
-                else:
-                    return  # Cancel adding Active Killing
-
-        # Finally add the requested step
-        step = QueueStep(step_type=step_type, params=params)
-        self._steps.append(step)
-
-        # Train still auto-adds Segment
-        if step_type == StepType.TRAIN:
-            if not any(s.step_type == StepType.SEGMENT for s in self._steps):
-                self._steps.append(QueueStep(step_type=StepType.SEGMENT))
-
-        self._steps.sort(key=lambda s: s.step_type.order)
-        self._rebuild_list()
-
-        # Auto-expand when adding
-        if not self.body.isVisible():
-            self._toggle_body()
-
-        # Reset preset combo to custom (0)
-        self.preset_combo.blockSignals(True)
-        self.preset_combo.setCurrentIndex(0)
-        self.preset_combo.blockSignals(False)
-
-    def _segmentation_covers_all_cell_types(self) -> bool:
-        """Return True if every cell type that needs segmentation is covered.
-
-        A cell type is considered covered when:
-
-        * a non-per-cell-type segmentation step (``APOC_SEGMENT`` or
-          ``CONVPAINT_SEGMENT``) is already queued — those run for every
-          cell type at once, so a single step covers all of them, or
-        * a ``CELLPOSE_SEGMENT`` / ``CELLPOSE_SAM_SEGMENT`` step with that
-          ``cell_type`` is queued (or a Cellpose-SAM step set to all cell
-          types), or
-        * the ``*_segments.zarr`` already exists on disk for every sample.
-        """
+    def _exists(self, artifact, *, partial: bool = False) -> bool:
         md = self.metadata_loader.metadata
-        if md is None:
+        out_dir = self.metadata_loader.output_dir
+        if md is None or not out_dir:
             return False
-        out_dir = Path(self.metadata_loader.output_dir)
+        return artifact_exists(
+            artifact, out_dir, md["sample_name"].tolist(), partial=partial, metadata=md,
+        )
 
-        all_cts = []
-        if self.tracking_tab:
-            all_cts = list(self.tracking_tab.panels.keys())
-        if not all_cts:
+    def add_step(self, step_type: StepType, params: dict = None) -> bool:
+        """Add a step with its current settings.
+
+        Asks the user when an input is missing or the step belongs earlier in
+        the list. Returns ``True`` if the step is now in the queue.
+        """
+        if self.engine.running:
+            self._inform("Queue Is Running", "Steps can be added once the queue has finished.")
+            return False
+        try:
+            step = _queue_steps.build(self, step_type, params)
+        except Exception as exc:
+            traceback.print_exc()
+            self._inform("Cannot Add to Queue", f"The settings could not be read:\n{exc}")
+            return False
+        if step is None:
             return False
 
-        # APOC / ConvPaint segment every cell type in a single batch run, and a
-        # Cellpose-SAM step in all-cell-types mode does the same.
-        if any(
-            s.step_type in (StepType.APOC_SEGMENT, StepType.CONVPAINT_SEGMENT)
-            or (s.step_type == StepType.CELLPOSE_SAM_SEGMENT and s.params.get("all_cell_types"))
-            for s in self._steps
-        ):
-            return True
-
-        queued_cellpose_cts = {
-            s.params.get("cell_type")
-            for s in self._steps
-            if s.step_type in _PER_CELL_TYPE_SEGMENT_STEPS
-        }
-
-        for ct in all_cts:
-            # Check if data already exists on disk
-            all_exist = True
-            for _, sample in md.iterrows():
-                sn = sample.get("sample_name", "unknown")
-                seg_zarr = out_dir / "images" / sn / f"{sn}_{ct}_segments.zarr"
-                if not seg_zarr.exists():
-                    all_exist = False
-                    break
-            if all_exist:
-                continue  # this cell type is covered by existing data
-            # Not on disk — check if a per-cell-type segmentation step covers it
-            if ct not in queued_cellpose_cts:
+        self._drop_other_projects(step.context)
+        # Failed and skipped rows run again next time, so they count as waiting.
+        self.engine.reset_failed()
+        verdict = assess(self._steps, step, self._exists)
+        if verdict.kind is VerdictKind.MISSING:
+            if not self._add_producer(step, verdict.missing[0]):
                 return False
+            verdict = assess(self._steps, step, self._exists)
+        if not self._accept(step, verdict):
+            return False
+
+        if step_type == StepType.TRAIN and not self.has_step(StepType.SEGMENT):
+            self.add_step(StepType.SEGMENT)
+        self._after_adding()
         return True
 
-    def remove_step(self, step):
-        """Remove a step from the queue (deferred to avoid crash).
+    def _drop_other_projects(self, context: tuple) -> None:
+        stale = [s.id for s in self._steps if s.context != context]
+        if stale:
+            self.engine.remove(stale)
+            self._inform(
+                "Project Changed",
+                "Steps added for the previous project settings were removed from the queue.",
+            )
 
-        *step* can be a StepType (removes first matching) or a QueueStep
-        instance (removes that exact step).  For SEGMENT, also removes TRAIN.
-        """
-        if self._is_running:
-            return
-        QTimer.singleShot(0, lambda: self._do_remove_step(step))
+    def _accept(self, step: QueueStep, verdict) -> bool:
+        """Insert *step* as *verdict* says, asking the user where needed."""
+        kind = verdict.kind
+        if kind is VerdictKind.DUPLICATE:
+            return True
+        if kind is VerdictKind.MISSING:
+            what = _INPUTS[verdict.missing[0].kind][0]
+            self._inform(
+                "Cannot Add to Queue",
+                f"{step.display_label} still needs {what} for {verdict.missing[0].cell_type}.",
+            )
+            return False
+        if kind is VerdictKind.REPLACE:
+            if not self._confirm(
+                "Already in the Queue",
+                f"{verdict.item.display_label} is already waiting. "
+                "Replace it with the current settings?",
+                "Replace the waiting one",
+            ):
+                return False
+            return self._replace(step, verdict)
+        if kind is VerdictKind.PLACE_BEFORE and step.step_type != StepType.TRAIN:
+            blocker = verdict.item.display_label
+            if not self._confirm(
+                "Order of Steps",
+                f"{blocker} uses the result of {step.display_label}. Running it "
+                f"afterwards would leave {blocker} outdated.",
+                f"Place it before {verdict.item.step_type.label}",
+            ):
+                return False
+        self.engine.add(step, verdict.index)
+        return True
 
-    def _do_remove_step(self, step):
-        """Actually remove the step — runs after the signal handler has returned."""
-        if isinstance(step, QueueStep):
-            # Identity-based removal (used for cellpose with per-cell-type steps)
-            indices_to_remove = []
-            for i, s in enumerate(self._steps):
-                if s is step:
-                    indices_to_remove.append(i)
-                    # If removing Segment, also remove Train
-                    if s.step_type == StepType.SEGMENT:
-                        for j, s2 in enumerate(self._steps):
-                            if s2.step_type == StepType.TRAIN and j not in indices_to_remove:
-                                indices_to_remove.append(j)
-                    break
-        else:
-            # Legacy: step is a StepType enum
-            step_type = step
-            types_to_remove = {step_type}
-            if step_type == StepType.SEGMENT:
-                types_to_remove.add(StepType.TRAIN)
-            indices_to_remove = [
-                i for i, s in enumerate(self._steps)
-                if s.step_type in types_to_remove
-            ]
+    def _replace(self, step: QueueStep, verdict) -> bool:
+        """Swap the waiting step for *step*, still obeying the order rules."""
+        others = [s for s in self._steps if s is not verdict.item]
+        check = assess(others, step, self._exists)
+        if check.kind is VerdictKind.MISSING:
+            return self._accept(step, check)
+        index = verdict.index
+        if check.kind is VerdictKind.PLACE_BEFORE:
+            index = min(index, check.index)
+        if missing_inputs(others[:index], step, self._exists):
+            index = check.index
+        self.engine.remove([verdict.item.id])
+        self.engine.add(step, index)
+        return True
 
-        for i in reversed(sorted(indices_to_remove)):
-            self._steps.pop(i)
-            row = self._step_rows.pop(i)
-            self.steps_layout.removeWidget(row)
-            row.hide()
-            row.setParent(None)
-        self.empty_label.setVisible(len(self._steps) == 0)
-        self._update_badge()
-        self.btn_run.setEnabled(len(self._steps) > 0 and not self._is_running)
+    def _add_producer(self, step: QueueStep, artifact) -> bool:
+        """Offer to queue the step that creates the missing *artifact*."""
+        what, producer = _INPUTS[artifact.kind]
+        params = None
+        if producer is None:
+            producer, params = self._active_segment_step()
+        elif producer == StepType.SC_STATE_CLUSTER:
+            params = {"cell_type": artifact.cell_type}
+        if producer is None:
+            self._inform(
+                "Missing Input",
+                f"{step.display_label} needs {what}, and the selected segmentation "
+                "method cannot be queued.",
+            )
+            return False
+        if (producer in PER_CELL_TYPE_SEGMENT_STEPS and not params.get("all_cell_types")
+                and params.get("cell_type") != artifact.cell_type):
+            self._inform(
+                "Missing Input",
+                f"{step.display_label} needs {what} for {artifact.cell_type}. "
+                "Add it from the Segmentation tab first.",
+            )
+            return False
+        if not self._confirm(
+            "Missing Input",
+            f"{step.display_label} needs {what}, and there is none yet. Add it first?",
+            "Add it first",
+        ):
+            return False
+        return self.add_step(producer, params)
 
-    def clear_queue(self):
-        """Remove all steps."""
-        if self._is_running:
-            return
-        self._steps.clear()
-        self._detach_all_rows()
+    def _after_adding(self) -> None:
+        if not self.body.isVisibleTo(self):
+            self._toggle_body()
+        self._reset_preset_combo()
+
+    def _reset_preset_combo(self) -> None:
         self.preset_combo.blockSignals(True)
         self.preset_combo.setCurrentIndex(0)
         self.preset_combo.blockSignals(False)
@@ -744,34 +429,121 @@ class ProcessingQueuePanel(QWidget):
     def has_step(self, step_type: StepType) -> bool:
         return any(s.step_type == step_type for s in self._steps)
 
-    def _detach_all_rows(self):
-        """Safely remove all row widgets without deleteLater."""
+    def move_step(self, step: QueueStep, delta: int) -> None:
+        if self.engine.running:
+            return
+        reason = can_move(self._steps, step.id, delta, self._exists)
+        if reason is None:
+            self.engine.move(step.id, delta)
+        else:
+            self._inform("Cannot Move Step", reason)
+
+    def remove_step(self, step: QueueStep) -> None:
+        """Remove a step (deferred so the row's own click handler can return)."""
+        if not self.engine.running:
+            QTimer.singleShot(0, lambda: self._do_remove_step(step))
+
+    def _do_remove_step(self, step: QueueStep) -> None:
+        if self.engine.get(step.id) is not step:
+            return
+        ids = {step.id}
+        if step.step_type == StepType.SEGMENT:
+            ids |= {s.id for s in self._steps if s.step_type == StepType.TRAIN}
+        dependents = dependents_of(self._steps, step.id, self._exists)
+        if dependents:
+            listed = "\n".join(f"  • {d.display_label}" for d in dependents)
+            if self._confirm(
+                "Remove Dependent Steps",
+                f"These steps need the result of {step.display_label}:\n{listed}\n\n"
+                "Remove them too?",
+                "Remove them too",
+            ):
+                ids |= {d.id for d in dependents}
+        self.engine.remove(ids)
+
+    def clear_queue(self) -> None:
+        """Remove all steps."""
+        self.engine.clear()
+        self._reset_preset_combo()
+
+    def _rebuild_list(self) -> None:
+        """Rebuild the visual step rows from the data model."""
         for row in self._step_rows:
             self.steps_layout.removeWidget(row)
             row.hide()
             row.setParent(None)
-        self._step_rows.clear()
-        self.empty_label.setVisible(True)
-        self._update_badge()
-        self.btn_run.setEnabled(False)
+        self._step_rows = []
 
-    def _rebuild_list(self):
-        """Rebuild the visual step rows from the data model."""
-        # Safely detach old rows
-        self._detach_all_rows()
-
-        self.empty_label.setVisible(len(self._steps) == 0)
-
+        running = self.engine.running
         for step in self._steps:
             row = QueueStepRow(step)
             row.remove_requested.connect(lambda _s=step: self.remove_step(_s))
+            row.move_requested.connect(
+                lambda delta, _s=step: QTimer.singleShot(0, lambda: self.move_step(_s, delta))
+            )
+            if running:
+                for button in (row.btn_up, row.btn_down, row.btn_remove):
+                    button.setEnabled(False)
             self.steps_layout.addWidget(row)
             self._step_rows.append(row)
 
+        self.empty_label.setVisible(not self._steps)
         self._update_badge()
-        self.btn_run.setEnabled(len(self._steps) > 0 and not self._is_running)
+        self._refresh_run_buttons()
+
+    def _refresh_run_buttons(self) -> None:
+        running = self.engine.running
+        stopping = self.engine.stop_requested
+        if not running:
+            self.btn_run.setText("▶  Run Queue")
+            self.btn_run.setEnabled(any(s.status in _WAITING for s in self._steps))
+        else:
+            self.btn_run.setText(
+                "⏹  Stopping after this step…" if stopping else "⏹  Stop after current step"
+            )
+            self.btn_run.setEnabled(not stopping)
+        self.btn_clear.setEnabled(not running)
+        self.preset_combo.setEnabled(not running)
+        self.btn_clear_finished.setEnabled(
+            not running and any(s.status != StepStatus.PENDING for s in self._steps)
+        )
 
     # ── Presets ────────────────────────────────────────────────────────
+
+    def _on_preset_selected(self, text):
+        if text not in self.PRESETS or self.engine.running:
+            return
+        seg_type, seg_params = self._active_segment_step()
+        steps = []
+        for step_type in self.PRESETS[text]:
+            params = None
+            if step_type == StepType.SEGMENT:
+                # Resolve to the currently active segmentation method.
+                if seg_type is None:
+                    self._inform(
+                        "Cannot Apply Preset",
+                        "The currently selected segmentation method cannot be queued.\n"
+                        "Please select a different method in the Segmentation tab first.",
+                    )
+                    self._reset_preset_combo()
+                    return
+                step_type, params = seg_type, seg_params
+            try:
+                step = _queue_steps.build(self, step_type, params)
+            except Exception as exc:
+                traceback.print_exc()
+                self._inform("Cannot Apply Preset", f"The settings could not be read:\n{exc}")
+                step = None
+            if step is None:
+                self._reset_preset_combo()
+                return
+            steps.append(step)
+
+        self.engine.clear()
+        for step in steps:
+            self.engine.add(step)
+        if not self.body.isVisibleTo(self):
+            self._toggle_body()
 
     # ── Segmentation method resolution ─────────────────────────────────────
 
@@ -851,362 +623,7 @@ class ProcessingQueuePanel(QWidget):
         else:
             self.active_seg_label.setText("")
 
-    def _on_preset_selected(self, text):
-        if text not in self.PRESETS:
-            return
-        seg_type, seg_params = self._active_segment_step()
-        self._steps.clear()
-        for st in self.PRESETS[text]:
-            if st == StepType.SEGMENT:
-                # Resolve to the currently active segmentation method.
-                if seg_type is None:
-                    from qtpy.QtWidgets import QMessageBox
-                    QMessageBox.warning(
-                        self,
-                        "Cannot Apply Preset",
-                        "The currently selected segmentation method cannot be queued.\n"
-                        "Please select a different method in the Segmentation tab first.",
-                    )
-                    self._steps.clear()
-                    self.preset_combo.blockSignals(True)
-                    self.preset_combo.setCurrentIndex(0)
-                    self.preset_combo.blockSignals(False)
-                    self._rebuild_list()
-                    return
-                self._steps.append(QueueStep(step_type=seg_type, params=seg_params))
-            else:
-                self._steps.append(QueueStep(step_type=st))
-        self._rebuild_list()
-        if not self.body.isVisible():
-            self._toggle_body()
-
-    # ── Pre-run validation ─────────────────────────────────────────────
-
-    def _check_input_data_missing(self, step_type: StepType, params: dict | None = None) -> bool:
-        """Check if input data required for a step is missing."""
-        md = self.metadata_loader.metadata
-        if md is None:
-            return True
-        out_dir = Path(self.metadata_loader.output_dir)
-
-        if step_type == StepType.TRACK:
-            # Requires segmented zarrs for all types & samples
-            all_cts = []
-            if self.tracking_tab:
-                all_cts = list(self.tracking_tab.panels.keys())
-            if not all_cts:
-                return False # No types configured yet
-            
-            for ct in all_cts:
-                for _, sample in md.iterrows():
-                    sn = sample.get("sample_name", "unknown")
-                    seg_zarr = out_dir / "images" / sn / f"{sn}_{ct}_segments.zarr"
-                    if not seg_zarr.exists():
-                        return True
-            return False
-
-        elif step_type == StepType.FEATURE_EXTRACT:
-            # Requires tracked zarrs/csvs
-            all_cts = []
-            if self.feature_extraction_tab:
-                all_cts = list(self.feature_extraction_tab.panels.keys())
-            if not all_cts:
-                return False
-                
-            for ct in all_cts:
-                for _, sample in md.iterrows():
-                    sn = sample.get("sample_name", "unknown")
-                    track_zarr = out_dir / "images" / sn / f"{sn}_{ct}_tracked.zarr"
-                    # Also check csv dir
-                    csv_dir = out_dir / "trackdata" / sn / ct
-                    if not track_zarr.exists() and not (csv_dir.exists() and list(csv_dir.glob("*.csv"))):
-                        return True
-            return False
-
-        elif step_type == StepType.FILTER:
-            # Requires combined feature CSV
-            all_cts = []
-            if self.filtering_tab:
-                all_cts = list(self.filtering_tab.panels.keys())
-            if not all_cts:
-                return False
-                
-            for ct in all_cts:
-                feat_csv = out_dir / "analysis" / ct / "track_features" / f"BEHAV3D_{ct}_combined_track_features.csv"
-                if not feat_csv.exists():
-                    return True
-            return False
-
-        elif step_type == StepType.ACTIVE_KILLING:
-            immune_type = None
-            if params:
-                immune_type = params.get("immune_type")
-            if not immune_type and hasattr(self, "_pending_active_killing_params"):
-                immune_type = self._pending_active_killing_params.get("immune_type")
-            if not immune_type:
-                return True
-            feat_csv = (
-                out_dir / "analysis" / immune_type / "track_features" /
-                f"BEHAV3D_{immune_type}_combined_track_features.csv"
-            )
-            filtered_csv = (
-                out_dir / "analysis" / immune_type / "track_features" /
-                f"BEHAV3D_{immune_type}_combined_track_features_filtered.csv"
-            )
-            return not (feat_csv.exists() or filtered_csv.exists())
-
-        return False
-
-    def _check_existing_data(self, exclude_types=frozenset()) -> List[str]:
-        """Return list of descriptions of data that will be overwritten.
-
-        Steps in ``exclude_types`` are skipped (they are planned item by item).
-        """
-        warnings = []
-        md = self.metadata_loader.metadata
-        if md is None:
-            return warnings
-        out_dir = Path(self.metadata_loader.output_dir)
-        pc_dir = out_dir / "images" / "PixelClassification"
-
-        for step in self._steps:
-            if step.step_type in exclude_types:
-                continue
-            if step.step_type == StepType.TRAIN:
-                if pc_dir.exists():
-                    jobllibs = list(pc_dir.glob("PixelClassifier_*.joblib"))
-                    if jobllibs:
-                        names = ", ".join(j.stem for j in jobllibs)
-                        warnings.append(f"Trained classifiers: {names}")
-
-            elif step.step_type == StepType.SEGMENT:
-                for _, sample in md.iterrows():
-                    sn = sample.get("sample_name", "unknown")
-                    sample_img_dir = out_dir / "images" / sn
-                    if sample_img_dir.exists():
-                        seg_files = list(sample_img_dir.glob("*_segments.zarr"))
-                        if seg_files:
-                            warnings.append(f"Segmentation data for {sn}")
-                            break
-
-            elif step.step_type in _PER_CELL_TYPE_SEGMENT_STEPS:
-                is_sam = step.step_type == StepType.CELLPOSE_SAM_SEGMENT
-                method_label = "Cellpose-SAM" if is_sam else "Cellpose"
-                if is_sam and step.params.get("all_cell_types"):
-                    cts = [
-                        ct for ct in (
-                            list(self.tracking_tab.panels.keys()) if self.tracking_tab else []
-                        )
-                    ]
-                else:
-                    cts = [step.params.get("cell_type", "")]
-                for ct in [c for c in cts if c]:
-                    for _, sample in md.iterrows():
-                        sn = sample.get("sample_name", "unknown")
-                        seg_zarr = out_dir / "images" / sn / f"{sn}_{ct}_segments.zarr"
-                        if seg_zarr.exists():
-                            warnings.append(f"{method_label} segmentation for {ct} ({sn})")
-                            break
-
-            elif step.step_type == StepType.DEAD_MASK:
-                for _, sample in md.iterrows():
-                    sn = sample.get("sample_name", "unknown")
-                    dead_zarr = out_dir / "images" / sn / f"{sn}_dead_segments.zarr"
-                    if dead_zarr.exists():
-                        warnings.append(f"Dead mask for {sn}")
-                        break
-
-            elif step.step_type in (StepType.APOC_SEGMENT, StepType.CONVPAINT_SEGMENT):
-                # APOC and ConvPaint produce *_segments.zarr per cell type.
-                method_label = (
-                    "APOC" if step.step_type == StepType.APOC_SEGMENT else "ConvPaint"
-                )
-                cell_types = []
-                if self.tracking_tab:
-                    cell_types = list(self.tracking_tab.panels.keys())
-                found = False
-                for _, sample in md.iterrows():
-                    sn = sample.get("sample_name", "unknown")
-                    sample_img_dir = out_dir / "images" / sn
-                    if not sample_img_dir.exists():
-                        continue
-                    if cell_types:
-                        for ct in cell_types:
-                            seg_zarr = sample_img_dir / f"{sn}_{ct}_segments.zarr"
-                            if seg_zarr.exists():
-                                warnings.append(f"{method_label} segments for {sn}")
-                                found = True
-                                break
-                    else:
-                        seg_files = list(sample_img_dir.glob("*_segments.zarr"))
-                        if seg_files:
-                            warnings.append(f"{method_label} segments for {sn}")
-                            found = True
-                    if found:
-                        break
-
-            elif step.step_type == StepType.TRACK:
-                for _, sample in md.iterrows():
-                    sn = sample.get("sample_name", "unknown")
-                    sample_img_dir = out_dir / "images" / sn
-                    if sample_img_dir.exists():
-                        track_files = list(sample_img_dir.glob("*_tracked.zarr"))
-                        if track_files:
-                            warnings.append(f"Tracking data for {sn}")
-                            break
-
-            elif step.step_type == StepType.FEATURE_EXTRACT:
-                analysis_dir = out_dir / "analysis"
-                if analysis_dir.exists():
-                    for ct_dir in analysis_dir.iterdir():
-                        feat_csv = ct_dir / "track_features" / f"BEHAV3D_{ct_dir.name}_combined_track_features.csv"
-                        if feat_csv.exists():
-                            warnings.append(f"Feature data for {ct_dir.name}")
-                            break
-
-            elif step.step_type == StepType.ACTIVE_KILLING:
-                immune_type = step.params.get("immune_type", "")
-                if immune_type:
-                    ak_dir = out_dir / "analysis" / immune_type / "active_killing"
-                    if ak_dir.exists() and any(ak_dir.rglob("*.csv")):
-                        warnings.append(f"Active killing data for {immune_type}")
-
-            elif step.step_type == StepType.DEATH_DYNAMICS:
-                cts = step.params.get("cell_types", []) or []
-                for ct in cts:
-                    res_csv = (
-                        out_dir
-                        / "analysis"
-                        / ct
-                        / "results"
-                        / f"combined_general_{ct}_dynamics_analysis.csv"
-                    )
-                    if res_csv.exists():
-                        warnings.append(f"Death dynamics results for {ct}")
-
-            elif step.step_type == StepType.MULTI_ORG_DEATH:
-                comp_dir = out_dir / "analysis" / "multi_organoid_comparison"
-                if comp_dir.exists() and any(comp_dir.iterdir()):
-                    warnings.append("Multi-organoid death dynamics outputs")
-
-            elif step.step_type == StepType.INTERACTION:
-                cts = step.params.get("cell_types", []) or []
-                for ct in cts:
-                    ia_dir = out_dir / "analysis" / ct / "interaction_analysis"
-                    if ia_dir.exists() and any(ia_dir.iterdir()):
-                        warnings.append(f"Interaction analysis for {ct}")
-
-            elif step.step_type == StepType.MULTI_ORG_INTERACTION:
-                comp_dir = out_dir / "analysis" / "multi_organoid_comparison"
-                if comp_dir.exists() and any(comp_dir.iterdir()):
-                    warnings.append("Interaction Overview outputs")
-
-            elif step.step_type == StepType.INVASIVENESS:
-                immune_list = step.params.get("immune_cell_types")
-                if not immune_list:
-                    single = step.params.get("immune_cell_type", "")
-                    immune_list = [single] if single else []
-                check_dirs = [
-                    out_dir / "analysis" / im / "invasiveness_analysis"
-                    for im in immune_list
-                ]
-                if len(immune_list) > 1:
-                    check_dirs.append(out_dir / "analysis" / "invasiveness_analysis")
-                for inv_dir in check_dirs:
-                    if inv_dir.exists() and any(inv_dir.iterdir()):
-                        warnings.append(
-                            f"Invasiveness analysis for {', '.join(immune_list)}"
-                        )
-                        break
-
-            elif step.step_type == StepType.FILTER:
-                from behav3d.analysis.grouping import filtered_track_features_csv
-
-                analysis_dir = out_dir / "analysis"
-                if analysis_dir.exists():
-                    for ct_dir in analysis_dir.iterdir():
-                        # Canonical name written by filter_tracks; an earlier
-                        # spelling here never matched, so this warning never fired.
-                        filt_csv = filtered_track_features_csv(out_dir, ct_dir.name)
-                        if filt_csv.exists():
-                            warnings.append(f"Filtered data for {ct_dir.name}")
-                            break
-
-        return warnings
-
-    def _items_for_step(self, step: QueueStep, md, out_dir: Path):
-        """Per-item status for one planned step, or ``None`` if it cannot be listed."""
-        from behav3d.core.metadata import has_dead_channel
-        from behav3d.core.run_plan import (
-            scan_cell_type_files,
-            scan_feature_items,
-            scan_pixelclassifier_items,
-            scan_segmentation_items,
-        )
-
-        st = step.step_type
-        seg = self.segmentation_tab
-        params = step.params or {}
-        has_dead = has_dead_channel(md)
-        if st == StepType.SEGMENT:
-            return scan_pixelclassifier_items(
-                md, out_dir, list(seg.pixel_classifier_page.all_cell_types or [])
-            )
-        if st == StepType.CELLPOSE_SEGMENT:
-            ct = params.get("cell_type")
-            return scan_segmentation_items(md, out_dir, [ct]) if ct else None
-        if st == StepType.CELLPOSE_SAM_SEGMENT:
-            if params.get("all_cell_types"):
-                cts = list(seg.cellpose_sam_page.all_cell_types or [])
-            else:
-                cts = [params.get("cell_type")]
-            cts = [c for c in cts if c]
-            return scan_segmentation_items(md, out_dir, cts) if cts else None
-        if st == StepType.DEAD_MASK:
-            return scan_segmentation_items(md, out_dir, [], include_dead=True) if has_dead else None
-        if st in (StepType.APOC_SEGMENT, StepType.CONVPAINT_SEGMENT):
-            page = seg.apoc_page if st == StepType.APOC_SEGMENT else seg.convpaint_page
-            return scan_segmentation_items(
-                md, out_dir, list(page.all_cell_types or []),
-                include_mask=True, include_dead=has_dead,
-            )
-        if st == StepType.TRACK:
-            return self.tracking_tab.scan_plan_items() if self.tracking_tab is not None else None
-        if st == StepType.FEATURE_EXTRACT:
-            fe = self.feature_extraction_tab
-            return scan_feature_items(md, out_dir, list(fe.panels.keys())) if fe is not None else None
-        if st == StepType.FILTER:
-            from behav3d.analysis.grouping import filtered_track_features_csv
-
-            ft = self.filtering_tab
-            if ft is None:
-                return None
-            return scan_cell_type_files(
-                list(ft.panels.keys()), lambda ct: filtered_track_features_csv(out_dir, ct)
-            )
-        return None
-
-    def _collect_step_items(self) -> Dict[int, list]:
-        """``{step_index: [PlanItem, ...]}`` for every step that is planned item by item."""
-        md = self.metadata_loader.metadata
-        out_dir = self.metadata_loader.output_dir
-        result: Dict[int, list] = {}
-        if md is None or not out_dir:
-            return result
-        out_dir = Path(out_dir)
-        for idx, step in enumerate(self._steps):
-            if step.step_type not in _PLANNED_STEP_TYPES:
-                continue
-            try:
-                items = self._items_for_step(step, md, out_dir)
-            except Exception:
-                traceback.print_exc()  # a listing failure must never block the queue
-                items = None
-            if items is not None:
-                result[idx] = items
-        return result
-
-    def _build_step_plans(self, step_items: Dict[int, list], coarse: List[str]):
+    def _build_step_plans(self, step_items: Dict[int, list], coarse: List[str], labels=None):
         """Ask the user what to do about existing data; return ``(skip_existing, plans)``.
 
         ``plans`` maps step index to a :class:`RunPlan` (empty when nothing existing
@@ -1215,7 +632,8 @@ class ProcessingQueuePanel(QWidget):
         from behav3d.core.run_plan import Action, RunPlan, Status, cascade_plans
         from behav3d.napari._overwrite_prompt import prompt_queue_plans
 
-        labels = {idx: f"{idx + 1}. {self._steps[idx].display_label}" for idx in step_items}
+        if labels is None:
+            labels = {idx: f"{idx + 1}. {self._steps[idx].display_label}" for idx in step_items}
         shown = [
             (idx, labels[idx], [it for it in items if it.status is not Status.MISSING])
             for idx, items in step_items.items()
@@ -1265,19 +683,18 @@ class ProcessingQueuePanel(QWidget):
             return None
         return choice == "skip"
 
-    # ── Run queue (event-driven state machine) ─────────────────────────
+    # ── Run queue ──────────────────────────────────────────────────────
     #
-    # Each step is dispatched in the background via ``run_batch_*(block=False,
-    # extra_callbacks=...)``; the queue advances when the underlying
-    # :class:`BackgroundOperation` fires its on-done / on-failed slot.
-    # The state machine has four entry points:
-    #   - :meth:`_on_run_queue`       — pre-flight, lock UI, kick off step 0.
-    #   - :meth:`_start_next_step`    — mark RUNNING, dispatch, wire progress.
-    #   - :meth:`_step_done`          — mark DONE, advance to idx+1.
-    #   - :meth:`_step_failed`        — mark ERROR, dialog, finalize.
+    # The engine picks the next waiting step and calls :meth:`_launch_item`,
+    # which starts it in the background; the run reports back through the
+    # ``on_done`` / ``on_failed`` callbacks.
 
     def _on_run_queue(self):
-        if not self._steps or self._is_running:
+        if self.engine.running:
+            self.engine.request_stop()
+            return
+        indices = [i for i, s in enumerate(self._steps) if s.status in _WAITING]
+        if not indices:
             return
 
         # Don't start a queue on top of a manual run that is still going.
@@ -1289,7 +706,8 @@ class ProcessingQueuePanel(QWidget):
             return
 
         # Block conflicting segmentation strategies in the same queue run.
-        step_types = {s.step_type for s in self._steps}
+        waiting = [self._steps[i] for i in indices]
+        step_types = {s.step_type for s in waiting}
         if StepType.SEGMENT in step_types and StepType.APOC_SEGMENT in step_types:
             QMessageBox.critical(
                 self,
@@ -1302,942 +720,130 @@ class ProcessingQueuePanel(QWidget):
             )
             return
 
-        step_items = self._collect_step_items()
-        coarse = self._check_existing_data(exclude_types=_PLANNED_STEP_TYPES)
+        step_items = self._collect_step_items(set(indices))
+        coarse = self._check_existing_data(exclude_types=PLANNED_STEP_TYPES, steps=waiting)
         planned = self._build_step_plans(step_items, coarse)
         if planned is None:
             return
-        skip_existing, self._step_plans = planned
+        self._skip_existing, plans = planned
+        self._step_plans = {self._steps[i].id: plan for i, plan in plans.items()}
+        self._run_ids = {s.id for s in waiting}
 
-        # ── UI lock ──
-        self._is_running = True
         set_queue_active(True)
-        self._skip_existing = skip_existing
-        self._queue_total_start = time.time()
-        self._active_step_idx = -1
-        self._active_widget = None
-        self._active_progress_conn = None
-        self._step_done_signaled = False  # de-dup on_done/on_failed bursts
-        self.btn_run.setEnabled(False)
-        self.btn_clear.setEnabled(False)
-        self.preset_combo.setEnabled(False)
-        for row in self._step_rows:
-            row.btn_remove.setEnabled(False)
-
-        # ── Surface the queue-level progress widgets ──
         self.toggle_progress.setVisible(True)
         self.toggle_progress.setRange(0, 0)  # busy until first sample-level tick
         self.body_progress_row.setVisible(True)
-        self.body_progress_row.start(f"Queue 0/{len(self._steps)}: starting…")
-
-        print("", file=sys.stderr)
-        print("=" * 60, file=sys.stderr)
-        print("  🛒 BEHAV3D Processing Queue — Starting", file=sys.stderr)
+        self.body_progress_row.start("Queue: starting…")
+        print("\n" + "=" * 60, file=sys.stderr)
+        print("  🛒 BEHAV3D Processing Queue: starting", file=sys.stderr)
         print("=" * 60, file=sys.stderr)
 
-        # Kick off the state machine after the current event loop tick
-        # so the UI lock paints before the first heavy step begins.
-        QTimer.singleShot(0, lambda: self._start_next_step(0))
+        self.engine.start()
 
-    def _start_next_step(self, idx: int) -> None:
-        """Mark step ``idx`` as RUNNING and dispatch it asynchronously.
+    def _precheck(self, step: QueueStep):
+        """Why *step* cannot run any more, or ``None``."""
+        if step.context != _queue_steps.project_context(self.metadata_loader):
+            return "The project changed after this step was added. Add it again."
+        missing = missing_inputs([], step, lambda a: self._exists(a, partial=True))
+        if step.io.requires and len(missing) == len(step.io.requires):
+            return f"There is no {_INPUTS[missing[0].kind][0]} to work on."
+        return None
 
-        Connects the active widget's :class:`BackgroundOperation`
-        progress signal to :meth:`_on_step_progress` so the toggle-bar
-        bar, body bar, and per-row mini bar all update in lock-step.
-        """
-        if idx >= len(self._steps):
-            self._finalize_queue(success=True)
-            return
+    def _position(self, step_id: int) -> str:
+        index = next(i for i, s in enumerate(self._steps) if s.id == step_id)
+        return f"{index + 1}/{len(self._steps)}"
 
-        step = self._steps[idx]
-        self._active_step_idx = idx
-        self._step_done_signaled = False
-        step.status = StepStatus.RUNNING
-        step.elapsed = 0.0
-        step.error_msg = ""
-        self._step_start = time.time()
-        row = self._step_rows[idx]
-        row.refresh()
-        row.reset_progress()
-
-        total = len(self._steps)
-        label = f"Queue {idx + 1}/{total}: {step.display_label}"
-        # Body bar starts in busy mode; switches to determinate as soon
-        # as a sample-level tick comes in via _on_step_progress.
+    def _launch_item(self, step: QueueStep) -> None:
+        self._disconnect_active_progress()
+        label = f"Queue {self._position(step.id)}: {step.display_label}"
         self.body_progress_row.start(label)
         self.toggle_progress.setRange(0, 0)
+        print(f"\n▶ {label}...", file=sys.stderr)
 
-        print(f"\n▶ [{idx + 1}/{total}] {step.display_label}...", file=sys.stderr)
-
+        callbacks = {
+            "on_done": lambda result=None, i=step.id: self._on_step_done(i, result),
+            "on_failed": lambda error="", i=step.id: self._on_step_failed(i, error),
+        }
         try:
             with queue_dispatch():
-                widget = self._dispatch_step(
-                    step, self._skip_existing, self._step_plans.get(idx),
+                widget = _queue_steps.launch(
+                    self, step,
+                    plan=self._step_plans.get(step.id),
+                    skip_existing=self._skip_existing,
+                    callbacks=callbacks,
                 )
-        except Exception as e:  # dispatch itself failed (sync exception)
+        except Exception:
             traceback.print_exc()
-            QTimer.singleShot(0, lambda err=str(e): self._step_failed(idx, err))
-            return
+            raise  # the engine marks the step as failed
+        if self.engine.current is step:
+            self._connect_active_progress(widget)
 
-        self._connect_active_progress(widget)
+    def _on_step_done(self, step_id: int, result=None) -> None:
+        step = self.engine.get(step_id)
+        if step is None:
+            return
+        nothing_done = step.step_type in POPULATION_STEPS and result is False
+        self.engine.complete(
+            step_id, "Nothing to analyse (see the log)." if nothing_done else None,
+        )
+
+    def _on_step_failed(self, step_id: int, error: str) -> None:
+        print(f"❌ Queue step failed: {error}", file=sys.stderr)
+        self.engine.fail(step_id, error)
 
     def _connect_active_progress(self, widget) -> None:
-        """Subscribe to the dispatched widget's progress signal (if any).
-
-        Synchronous helpers (analysis tab, training) return ``None``; the
-        body bar simply stays in busy mode for those steps until the
-        on_done / on_failed callback fires.
-        """
-        # Disconnect any previous connection.
-        self._disconnect_active_progress()
-        if widget is None:
-            return
+        """Subscribe to the running widget's progress signal (if any)."""
         bg = getattr(widget, "_bg", None)
         if bg is None:
             return
         try:
             bg.progress.connect(self._on_step_progress)
-            self._active_widget = widget
             self._active_progress_conn = bg.progress
         except Exception:
             traceback.print_exc()
 
     def _disconnect_active_progress(self) -> None:
         """Detach from the previous step's progress signal, if any."""
-        sig = self._active_progress_conn
-        if sig is not None:
+        signal, self._active_progress_conn = self._active_progress_conn, None
+        if signal is not None:
             try:
-                sig.disconnect(self._on_step_progress)
-            except Exception:
-                pass
-        self._active_progress_conn = None
-        self._active_widget = None
+                signal.disconnect(self._on_step_progress)
+            except (TypeError, RuntimeError):
+                pass  # already disconnected or the widget is gone
 
     @Slot(int, int, str)
     def _on_step_progress(self, current: int, total: int, label: str) -> None:
-        """Drive all three queue-level progress widgets in unison.
-
-        ``current/total`` are the active step's sample-level
-        coordinates; we project them into the global queue coordinate
-        space (each step contributes one slice of size ``SCALE``).
-        """
-        idx = self._active_step_idx
-        n_steps = len(self._steps)
-        if idx < 0 or n_steps == 0:
+        """Drive the toggle-bar, body and row progress bars together."""
+        step = self.engine.current
+        if step is None or total <= 0:
             return
-
-        SCALE = 1000  # sub-units per step (smooth ETA + overall percentage)
-        if total > 0:
-            frac = max(0.0, min(current / total, 1.0))
-            global_curr = idx * SCALE + int(frac * SCALE)
-            global_total = n_steps * SCALE
-            # Toggle-bar mini bar — global percentage.
-            if self.toggle_progress.maximum() != global_total:
-                self.toggle_progress.setRange(0, global_total)
-            self.toggle_progress.setValue(global_curr)
-
-            # Body bar — global percentage with the active-step label.
-            step_label = self._steps[idx].display_label if 0 <= idx < n_steps else ""
-            full_label = (
-                f"Queue {idx + 1}/{n_steps}: {step_label} — {label}"
-                if label else f"Queue {idx + 1}/{n_steps}: {step_label}"
-            )
-            self.body_progress_row.update(global_curr, global_total, full_label)
-
-            # Per-row mini bar — local sample percentage.
-            row = self._step_rows[idx]
-            row.update_progress(int(current), int(total))
-
-    def _step_done_cb(self, _result=None) -> None:
-        """``extra_callbacks['on_done']`` entry point (Qt thread)."""
-        if self._step_done_signaled:
-            return
-        self._step_done_signaled = True
-        idx = self._active_step_idx
-        if idx < 0:
-            return
-        QTimer.singleShot(0, lambda i=idx: self._step_done(i))
-
-    def _step_failed_cb(self, err: str) -> None:
-        """``extra_callbacks['on_failed']`` entry point (Qt thread)."""
-        if self._step_done_signaled:
-            return
-        self._step_done_signaled = True
-        idx = self._active_step_idx
-        if idx < 0:
-            return
-        QTimer.singleShot(0, lambda i=idx, e=str(err): self._step_failed(i, e))
-
-    def _step_done(self, idx: int) -> None:
-        """Mark step ``idx`` as DONE and queue the next step."""
-        if idx < 0 or idx >= len(self._steps):
-            return
-        step = self._steps[idx]
-        step.elapsed = time.time() - self._step_start
-        step.status = StepStatus.DONE
-        self._step_rows[idx].refresh()
-        self._disconnect_active_progress()
-        print(f"✅ {step.display_label} completed in {step.elapsed:.1f}s",
-              file=sys.stderr)
-        # Snap progress widgets to "step complete" before moving on.
-        n_steps = len(self._steps)
-        SCALE = 1000
-        full = (idx + 1) * SCALE
-        grand = n_steps * SCALE
+        index = self._steps.index(step)
+        scale = 1000  # sub-units per step, for a smooth overall percentage
+        done = index * scale + int(max(0.0, min(current / total, 1.0)) * scale)
+        grand = len(self._steps) * scale
         if self.toggle_progress.maximum() != grand:
             self.toggle_progress.setRange(0, grand)
-        self.toggle_progress.setValue(full)
-        QTimer.singleShot(0, lambda: self._start_next_step(idx + 1))
+        self.toggle_progress.setValue(done)
+        text = f"Queue {self._position(step.id)}: {step.display_label}"
+        self.body_progress_row.update(done, grand, f"{text}: {label}" if label else text)
+        self._step_rows[index].update_progress(int(current), int(total))
 
-    def _step_failed(self, idx: int, err: str) -> None:
-        """Mark step ``idx`` as ERROR, show dialog, finalize."""
-        if idx < 0 or idx >= len(self._steps):
-            return
-        step = self._steps[idx]
-        step.elapsed = time.time() - self._step_start
-        step.status = StepStatus.ERROR
-        step.error_msg = err
-        self._step_rows[idx].refresh()
+    def _finalize_queue(self) -> None:
+        """Release the busy state, report problems, emit ``queue_finished``."""
+        set_queue_active(False)
         self._disconnect_active_progress()
-        print(f"❌ {step.display_label} failed: {err}", file=sys.stderr)
-        QMessageBox.critical(
-            self,
-            "Queue Error",
-            f"An error occurred during {step.display_label}:\n\n{err}\n\n"
-            "Queue execution stopped.",
-        )
-        self._finalize_queue(success=False)
-
-    def _finalize_queue(self, success: bool = True) -> None:
-        """Reset UI lock, hide progress widgets, emit ``queue_finished``."""
-        total_elapsed = time.time() - self._queue_total_start
-        print(f"\n{'=' * 60}", file=sys.stderr)
-        print(f"  🛒 Queue finished in {total_elapsed:.1f}s", file=sys.stderr)
-        print(f"{'=' * 60}\n", file=sys.stderr)
-
-        if self._is_running:
-            set_queue_active(False)
-        self._is_running = False
-        self._active_step_idx = -1
-        self._disconnect_active_progress()
-        self.btn_run.setEnabled(True)
-        self.btn_clear.setEnabled(True)
-        self.preset_combo.setEnabled(True)
-        for row in self._step_rows:
-            row.btn_remove.setEnabled(row.step.status == StepStatus.PENDING)
-
-        # Hide queue-level progress widgets (per-tab progress rows clear
-        # themselves through the existing _bg.run lifecycle).
         self.toggle_progress.setVisible(False)
         self.toggle_progress.setRange(0, 0)
         self.body_progress_row.finish()
         self.body_progress_row.setVisible(False)
-
+        self._refresh_run_buttons()
+        print(f"\n{'=' * 60}\n  🛒 Queue finished\n{'=' * 60}\n", file=sys.stderr)
         self.queue_finished.emit()
 
-    # ── Step dispatcher ────────────────────────────────────────────────
-
-    def _dispatch_step(self, step: QueueStep, skip_existing: bool = False, plan=None):
-        """Dispatch ``step`` asynchronously; return the active widget.
-
-        The returned widget exposes ``_bg.progress`` so the queue can
-        drive the toggle-bar, body, and per-row progress bars in unison.
-        Synchronous helpers (analysis tab) return ``None`` — the body
-        bar stays in busy mode until on_done / on_failed fires.
-        """
-        cbs = {"on_done": self._step_done_cb, "on_failed": self._step_failed_cb}
-        if step.step_type == StepType.TRAIN:
-            return self._run_train(cbs)
-        if step.step_type == StepType.SEGMENT:
-            return self._run_segment(skip_existing, cbs, plan)
-        if step.step_type == StepType.CELLPOSE_SEGMENT:
-            return self._run_cellpose_segment(step, skip_existing, cbs, plan)
-        if step.step_type == StepType.CELLPOSE_SAM_SEGMENT:
-            return self._run_cellpose_sam_segment(step, skip_existing, cbs, plan)
-        if step.step_type == StepType.DEAD_MASK:
-            return self._run_dead_mask(skip_existing, cbs, plan)
-        if step.step_type == StepType.TRACK:
-            return self._run_track(skip_existing, cbs, plan)
-        if step.step_type == StepType.APOC_SEGMENT:
-            return self._run_apoc_segment(step, skip_existing, cbs, plan)
-        if step.step_type == StepType.CONVPAINT_SEGMENT:
-            return self._run_convpaint_segment(step, skip_existing, cbs, plan)
-        if step.step_type == StepType.FEATURE_EXTRACT:
-            return self._run_feature_extract(skip_existing, cbs, plan)
-        if step.step_type == StepType.ACTIVE_KILLING:
-            return self._run_active_killing(step, skip_existing, cbs)
-        if step.step_type == StepType.FILTER:
-            return self._run_filter(skip_existing, cbs, plan)
-        if step.step_type == StepType.DEATH_DYNAMICS:
-            return self._run_death_dynamics(step, cbs)
-        if step.step_type == StepType.MULTI_ORG_DEATH:
-            return self._run_multi_org_death(step, cbs)
-        if step.step_type == StepType.INTERACTION:
-            return self._run_interaction(step, cbs)
-        if step.step_type == StepType.MULTI_ORG_INTERACTION:
-            return self._run_multi_org_interaction(step, cbs)
-        if step.step_type == StepType.INVASIVENESS:
-            return self._run_invasiveness(step, cbs)
-        if step.step_type == StepType.SC_STATE_CLUSTER:
-            return self._run_sc_state_cluster(step, cbs)
-        if step.step_type == StepType.SC_TRAIN_STATE:
-            return self._run_sc_train_state(step, cbs)
-        if step.step_type == StepType.SC_APPLY_STATE:
-            return self._run_sc_apply_state(step, cbs)
-        if step.step_type == StepType.SC_TRACK_CLUSTER:
-            return self._run_sc_track_cluster(step, cbs)
-        # Unknown step — fail fast.
-        QTimer.singleShot(
-            0,
-            lambda: self._step_failed_cb(f"Unknown step type: {step.step_type}"),
-        )
-        return None
-
-    # ── Step runners (non-interactive) ─────────────────────────────────
-
-    def _run_train(self, extra_callbacks):
-        """Run classifier training (asynchronous; the queue advances when it finishes)."""
-        parent = self.parent()
-        while parent and not hasattr(parent, 'tabs'):
-            parent = parent.parent()
-        if parent and hasattr(parent, 'tabs'):
-            parent.tabs.setCurrentIndex(2)  # Segmentation tab
-
-        pc_widget = self.segmentation_tab.pixel_classifier_page
-        # Training runs on the widget's BackgroundOperation; ``extra_callbacks``
-        # fires only once it has really finished or failed, so the next step
-        # (segmentation) cannot start while the classifier is still being written.
-        pc_widget.run_train(interactive=False, extra_callbacks=extra_callbacks)
-        return pc_widget  # lets the queue subscribe to the training progress
-
-    def _run_segment(self, skip_existing, extra_callbacks, plan=None):
-        """Run batch segmentation asynchronously.
-
-        Performs a pre-flight check: if any saved .joblib classifier has a
-        feature count that does not match what make_features will produce for
-        this dataset's pixel size, the step is aborted immediately with a
-        clear diagnostic instead of failing deep inside a worker thread.
-        """
-        pc = self.segmentation_tab.pixel_classifier_page
-        conflict_msg = self._preflight_pixel_classifier_features(pc)
-        if conflict_msg:
-            QMessageBox.critical(
-                self,
-                "Batch Segmentation Aborted",
-                conflict_msg,
-            )
-            # Fire on_failed so the queue marks this step as errored and stops.
-            from behav3d.napari._background_runner import fire_extra_callback
-            fire_extra_callback(extra_callbacks, "on_failed", conflict_msg)
-            return pc
-        pc.run_batch_segmentation(
-            interactive=False, skip_existing=skip_existing, block=False,
-            extra_callbacks=extra_callbacks, plan=plan,
-        )
-        return pc
-
-    def _preflight_pixel_classifier_features(self, pc_widget):
-        """Return an error string if any .joblib classifier has a feature-count
-        mismatch with the current make_features extractor, else return None."""
-        try:
-            import joblib
-            import numpy as np
-            from pathlib import Path
-            from behav3d.preprocessing.segmentation.napari_pixelclassifier import make_features
-
-            output_dir = self.metadata_loader.output_dir
-            if not output_dir:
-                return None
-            pc_dir = Path(output_dir) / "images" / "PixelClassification"
-            clf_files = list(pc_dir.glob("PixelClassifier_*.joblib")) if pc_dir.exists() else []
-            if not clf_files:
-                return None
-
-            md = self.metadata_loader.metadata
-            if md is None or md.empty:
-                return None
-            first_sample = md.iloc[0]
-            pixel_xy = float(first_sample.get("pixel_distance_xy", 1.0))
-            pixel_z  = float(first_sample.get("pixel_distance_z", pixel_xy))
-
-            # Probe feature count: use a tiny dummy with the actual channel count.
-            # We don't know how many channels were used at training time, so just
-            # check the raw image channel count as an approximation.
-            raw_shape = None
-            try:
-                from behav3d.io.images import load_image
-                raw_path = Path(first_sample.get("raw_image_path", ""))
-                zarr_path = Path(output_dir) / "images" / first_sample["sample_name"] / f"{first_sample['sample_name']}.zarr"
-                probe_path = zarr_path if zarr_path.exists() else raw_path
-                if probe_path.exists():
-                    img = load_image(probe_path)
-                    # shape: (T, C, Z, Y, X) or (T, C, Y, X)
-                    n_ch = img.shape[1] if img.ndim >= 4 else 1
-                    dummy = np.zeros((n_ch, 8, 8, 8), dtype=np.float32)
-                    expected = make_features(pixel_xy, pixel_z, verbose=False)(dummy).shape[-1]
-                    raw_shape = img.shape
-            except Exception:
-                return None  # can't probe → skip check
-
-            if expected is None:
-                return None
-
-            mismatches = []
-            for clf_path in clf_files:
-                try:
-                    clf = joblib.load(clf_path)
-                    n_feat = getattr(clf, "n_features_in_", None)
-                    if n_feat is not None and n_feat != expected:
-                        mismatches.append((clf_path.name, int(n_feat), int(expected)))
-                except Exception:
-                    pass
-
-            if not mismatches:
-                return None
-
-            lines = ["❌ Batch Segmentation aborted: classifier feature-count mismatch.\n"]
-            for name, got, exp in mismatches:
-                lines.append(
-                    f"  • {name}: classifier expects {got} features "
-                    f"but the current extractor produces {exp}."
-                )
-            lines.append(
-                "\nThe classifier was likely trained with an older feature extractor.\n"
-                "Please retrain it: go to the Pixel Classifier tab → "
-                "\"Generate Training Data\" → \"Train Classifier\"."
-            )
-            return "\n".join(lines)
-        except Exception:
-            return None  # pre-flight errors must never block the user
-
-    def _run_track(self, skip_existing, extra_callbacks, plan=None):
-        """Run batch tracking asynchronously."""
-        self.tracking_tab.run_batch_tracking(
-            interactive=False, skip_existing=skip_existing, block=False,
-            extra_callbacks=extra_callbacks, plan=plan,
-        )
-        return self.tracking_tab
-
-    def _run_feature_extract(self, skip_existing, extra_callbacks, plan=None):
-        """Run batch feature extraction asynchronously."""
-        if self.feature_extraction_tab is None:
-            QTimer.singleShot(
-                0,
-                lambda: self._step_failed_cb("Feature Extraction tab not wired to queue."),
-            )
-            return None
-        self.feature_extraction_tab.run_batch_feature_extraction(
-            interactive=False, skip_existing=skip_existing, block=False,
-            extra_callbacks=extra_callbacks, plan=plan,
-        )
-        return self.feature_extraction_tab
-
-    def _run_active_killing(self, step: QueueStep, skip_existing, extra_callbacks):
-        """Run Active Killing analysis (synchronous)."""
-        if self.feature_extraction_tab is None or not hasattr(
-            self.feature_extraction_tab, "active_killing_panel"
-        ):
-            QTimer.singleShot(
-                0,
-                lambda: self._step_failed_cb("Feature Extraction tab not wired to queue."),
-            )
-            return None
-
-        panel = self.feature_extraction_tab.active_killing_panel
-        immune_type = step.params.get("immune_type", "")
-        if immune_type:
-            idx = panel.immune_combo.findText(str(immune_type))
-            if idx >= 0:
-                panel.immune_combo.setCurrentIndex(idx)
-
-        self._pending_active_killing_params = dict(step.params)
-        try:
-            panel.run_analysis(interactive=False, extra_callbacks=extra_callbacks)
-        finally:
-            self._pending_active_killing_params = {}
-        return None
-
-    def _run_cellpose_segment(self, step: QueueStep, skip_existing, extra_callbacks, plan=None):
-        """Run cellpose segmentation asynchronously."""
-        cp = self.segmentation_tab.cellpose_page
-        cp.run_batch_cellpose(
-            interactive=False, skip_existing=skip_existing, block=False,
-            cell_type_override=step.params.get("cell_type"),
-            model_path_override=step.params.get("model_path"),
-            extra_callbacks=extra_callbacks, plan=plan,
-        )
-        return cp
-
-    def _run_cellpose_sam_segment(self, step: QueueStep, skip_existing, extra_callbacks, plan=None):
-        """Run Cellpose-SAM segmentation from a queued params snapshot.
-
-        ``step.params`` is the dict produced by
-        :meth:`CellposeSAMWidget.get_queue_params`. As with APOC, the values are
-        restored into the widget so the normal run path executes unchanged and
-        the queue does not depend on whatever the user has since clicked.
-        """
-        cp = self.segmentation_tab.cellpose_sam_page
-        p = step.params or {}
-
-        model_name = p.get("model_name")
-        if model_name and hasattr(cp, "combo_model"):
-            idx = cp.combo_model.findText(str(model_name))
-            if idx >= 0:
-                cp.combo_model.setCurrentIndex(idx)
-
-        # Torch device combo stores the device string as item data ("cuda:0"),
-        # not as the display text ("GPU 0: NVIDIA ..."), so match on data.
-        # The device combo is populated lazily (torch import), so probe before
-        # matching -- otherwise ``findData`` misses against the seeded
-        # single-item combo and the step silently runs on the wrong device.
-        if hasattr(cp, "_ensure_torch_devices"):
-            cp._ensure_torch_devices()
-        device = p.get("device")
-        if device and hasattr(cp, "combo_gpu_device"):
-            idx = cp.combo_gpu_device.findData(str(device))
-            if idx >= 0:
-                cp.combo_gpu_device.setCurrentIndex(idx)
-
-        if hasattr(cp, "btn_force_cpu"):
-            cp.btn_force_cpu.setChecked(bool(p.get("force_cpu", False)))
-
-        # Restored before the run so a queued step keeps the power profile it was
-        # queued with; a queue is exactly where an unattended overnight run lives,
-        # which is where an abrupt shutdown costs the most.
-        if hasattr(cp, "spin_n_threads"):
-            cp.spin_n_threads.setValue(int(p.get("n_threads") or 0))
-        if hasattr(cp, "spin_cooldown"):
-            cp.spin_cooldown.setValue(float(p.get("cooldown_s") or 0.0))
-
-        all_cell_types = bool(p.get("all_cell_types", False))
-        if hasattr(cp, "check_all_cell_types"):
-            cp.check_all_cell_types.setChecked(all_cell_types)
-
-        # With all_cell_types restored above, leaving the override unset lets the
-        # page expand to every detected cell type at run time.
-        cell_type = None if all_cell_types else p.get("cell_type")
-        cp.run_batch_cellpose_sam(
-            interactive=False, skip_existing=skip_existing, block=False,
-            cell_type_override=cell_type,
-            extra_callbacks=extra_callbacks, plan=plan,
-        )
-        return cp
-
-    def _run_dead_mask(self, skip_existing, extra_callbacks, plan=None):
-        """Run Otsu dead mask segmentation asynchronously."""
-        cp = self.segmentation_tab.cellpose_page
-        cp.run_otsu_threshold(
-            interactive=False, block=False, extra_callbacks=extra_callbacks,
-            skip_existing=skip_existing, plan=plan,
-        )
-        return cp
-
-    def _run_filter(self, skip_existing, extra_callbacks, plan=None):
-        """Run batch filtering asynchronously."""
-        if self.filtering_tab is None:
-            QTimer.singleShot(
-                0,
-                lambda: self._step_failed_cb("Filtering tab not wired to queue."),
-            )
-            return None
-        self.filtering_tab.run_batch_filtering(
-            interactive=False, skip_existing=skip_existing, block=False,
-            extra_callbacks=extra_callbacks, plan=plan,
-        )
-        return self.filtering_tab
-
-    def _require_population_dynamics_tab(self):
-        if self.analysis_tab is None or not hasattr(self.analysis_tab, "population_dynamics_tab"):
-            raise RuntimeError("Analysis tab not wired to queue.")
-        return self.analysis_tab.population_dynamics_tab
-
-    def _run_async_analysis(self, dd, fn, desc, extra_callbacks):
-        """Start an analysis-tab job on its worker thread.
-
-        Wraps the ``population_dynamics_tab.run_*_for`` helpers so the state
-        machine sees the same on_done / on_failed flow as the async batch
-        methods.  ``fn`` runs off the GUI thread, so it must be a closure
-        over values already snapshotted from widgets.  Returns ``dd`` so the
-        queue can subscribe to its ``_bg.progress`` signal.
-        """
-        dd.run_in_background(fn, desc=desc, extra_callbacks=extra_callbacks)
-        return dd
-
-    def _run_death_dynamics(self, step: QueueStep, extra_callbacks):
-        dd = self._require_population_dynamics_tab()
-        cell_types = step.params.get("cell_types") or []
-        group_cols = dd._selected_dd_group_cols()  # widget read: GUI thread
-        return self._run_async_analysis(
-            dd,
-            lambda: dd.run_death_dynamics_for(
-                cell_types, interactive=False, group_cols=group_cols,
-            ),
-            "Death Dynamics",
-            extra_callbacks,
-        )
-
-    def _run_multi_org_death(self, step: QueueStep, extra_callbacks):
-        dd = self._require_population_dynamics_tab()
-        cell_types = step.params.get("cell_types") or []
-        return self._run_async_analysis(
-            dd,
-            lambda: dd.run_multi_organoid_death_for(cell_types, interactive=False),
-            "Combined Death Dynamics",
-            extra_callbacks,
-        )
-
-    def _run_interaction(self, step: QueueStep, extra_callbacks):
-        dd = self._require_population_dynamics_tab()
-        cell_types = step.params.get("cell_types") or []
-        interaction_cts = step.params.get("interaction_cell_types") or []
-        group_by_line_condition = bool(
-            step.params.get("group_by_line_condition", False)
-        )
-        return self._run_async_analysis(
-            dd,
-            lambda: dd.run_interaction_for(
-                cell_types,
-                interaction_cts,
-                group_by_line_condition=group_by_line_condition,
-                interactive=False,
-            ),
-            "Interaction Analysis",
-            extra_callbacks,
-        )
-
-    def _run_multi_org_interaction(self, step: QueueStep, extra_callbacks):
-        dd = self._require_population_dynamics_tab()
-        cell_types = step.params.get("cell_types") or []
-        interaction_cts = step.params.get("interaction_cell_types") or []
-        time_window_min = float(step.params.get("time_window_min", 60.0))
-        group_by = step.params.get("group_by", "organoid_type")
-        annotate_line_condition = bool(
-            step.params.get("annotate_line_condition", False)
-        )
-        analysis_period_t = step.params.get("analysis_period_t")
-        if analysis_period_t is None:
-            analysis_period_t = step.params.get("analysis_period_min")
-        return self._run_async_analysis(
-            dd,
-            lambda: dd.run_multi_organoid_interaction_for(
-                cell_types,
-                interaction_cts,
-                time_window_min=time_window_min,
-                group_by=group_by,
-                annotate_line_condition=annotate_line_condition,
-                analysis_period_t=analysis_period_t,
-                interactive=False,
-            ),
-            "Interaction Overview",
-            extra_callbacks,
-        )
-
-    def _run_invasiveness(self, step: QueueStep, extra_callbacks):
-        dd = self._require_population_dynamics_tab()
-        # Prefer the multi-immune list; fall back to the legacy single field
-        # for older queued steps.
-        immune = step.params.get("immune_cell_types")
-        if not immune:
-            single = step.params.get("immune_cell_type")
-            immune = [single] if single else []
-        targets = step.params.get("targets") or []
-        summary_stat = step.params.get("summary_stat", "mean")
-        group_by_line_condition = bool(
-            step.params.get("group_by_line_condition", False)
-        )
-        analysis_period_t = step.params.get("analysis_period_t")
-        if analysis_period_t is None:
-            analysis_period_t = step.params.get("analysis_period_min")
-        return self._run_async_analysis(
-            dd,
-            lambda: dd.run_invasiveness_for(
-                immune,
-                targets,
-                summary_stat=summary_stat,
-                group_by_line_condition=group_by_line_condition,
-                analysis_period_t=analysis_period_t,
-                interactive=False,
-            ),
-            "Invasiveness Analysis",
-            extra_callbacks,
-        )
-
-    def _run_apoc_segment(self, step: QueueStep, skip_existing, extra_callbacks, plan=None):
-        """Run APOC GPU batch segmentation from a queued params snapshot.
-
-        ``step.params`` is the dict produced by :meth:`APOCWidget.get_queue_params`.
-        The values are restored into the widget so the existing
-        ``_on_run_segmentation`` code path can run unchanged; only attributes
-        that actually exist on :class:`APOCWidget` are touched.
-        Dispatches asynchronously and returns the widget so the queue
-        can subscribe to its progress signal.
-        """
-        apoc_widget = self.segmentation_tab.apoc_page
-        p = step.params or {}
-        tw = getattr(apoc_widget, "_training_widget", None)
-
-        # GPU device
-        gpu_name = p.get("gpu_device_name")
-        if gpu_name and hasattr(apoc_widget, "combo_gpu_device"):
-            idx = apoc_widget.combo_gpu_device.findText(str(gpu_name))
-            if idx >= 0:
-                apoc_widget.combo_gpu_device.setCurrentIndex(idx)
-
-        force_cpu = p.get("force_cpu", False)
-        if hasattr(apoc_widget, "btn_force_cpu"):
-            apoc_widget.btn_force_cpu.setChecked(force_cpu)
-
-        # Strategy: snapshot stored ``strategy_name`` / ``strategy_index``.
-        if tw is not None and tw.strategy_combo is not None:
-            strat_name = p.get("strategy_name")
-            if strat_name and tw.strategy_combo.findText(strat_name) >= 0:
-                tw.strategy_combo.setCurrentText(strat_name)
-            elif "strategy_index" in p:
-                idx = int(p["strategy_index"])
-                if 0 <= idx < tw.strategy_combo.count():
-                    tw.strategy_combo.setCurrentIndex(idx)
-
-        # Per-cell-type strategies in Advanced mode.
-        per_ct_strategies = p.get("per_ct_strategies") or {}
-        if tw is not None and per_ct_strategies:
-            for ct, strat in per_ct_strategies.items():
-                tab = tw.tabs.get(ct)
-                if tab is None:
-                    continue
-                combo = getattr(tab, "_per_tab_strategy_combo", None)
-                if combo is not None and combo.findText(str(strat)) >= 0:
-                    combo.setCurrentText(str(strat))
-
-        # Per-tab post-processing values.
-        per_ct_params = p.get("per_ct_params") or {}
-        if tw is not None and per_ct_params:
-            for ct, cfg in per_ct_params.items():
-                tab = tw.tabs.get(ct)
-                if tab is None:
-                    continue
-                try:
-                    tab.apply_config(cfg)
-                except Exception:
-                    pass
-
-        # Worker / overwrite / timepoint settings.
-        if "workers" in p and hasattr(apoc_widget, "spin_workers"):
-            apoc_widget.spin_workers.setValue(int(p["workers"]))
-        if hasattr(apoc_widget, "check_process_all"):
-            if p.get("process_all", True):
-                apoc_widget.check_process_all.setChecked(True)
-            else:
-                apoc_widget.check_process_all.setChecked(False)
-                if hasattr(apoc_widget, "spin_t_start"):
-                    apoc_widget.spin_t_start.setValue(int(p.get("t_start", 0)))
-                if hasattr(apoc_widget, "spin_t_end"):
-                    apoc_widget.spin_t_end.setValue(int(p.get("t_end", 100)))
-        # Pass skip_existing per call rather than storing it on the widget,
-        # so it does not carry over into later manual runs.
-        apoc_widget._on_run_segmentation(
-            interactive=False, block=False, extra_callbacks=extra_callbacks, plan=plan,
-            overwrite_existing=not skip_existing,
-        )
-        return apoc_widget
-
-    def _run_convpaint_segment(self, step: QueueStep, skip_existing, extra_callbacks, plan=None):
-        """Run ConvPaint batch segmentation from a queued params snapshot.
-
-        ``step.params`` is the dict produced by :meth:`ConvPaintWidget.get_queue_params`.
-        Mirrors :meth:`_run_apoc_segment`: values are restored into the widget so
-        the existing ``_on_run_segmentation`` code path runs unchanged.
-        Dispatches asynchronously and returns the widget for progress subscription.
-        """
-        convpaint_widget = self.segmentation_tab.convpaint_page
-        p = step.params or {}
-        tw = getattr(convpaint_widget, "_training_widget", None)
-
-        # Torch device
-        # The device combo is populated lazily (torch import), so probe before
-        # matching -- otherwise ``findData`` misses against the seeded
-        # single-item combo and the step silently runs on the wrong device.
-        if hasattr(convpaint_widget, "_ensure_torch_devices"):
-            convpaint_widget._ensure_torch_devices()
-        device = p.get("device")
-        if device and hasattr(convpaint_widget, "combo_gpu_device"):
-            idx = convpaint_widget.combo_gpu_device.findData(str(device))
-            if idx >= 0:
-                convpaint_widget.combo_gpu_device.setCurrentIndex(idx)
-
-        # Strategy
-        if tw is not None and tw.strategy_combo is not None:
-            strat_name = p.get("strategy_name")
-            if strat_name and tw.strategy_combo.findText(strat_name) >= 0:
-                tw.strategy_combo.setCurrentText(strat_name)
-            elif "strategy_index" in p:
-                idx = int(p["strategy_index"])
-                if 0 <= idx < tw.strategy_combo.count():
-                    tw.strategy_combo.setCurrentIndex(idx)
-
-        # Per-cell-type strategies (Advanced mode)
-        per_ct_strategies = p.get("per_ct_strategies") or {}
-        if tw is not None and per_ct_strategies:
-            for ct, strat in per_ct_strategies.items():
-                tab = tw.tabs.get(ct)
-                if tab is None:
-                    continue
-                combo = getattr(tab, "_per_tab_strategy_combo", None)
-                if combo is not None and combo.findText(str(strat)) >= 0:
-                    combo.setCurrentText(str(strat))
-
-        # Per-tab post-processing values (apply via collect_params reverse path is
-        # not available, so we apply individual widget values where present).
-        per_ct_params = p.get("per_ct_params") or {}
-        if tw is not None and per_ct_params:
-            for ct, cfg in per_ct_params.items():
-                tab = tw.tabs.get(ct)
-                if tab is None or not isinstance(cfg, dict):
-                    continue
-                # ConvPaint per-tab keys are flat ``{ct}_<name>`` entries; the
-                # tab itself exposes spinners/checkboxes named after the keys
-                # it produced. Reverse-apply by looking for the corresponding
-                # attribute on the tab.
-                for key, value in cfg.items():
-                    # Strip leading "{ct}_" prefix if present
-                    short = key
-                    prefix = f"{ct}_"
-                    if short.startswith(prefix):
-                        short = short[len(prefix):]
-                    attr_map = {
-                        "edt_threshold": "edt_threshold_spin",
-                        "opening_nr_pixels": "opening_nr_pixels_spin",
-                        "fill_holes": "fill_holes_cb",
-                        "segment_size_min": "segment_size_min_spin",
-                        "peak_min_distance": "peak_min_distance_spin",
-                        "peak_min_ratio": "peak_min_ratio_spin",
-                        "prob_mask_threshold": "prob_mask_threshold_spin",
-                        "prob_seed_threshold": "prob_seed_threshold_spin",
-                    }
-                    attr_name = attr_map.get(short)
-                    if attr_name is None:
-                        continue
-                    w = getattr(tab, attr_name, None)
-                    if w is None:
-                        continue
-                    try:
-                        if attr_name.endswith("_cb"):
-                            w.setChecked(bool(value))
-                        else:
-                            w.setValue(float(value) if "threshold" in short or "ratio" in short or "distance" in short else int(value))
-                    except Exception:
-                        pass
-
-        # Worker / overwrite / timepoint settings.
-        if "workers" in p and hasattr(convpaint_widget, "spin_workers"):
-            convpaint_widget.spin_workers.setValue(int(p["workers"]))
-        if hasattr(convpaint_widget, "check_process_all"):
-            if p.get("process_all", True):
-                convpaint_widget.check_process_all.setChecked(True)
-            else:
-                convpaint_widget.check_process_all.setChecked(False)
-                if hasattr(convpaint_widget, "spin_t_start"):
-                    convpaint_widget.spin_t_start.setValue(int(p.get("t_start", 0)))
-                if hasattr(convpaint_widget, "spin_t_end"):
-                    convpaint_widget.spin_t_end.setValue(int(p.get("t_end", 100)))
-
-        convpaint_widget._on_run_segmentation(
-            interactive=False, block=False, extra_callbacks=extra_callbacks, plan=plan,
-            overwrite_existing=not skip_existing,
-        )
-        return convpaint_widget
-
-    # ── Single Cell step runners ──────────────────────────────────────────
-
-    def _require_single_cell_tab(self):
-        """Return the SingleCellTab embedded in the AnalysisTab."""
-        if self.analysis_tab is None:
-            raise RuntimeError("Analysis tab not wired to queue.")
-        sc = getattr(self.analysis_tab, "single_cell_tab", None)
-        if sc is None:
-            raise RuntimeError("Single Cell tab not found inside Analysis tab.")
-        return sc
-
-    def _run_sc_state_cluster(self, step: QueueStep, extra_callbacks):
-        """Run HMM state clustering (asynchronous via BackgroundOperation)."""
-        try:
-            sc = self._require_single_cell_tab()
-        except RuntimeError as e:
-            QTimer.singleShot(0, lambda err=str(e): self._step_failed_cb(err))
-            return None
-
-        ct = step.params.get("cell_type") or ""
-        if ct:
-            combo = getattr(sc, "cell_type_combo", None)
-            if combo is not None:
-                idx = combo.findText(ct)
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
-
-        sc.state_tab.run_state_classification(
-            interactive=False, extra_callbacks=extra_callbacks
-        )
-        return sc.state_tab  # exposes ._bg.progress for queue progress bar
-
-    def _run_sc_train_state(self, step: QueueStep, extra_callbacks):
-        """Train state random-forest classifier (asynchronous)."""
-        try:
-            sc = self._require_single_cell_tab()
-        except RuntimeError as e:
-            QTimer.singleShot(0, lambda err=str(e): self._step_failed_cb(err))
-            return None
-
-        ct = step.params.get("cell_type") or ""
-        if ct:
-            combo = getattr(sc, "cell_type_combo", None)
-            if combo is not None:
-                idx = combo.findText(ct)
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
-
-        sc.state_tab.run_train_state(
-            interactive=False, extra_callbacks=extra_callbacks
-        )
-        return sc.state_tab
-
-    def _run_sc_apply_state(self, step: QueueStep, extra_callbacks):
-        """Apply state classifier to full dataset (asynchronous)."""
-        try:
-            sc = self._require_single_cell_tab()
-        except RuntimeError as e:
-            QTimer.singleShot(0, lambda err=str(e): self._step_failed_cb(err))
-            return None
-
-        ct = step.params.get("cell_type") or ""
-        if ct:
-            combo = getattr(sc, "cell_type_combo", None)
-            if combo is not None:
-                idx = combo.findText(ct)
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
-
-        sc.state_tab.run_apply_state(
-            interactive=False, extra_callbacks=extra_callbacks
-        )
-        return sc.state_tab
-
-    def _run_sc_track_cluster(self, step: QueueStep, extra_callbacks):
-        """Run DTW track clustering (asynchronous)."""
-        try:
-            sc = self._require_single_cell_tab()
-        except RuntimeError as e:
-            QTimer.singleShot(0, lambda err=str(e): self._step_failed_cb(err))
-            return None
-
-        ct = step.params.get("cell_type") or ""
-        if ct:
-            combo = getattr(sc, "cell_type_combo", None)
-            if combo is not None:
-                idx = combo.findText(ct)
-                if idx >= 0:
-                    combo.setCurrentIndex(idx)
-
-        sc.track_tab.run_track_clustering(
-            interactive=False, extra_callbacks=extra_callbacks
-        )
-        return sc.track_tab
+        problems = [
+            f"  • {s.display_label}: {s.message}"
+            for s in self._steps
+            if s.id in self._run_ids and s.status in (StepStatus.FAILED, StepStatus.SKIPPED)
+        ]
+        if problems:
+            self._inform("Queue Finished", "These steps did not run:\n" + "\n".join(problems))

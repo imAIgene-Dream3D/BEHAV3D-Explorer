@@ -352,12 +352,6 @@ class BEHAV3DWidget(QWidget):
         sc.state_tab.btn_queue_state_cluster.clicked.connect(
             lambda: self._add_sc_step_to_queue(StepType.SC_STATE_CLUSTER)
         )
-        sc.state_tab.btn_queue_train_state.clicked.connect(
-            lambda: self._add_sc_step_to_queue(StepType.SC_TRAIN_STATE)
-        )
-        sc.state_tab.btn_queue_apply_state.clicked.connect(
-            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_STATE)
-        )
         sc.track_tab.btn_queue_track_cluster.clicked.connect(
             lambda: self._add_sc_step_to_queue(StepType.SC_TRACK_CLUSTER)
         )

@@ -62,6 +62,8 @@ from behav3d.napari._background_runner import (
     ProgressBarRow,
     ThreadSafeLogger,
     install_busy_guard,
+    fire_extra_callback,
+    guarded,
     refuse_if_busy,
     warn_if_busy,
 )
@@ -1483,8 +1485,6 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
 
         # Queue buttons (wired by _widget.py)
         self.btn_queue_state_cluster = _make_queue_btn()
-        self.btn_queue_train_state = _make_queue_btn()
-        self.btn_queue_apply_state = _make_queue_btn()
 
         self._init_ui()
 
@@ -4203,41 +4203,24 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             QMessageBox.warning(self, "No cell type", "Select a cell type first.")
             return
         self._log(f"▶ Running state classification for '{ct}'…")
+        self.run_state_classification()
+
+    def collect_queue_settings(self, ct: str):
+        """Save and snapshot the settings for a queued run (GUI thread only).
+
+        Returns ``(ok, settings)``. ``settings`` is ``None`` when the feature
+        list cannot be shown yet because its data does not exist, in which case
+        the settings are read when the step runs.
+        """
+        if not getattr(self, "_timepoint_checkboxes", {}):
+            return True, None
         params = self._collect_state_params(ct)
-
-        # The fitted model is handed back through this dict and published on the GUI
-        # thread in the callback: assigning ``self._hmm_model`` and
-        # ``self._hmm_model_cell_type`` from the worker let the GUI observe the new
-        # model paired with the *old* cell type (two non-atomic writes).
-        _hmm_out = {}
-        _post_path = self._model_adata_path(ct)
-        _post_out = self._out_dir()
-
-        def _run(**kw):
-            from behav3d.analysis.behavior.state.classification import run_hmm_state_clustering
-            res = run_hmm_state_clustering(**params, verbose=True, return_details=True)
-            _hmm_out["model"] = res["hmm_model"]
-            # Heavy follow-up (h5ad reload + artifact pickle) stays off the GUI thread.
-            _hmm_out["post"] = self._state_run_postprocess(
-                ct, res["hmm_model"], _post_path, _post_out,
-            )
-            return res["model_adata"]
-
-        def _state_done(result):
-            self._hmm_model = _hmm_out.get("model")
-            self._hmm_model_cell_type = ct
-            self._on_state_done(result, preloaded=_hmm_out.get("post"))
-
-        self._bg.run(
-            fn=_run,
-            desc=f"State classification ({ct})…",
-            progress_row=self.progress_row,
-            buttons=[self.btn_run_state],
-            viewer=self.viewer,
-            inject_progress=False,
-            on_done=_state_done,
-            on_failed=lambda e: self._log(f"❌ State classification failed: {e}"),
-        )
+        if not (params["features"] or params["additional_window_features"]
+                or params["binary_features_to_group"]):
+            QMessageBox.warning(self, "No features", "Select at least one feature.")
+            return False, None
+        self._persist_state_cfg(ct)
+        return True, params
 
     def _collect_state_params(self, ct: str) -> dict:
         feats = [f for f, cb in getattr(self, "_timepoint_checkboxes", {}).items() if cb.isChecked()]
@@ -4327,44 +4310,24 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
                 pass
         return {"path_exists": path_exists, "model_adata": loaded}
 
-    def _on_state_done(self, result, interactive: bool = True, *, preloaded=None):
-        """GUI-thread completion of a state-classification run.
+    def _on_state_done(self, result, interactive: bool = True, *, ct: str,
+                       preloaded=None, applied=None):
+        """GUI-thread completion of a state-classification run for ``ct``.
 
-        ``preloaded`` is the dict from :meth:`_state_run_postprocess` (the heavy
-        reload + artifact write already happened on the worker). When omitted
-        the reload and artifact write run inline, as before.
+        ``preloaded`` is the dict from :meth:`_state_run_postprocess` and
+        ``applied`` the one from :meth:`_apply_states_full`; both ran on the
+        worker. The on-screen model is only replaced when ``ct`` is still the
+        selected cell type.
         """
-        ct = self._cell_type()
-        self._persist_state_cfg(ct)
         self._log(f"✅ State classification complete for '{ct}'.")
-        path = self._model_adata_path(ct)
-        if preloaded is not None:
-            if preloaded["path_exists"]:
+        if ct == self._cell_type():
+            if preloaded is not None and preloaded["path_exists"]:
                 self._model_adata = preloaded["model_adata"]
-        elif path and path.exists():
-            self._load_model_adata(path)
-        if preloaded is None and self._hmm_model is not None and ct:
-            out = self._out_dir()
-            if out:
-                from behav3d.analysis.behavior.state.classification import (
-                    save_hmm_deployment_artifact,
-                    _resolve_hmm_deployment_artifact_path,
-                )
-                _art_path = _resolve_hmm_deployment_artifact_path(output_dir=str(out), cell_type=ct)
-                try:
-                    save_hmm_deployment_artifact(
-                        output_path=_art_path,
-                        model_adata=self._model_adata,
-                        hmm_model=self._hmm_model,
-                        verbose=False,
-                    )
-                except Exception:
-                    pass
+        self._log_states_applied(ct, applied)
         self._refresh_buttons()
         self._update_view_buttons()
         self._update_bp_buttons()
         self._notify_results()
-        QTimer.singleShot(0, lambda _ct=ct: self._apply_to_full_dataset_after_rename(_ct))
         if interactive:
             diagnostics_pdf = None
             try:
@@ -4376,50 +4339,83 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
                     Path(diagnostics_pdf).parent, what="State Classification"
                 )
 
-    def run_state_classification(self, interactive=True, extra_callbacks=None):
-        """Called from queue runner (_queue.py)."""
-        ct = self._cell_type()
+    def run_state_classification(self, interactive=True, extra_callbacks=None,
+                                 *, cell_type=None, settings=None):
+        """Run clustering and apply the states to the full dataset in one job.
+
+        ``cell_type`` and ``settings`` are the values the Processing Queue froze
+        when the step was added; by default both come from the widgets.
+        """
+        ct = cell_type or self._cell_type()
         if not ct:
-            err = "No cell type selected for state classification."
-            if extra_callbacks and extra_callbacks.get("on_failed"):
-                extra_callbacks["on_failed"](err)
+            fire_extra_callback(extra_callbacks, "on_failed",
+                                "No cell type selected for state classification.")
             return
         if self._bg.is_running():
-            err = "BackgroundOperation already running."
-            if extra_callbacks and extra_callbacks.get("on_failed"):
-                extra_callbacks["on_failed"](err)
+            fire_extra_callback(extra_callbacks, "on_failed",
+                                "BackgroundOperation already running.")
             return
 
-        params = self._collect_state_params(ct)
-        on_done_cb = extra_callbacks.get("on_done") if extra_callbacks else None
-        on_fail_cb = extra_callbacks.get("on_failed") if extra_callbacks else None
+        if settings is None:
+            params = self._collect_state_params(ct)
+            if not (params["features"] or params["additional_window_features"]
+                    or params["binary_features_to_group"]):
+                # Saving an empty selection would overwrite the stored one.
+                message = f"No features are selected for '{ct}' in the State tab."
+                self._log(f"❌ {message}")
+                fire_extra_callback(extra_callbacks, "on_failed", message)
+                return
+            self._persist_state_cfg(ct)
+        else:
+            params = dict(settings)
 
-        _hmm_out = {}  # published on the GUI thread in _done (see _on_run_state)
+        # Handed back through this dict and published on the GUI thread in the
+        # callback: assigning ``self._hmm_model`` and ``self._hmm_model_cell_type``
+        # from the worker let the GUI observe the new model paired with the *old*
+        # cell type (two non-atomic writes).
+        _out = {}
         _post_path = self._model_adata_path(ct)
         _post_out = self._out_dir()
 
         def _run(**kw):
             from behav3d.analysis.behavior.state.classification import run_hmm_state_clustering
             res = run_hmm_state_clustering(**params, verbose=True, return_details=True)
-            _hmm_out["model"] = res["hmm_model"]
-            _hmm_out["post"] = self._state_run_postprocess(
+            _out["model"] = res["hmm_model"]
+            # Heavy follow-up (h5ad reload + artifact pickle) stays off the GUI thread.
+            _out["post"] = self._state_run_postprocess(
                 ct, res["hmm_model"], _post_path, _post_out,
             )
+            model_adata = _out["post"]["model_adata"]
+            if model_adata is None:
+                model_adata = res["model_adata"]
+            # Part of this job, so "done" means the full-dataset file exists.
+            try:
+                _out["applied"] = self._apply_states_full(
+                    ct, model_adata, res["hmm_model"], _post_out,
+                )
+            except Exception as exc:
+                # The clustering itself succeeded, so it is still published.
+                traceback.print_exc()
+                _out["applied"] = {"skipped": f"⚠ Could not apply states to full dataset: {exc}"}
             return res["model_adata"]
 
         def _done(result):
-            self._hmm_model = _hmm_out.get("model")
-            self._hmm_model_cell_type = ct
+            applied = _out.get("applied") or {}
+            if ct == self._cell_type():
+                self._hmm_model = _out.get("model")
+                self._hmm_model_cell_type = ct
             self._on_state_done(
-                result, interactive=interactive, preloaded=_hmm_out.get("post"),
+                result, interactive=interactive, ct=ct,
+                preloaded=_out.get("post"), applied=applied,
             )
-            if on_done_cb:
-                on_done_cb(result)
+            if applied.get("skipped"):
+                fire_extra_callback(extra_callbacks, "on_failed", applied["skipped"])
+            else:
+                fire_extra_callback(extra_callbacks, "on_done", result)
 
         def _fail(err):
-            self._log(f"❌ {err}")
-            if on_fail_cb:
-                on_fail_cb(err)
+            self._log(f"❌ State classification failed: {err}")
+            fire_extra_callback(extra_callbacks, "on_failed", err)
 
         self._bg.run(
             fn=_run,
@@ -4428,7 +4424,7 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             buttons=[self.btn_run_state],
             viewer=self.viewer,
             inject_progress=False,
-            on_done=_done,
+            on_done=guarded(_done, _fail),
             on_failed=_fail,
         )
 
@@ -4495,6 +4491,68 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
                 key_attr="_model_adata_key",
             )
 
+    def _apply_states_full(self, ct: str, model_adata, hmm_model, out) -> dict:
+        """Worker side: save the artifact and label the full dataset.
+
+        Touches no widgets.
+        """
+        from behav3d.analysis.behavior.state.classification import (
+            save_hmm_deployment_artifact,
+            apply_hmm_deployment_artifact_to_full_dataset,
+            load_hmm_deployment_artifact,
+            _resolve_hmm_deployment_artifact_path,
+        )
+
+        artifact_path = _resolve_hmm_deployment_artifact_path(output_dir=str(out), cell_type=ct)
+        if hmm_model is None and artifact_path.exists():
+            try:
+                hmm_model = load_hmm_deployment_artifact(str(artifact_path)).get("model")
+            except Exception:
+                traceback.print_exc()
+        if hmm_model is None:
+            return {"skipped": (
+                "⚠ Cannot apply states to full dataset: HMM model not in memory and no saved artifact found. "
+                "Re-run state clustering to regenerate."
+            )}
+        try:
+            save_hmm_deployment_artifact(
+                output_path=artifact_path,
+                model_adata=model_adata,
+                hmm_model=hmm_model,
+                cell_type=ct,
+                output_dir=str(out),
+                verbose=False,
+            )
+        except Exception as exc:
+            return {"skipped": f"⚠ Could not save updated HMM artifact: {exc}"}
+        apply_hmm_deployment_artifact_to_full_dataset(
+            output_dir=str(out),
+            cell_type=ct,
+            hmm_deployment_artifact=artifact_path,
+            verbose=True,
+        )
+        diagnostics_warning = None
+        try:
+            self._regenerate_state_diagnostics(
+                ct, model_adata=model_adata, verbose=True, hmm_model=hmm_model,
+            )
+        except Exception as exc:
+            diagnostics_warning = str(exc)
+        return {"diagnostics_warning": diagnostics_warning, "hmm_model": hmm_model}
+
+    def _log_states_applied(self, ct: str, result) -> None:
+        """GUI side: report the outcome of :meth:`_apply_states_full`."""
+        if not isinstance(result, dict):
+            return
+        if result.get("skipped"):
+            self._log(result["skipped"])
+            return
+        self._log(f"✅ State labels applied to full dataset for '{ct}'.")
+        if result.get("diagnostics_warning"):
+            self._log(f"⚠ Could not refresh state diagnostics: {result['diagnostics_warning']}")
+        else:
+            self._log("✅ State diagnostics refreshed.")
+
     def _apply_to_full_dataset_after_rename(self, ct: str):
         """Rebuild the pkl artifact with renamed labels and apply it to the full dataset."""
         out = self._out_dir()
@@ -4504,17 +4562,8 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             self._log("⚠ Background job running — skipping auto-apply to full dataset.")
             return
 
-        from behav3d.analysis.behavior.state.classification import (
-            save_hmm_deployment_artifact,
-            apply_hmm_deployment_artifact_to_full_dataset,
-            load_hmm_deployment_artifact,
-            _resolve_hmm_deployment_artifact_path,
-        )
-
-        artifact_path = _resolve_hmm_deployment_artifact_path(output_dir=str(out), cell_type=ct)
-
         # Snapshot on the GUI thread. The unpickle of the saved artifact and the
-        # re-save below can be slow for big models, so they run in the worker.
+        # re-save can be slow for big models, so they run in the worker.
         cached_model = (
             getattr(self, "_hmm_model", None)
             if getattr(self, "_hmm_model_cell_type", None) == ct
@@ -4527,65 +4576,23 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         # self._model_adata already holds.
 
         self._log(f"▶ Applying state labels to full dataset for '{ct}'…")
-        _artifact_path = artifact_path
-        _out = out
         model_adata = self._model_adata
 
         def _run(**kw):
-            hmm_model = cached_model
-            if hmm_model is None and _artifact_path.exists():
-                try:
-                    hmm_model = load_hmm_deployment_artifact(str(_artifact_path)).get("model")
-                except Exception:
-                    pass
-            if hmm_model is None:
-                return {"skipped": (
-                    "⚠ Cannot apply states to full dataset: HMM model not in memory and no saved artifact found. "
-                    "Re-run state clustering to regenerate."
-                )}
-            try:
-                save_hmm_deployment_artifact(
-                    output_path=_artifact_path,
-                    model_adata=model_adata,
-                    hmm_model=hmm_model,
-                    cell_type=ct,
-                    output_dir=str(_out),
-                    verbose=False,
-                )
-            except Exception as exc:
-                return {"skipped": f"⚠ Could not save updated HMM artifact: {exc}"}
-            apply_hmm_deployment_artifact_to_full_dataset(
-                output_dir=str(_out),
-                cell_type=ct,
-                hmm_deployment_artifact=_artifact_path,
-                verbose=True,
-            )
-            diagnostics_warning = None
-            try:
-                self._regenerate_state_diagnostics(
-                    ct, model_adata=model_adata, verbose=True, hmm_model=hmm_model,
-                )
-            except Exception as exc:
-                diagnostics_warning = str(exc)
-            return {"diagnostics_warning": diagnostics_warning, "hmm_model": hmm_model}
+            return self._apply_states_full(ct, model_adata, cached_model, out)
 
         def _on_applied(r):
-            if isinstance(r, dict) and r.get("skipped"):
-                self._log(r["skipped"])
+            self._log_states_applied(ct, r)
+            if not isinstance(r, dict) or r.get("skipped"):
                 return
             # Publish a model loaded from the artifact on the GUI thread
             # (both fields together, never from the worker).
             if (
-                isinstance(r, dict) and r.get("hmm_model") is not None
+                r.get("hmm_model") is not None
                 and getattr(self, "_hmm_model_cell_type", None) != ct
             ):
                 self._hmm_model = r["hmm_model"]
                 self._hmm_model_cell_type = ct
-            self._log(f"✅ State labels applied to full dataset for '{ct}'.")
-            if isinstance(r, dict) and r.get("diagnostics_warning"):
-                self._log(f"⚠ Could not refresh state diagnostics: {r.get('diagnostics_warning')}")
-            else:
-                self._log("✅ State diagnostics refreshed.")
             self._update_bp_buttons()
             self._update_view_buttons()
 
@@ -6801,6 +6808,9 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.btn_queue_track_cluster = _make_queue_btn()
         self.btn_queue_train_track = _make_queue_btn()
         self.btn_queue_apply_track = _make_queue_btn()
+        # Not queueable yet: kept hidden so they never look like working buttons.
+        self.btn_queue_train_track.setVisible(False)
+        self.btn_queue_apply_track.setVisible(False)
 
         self._init_ui()
 
@@ -10253,8 +10263,23 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         }
 
     def _dispatch_track_cluster(self, ct: str, extra_callbacks=None):
+        job = self._collect_track_cluster(ct, extra_callbacks)
+        if job is not None:
+            self._launch_track_cluster(job, extra_callbacks)
+
+    def _collect_track_cluster(self, ct: str, extra_callbacks=None,
+                               states_expected: bool = False):
+        """Read every setting of a clustering run from the widgets.
+
+        Returns ``None`` (after saying why) when the selection cannot run.
+        ``states_expected`` is set when a queued state clustering will create
+        the behavioral states first, so a tab that fell back to Feature-based
+        for lack of them must not decide the method.
+        """
         out = self._out_dir()
         features_only = self._track_input_is_features()
+        if states_expected and not self._behavioral_states_available(ct):
+            features_only = False
         # combo_trajectory_basis only matters in State-based mode; guard against a
         # stale "bouts" selection left over from a previous State-based session
         # while Feature-based is now selected.
@@ -10373,6 +10398,28 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 "plot_results": True,
             }
 
+        return {
+            "method": "dtaidistance",
+            "ct": ct,
+            "out": out,
+            "params": params,
+            "is_bouts": is_bouts,
+            "features_only": features_only,
+            "use_state_preset": use_state_preset,
+            "feature_build_params": feature_build_params,
+            "n_per_cluster": int(self.spin_n_per_cluster.value()),
+            "seed": int(self.spin_seed.value()),
+        }
+
+    def _launch_track_cluster(self, job: dict, extra_callbacks=None):
+        """Run a clustering collected by :meth:`_collect_track_cluster`."""
+        ct = job["ct"]
+        out = job["out"]
+        params = job["params"]
+        is_bouts = job["is_bouts"]
+        features_only = job["features_only"]
+        use_state_preset = job["use_state_preset"]
+        feature_build_params = job["feature_build_params"]
         on_done_ext = extra_callbacks.get("on_done") if extra_callbacks else None
         on_fail_ext = extra_callbacks.get("on_failed") if extra_callbacks else None
 
@@ -10432,7 +10479,9 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                     self._log(f"⚠ Track clustering done for '{ct}', but UMAP was skipped: {umap_error}")
                 else:
                     self._log(f"✅ Track clustering done for '{ct}'.")
-            self._persist_track_cfg(ct)
+            # A queued run saved its settings when it was added.
+            if not job.get("persisted") and ct == self._cell_type():
+                self._persist_track_cfg(ct)
             self._reload()
             self._notify_results()
 
@@ -10450,8 +10499,8 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 return
 
             _track_adata = r
-            _n_per = int(self.spin_n_per_cluster.value())
-            _seed = int(self.spin_seed.value())
+            _n_per = job["n_per_cluster"]
+            _seed = job["seed"]
             _log = self._log
 
             def _run_overview(**kw):
@@ -10554,24 +10603,42 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             buttons=[self.btn_run_track],
             viewer=self.viewer,
             inject_progress=False,
-            on_done=_done,
+            on_done=guarded(_done, _fail),
             on_failed=_fail,
         )
 
-    def run_track_clustering(self, interactive=True, extra_callbacks=None):
-        """Called from queue runner."""
-        ct = self._cell_type()
-        if not ct:
-            err = "No cell type selected."
-            if extra_callbacks and extra_callbacks.get("on_failed"):
-                extra_callbacks["on_failed"](err)
-            return
+    def collect_queue_settings(self, ct: str, states_expected: bool = False):
+        """Snapshot the selected method and its settings for a queued run."""
+        legacy = (
+            self.combo_clustering_family.currentData() == "feature_based"
+            and self.chk_run_legacy_behav3d.isChecked()
+        )
+        job = (
+            self._collect_original(ct) if legacy
+            else self._collect_track_cluster(ct, states_expected=states_expected)
+        )
+        if job is not None:
+            self._persist_track_cfg(ct)
+            job["persisted"] = True
+        return job
+
+    def run_track_clustering(self, interactive=True, extra_callbacks=None, *, job=None):
+        """Called from queue runner with the settings frozen at add time."""
         if self._bg.is_running():
-            err = "BackgroundOperation already running."
-            if extra_callbacks and extra_callbacks.get("on_failed"):
-                extra_callbacks["on_failed"](err)
+            fire_extra_callback(extra_callbacks, "on_failed",
+                                "BackgroundOperation already running.")
             return
-        self._dispatch_track_cluster(ct, extra_callbacks=extra_callbacks)
+        if job is None:
+            ct = self._cell_type()
+            job = self.collect_queue_settings(ct) if ct else None
+        if job is None:
+            fire_extra_callback(extra_callbacks, "on_failed",
+                                "The track clustering settings are incomplete.")
+            return
+        if job["method"] == "original":
+            self._launch_original(job, extra_callbacks)
+        else:
+            self._launch_track_cluster(job, extra_callbacks)
 
     def _on_run_original(self):
         if refuse_if_busy(self, "starting the original BEHAV3D clustering"):
@@ -10580,7 +10647,12 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         if not ct:
             QMessageBox.warning(self, "No cell type", "Select a cell type first.")
             return
+        job = self._collect_original(ct)
+        if job is not None:
+            self._launch_original(job)
 
+    def _collect_original(self, ct: str):
+        """Read the settings of the feature-based BEHAV3D method from the widgets."""
         exact_settings = self.chk_use_exact_original_settings.isChecked()
         feature_params = None
         if not exact_settings and self.traj_feature_selector.is_populating():
@@ -10589,7 +10661,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 "The trajectory feature list is still being scanned in the background. "
                 "Please try again in a moment.",
             )
-            return
+            return None
         if not exact_settings:
             feature_params = self.traj_feature_selector.params()
             if not (feature_params["features"] or feature_params["additional_window_features"]
@@ -10599,15 +10671,31 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                     "Select at least one feature in Trajectory Features, "
                     "or check 'Use exact original BEHAV3D settings'."
                 )
-                return
+                return None
+        return {
+            "method": "original",
+            "ct": ct,
+            "out": self._out_dir(),
+            "exact_settings": exact_settings,
+            "feature_params": feature_params,
+            "n_clusters": int(self.spin_n_clusters.value()),
+            "trajectory_size": int(self.spin_traj_size.value()),
+            "n_neighbors": int(self.spin_umap_neighbors.value()),
+            "min_dist": float(self.spin_umap_min_dist.value()),
+            "seed": int(self.spin_seed.value()),
+        }
 
-        out = self._out_dir()
+    def _launch_original(self, job: dict, extra_callbacks=None):
+        ct = job["ct"]
+        out = job["out"]
+        exact_settings = job["exact_settings"]
+        feature_params = job["feature_params"]
         self._log(f"▶ Running feature-based BEHAV3D DTW for '{ct}'…")
-        n_clust = int(self.spin_n_clusters.value())
-        traj_size = int(self.spin_traj_size.value())
-        n_neigh = int(self.spin_umap_neighbors.value())
-        min_dist = float(self.spin_umap_min_dist.value())
-        seed = int(self.spin_seed.value())
+        n_clust = job["n_clusters"]
+        traj_size = job["trajectory_size"]
+        n_neigh = job["n_neighbors"]
+        min_dist = job["min_dist"]
+        seed = job["seed"]
 
         def _cluster(**kw):
             from behav3d.analysis.behavior.track.utils import (
@@ -10683,9 +10771,15 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                     f"⚠ Could not create h5ad from feature-based BEHAV3D results: {r['adata_error']}"
                 )
             self._log(f"✅ Feature-based BEHAV3D clustering done for '{ct}'.")
-            self._persist_track_cfg(ct)
+            if not job.get("persisted") and ct == self._cell_type():
+                self._persist_track_cfg(ct)
             self._reload()
             self._notify_results()
+            fire_extra_callback(extra_callbacks, "on_done", r)
+
+        def _fail(err):
+            self._log(f"❌ Feature-based BEHAV3D failed: {err}")
+            fire_extra_callback(extra_callbacks, "on_failed", err)
 
         self._bg.run(
             fn=_run,
@@ -10694,8 +10788,8 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             buttons=[self.btn_run_track],
             viewer=self.viewer,
             inject_progress=False,
-            on_done=_done,
-            on_failed=lambda e: self._log(f"❌ Feature-based BEHAV3D failed: {e}"),
+            on_done=guarded(_done, _fail),
+            on_failed=_fail,
         )
 
     def _on_rename_track(self):

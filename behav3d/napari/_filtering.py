@@ -1106,8 +1106,24 @@ class FilteringTab(QWidget):
         """User-triggered batch run — asynchronous."""
         self.run_batch_filtering(interactive=True, block=False)
 
+    def collect_run_params(self):
+        """Save and snapshot every panel's settings (GUI thread only).
+
+        Returns ``None`` when the timepoint window is invalid.
+        """
+        if not self.panels:
+            return {"panel_params": {}}
+        # The window is global, so one panel's copy speaks for all of them.
+        if not next(iter(self.panels.values()))._validate_time_range():
+            return None
+        panel_params = {}
+        for ct, panel in self.panels.items():
+            panel._persist()
+            panel_params[ct] = panel.collect_runtime_params()
+        return {"panel_params": panel_params}
+
     def run_batch_filtering(self, interactive=True, skip_existing=False, block=False,
-                            extra_callbacks=None, plan=None):
+                            extra_callbacks=None, plan=None, run_params=None):
         """Run filtering for all cell types sequentially.
 
         ``block=False`` (default) runs in a background worker thread with a
@@ -1135,11 +1151,11 @@ class FilteringTab(QWidget):
         ):
             return
 
-        # The window is global, so one panel's copy speaks for all of them.
-        first_panel = next(iter(self.panels.values()))
-        if not first_panel._validate_time_range():
-            fire_extra_callback(extra_callbacks, "on_failed", "invalid timepoint range")
-            return
+        if run_params is None:
+            run_params = self.collect_run_params()
+            if run_params is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "invalid timepoint range")
+                return
 
         total = len(self.panels)
         self._log(f"Starting batch filtering for {total} cell types…")
@@ -1173,13 +1189,10 @@ class FilteringTab(QWidget):
                         fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                         return
 
-        # Persist + snapshot every panel's Qt widget state on the Qt
-        # thread — the worker must not read widgets.
-        panel_params: dict[str, dict] = {}
-        panels_snapshot = list(self.panels.items())
-        for ct, panel in panels_snapshot:
-            panel._persist()
-            panel_params[ct] = panel.collect_runtime_params()
+        panel_params: dict[str, dict] = run_params["panel_params"]
+        panels_snapshot = [
+            (ct, panel) for ct, panel in self.panels.items() if ct in panel_params
+        ]
 
         def _do_batch(progress_cb=None):
             for i, (ct, panel) in enumerate(panels_snapshot):

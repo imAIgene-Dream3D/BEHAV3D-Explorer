@@ -1370,8 +1370,50 @@ class PixelClassifierWidget(QWidget):
         """User-triggered batch — runs asynchronously."""
         self.run_batch_segmentation(interactive=True, block=False)
 
+    def collect_run_params(self):
+        """Save and snapshot the run settings (GUI thread only).
+
+        Returns ``None`` when the timepoint range is invalid.
+        """
+        self._persist_params()
+        if self.check_process_all.isChecked():
+            timepoint_range = None
+        else:
+            t_start = self.spin_t_start.value()
+            t_end = self.spin_t_end.value()
+            if t_start > t_end:
+                self.log("Error: Start timepoint must be <= End timepoint.")
+                return None
+            timepoint_range = (t_start, t_end)
+
+        per_cell_type = {}
+        for cell_type in self.all_cell_types:
+            ct_key = cell_type.lower()
+            if ct_key in self.param_widgets:
+                w = self.param_widgets[ct_key]
+                mgr = w.get('unit_mgr')
+                edt = float(mgr.get_native(w['edt'])) if mgr is not None else float(w['edt'].value())
+                sz  = int(round(mgr.get_native(w['min_size']))) if mgr is not None else int(w['min_size'].value())
+                opn = int(w['opening'].value())
+                fh  = bool(w['fill_holes'].isChecked())
+            else:
+                if cell_type in self.organoid_types:
+                    edt, sz, opn, fh = 12.0, 1000, 3, True
+                elif cell_type in self.immune_types:
+                    edt, sz, opn, fh = 2.5, 10, 0, True
+                else:
+                    edt, sz, opn, fh = 1.0, 10, 0, True
+            per_cell_type[cell_type] = (edt, sz, opn, fh)
+
+        return {
+            "timepoint_range": timepoint_range,
+            "per_cell_type": per_cell_type,
+            "n_workers": int(self.spin_workers.value()),
+        }
+
     def run_batch_segmentation(self, interactive=True, skip_existing=False,
-                               block=True, extra_callbacks=None, plan=None):
+                               block=True, extra_callbacks=None, plan=None,
+                               run_params=None):
         """Run batch segmentation.
 
         ``block=True`` (default, queue path) runs synchronously.
@@ -1402,7 +1444,11 @@ class PixelClassifierWidget(QWidget):
             return
 
         self.log("Starting batch segmentation...")
-        self._persist_params()
+        if run_params is None:
+            run_params = self.collect_run_params()
+            if run_params is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "bad timepoint range")
+                return
         # This engine segments every cell type of a sample together, so the plan
         # has one item per sample.
         if plan is None:
@@ -1430,41 +1476,18 @@ class PixelClassifierWidget(QWidget):
                 fire_extra_callback(extra_callbacks, "on_done", None)
                 return
 
-        # Timepoint range (Qt widget reads — must stay on Qt thread).
-        if self.check_process_all.isChecked():
-            timepoint_range = None
+        timepoint_range = run_params["timepoint_range"]
+        if timepoint_range is None:
             self.log("Processing ALL timepoints.")
         else:
-            t_start = self.spin_t_start.value()
-            t_end = self.spin_t_end.value()
-            if t_start > t_end:
-                self.log("Error: Start timepoint must be <= End timepoint.")
-                return
-            timepoint_range = (t_start, t_end)
-            self.log(f"Processing timepoints: {t_start} - {t_end}")
+            self.log(f"Processing timepoints: {timepoint_range[0]} - {timepoint_range[1]}")
 
         # Build per-category parameter dicts matching run_pixel_classifier_segmentation signature
         org_edt, org_size, org_open, org_fill = {}, {}, {}, {}
         imm_edt, imm_size, imm_open, imm_fill = {}, {}, {}, {}
         oth_edt, oth_size, oth_open, oth_fill = {}, {}, {}, {}
 
-        for cell_type in self.all_cell_types:
-            ct_key = cell_type.lower()
-            if ct_key in self.param_widgets:
-                w = self.param_widgets[ct_key]
-                mgr = w.get('unit_mgr')
-                edt = float(mgr.get_native(w['edt'])) if mgr is not None else float(w['edt'].value())
-                sz  = int(round(mgr.get_native(w['min_size']))) if mgr is not None else int(w['min_size'].value())
-                opn = int(w['opening'].value())
-                fh  = bool(w['fill_holes'].isChecked())
-            else:
-                if cell_type in self.organoid_types:
-                    edt, sz, opn, fh = 12.0, 1000, 3, True
-                elif cell_type in self.immune_types:
-                    edt, sz, opn, fh = 2.5, 10, 0, True
-                else:
-                    edt, sz, opn, fh = 1.0, 10, 0, True
-
+        for cell_type, (edt, sz, opn, fh) in run_params["per_cell_type"].items():
             if cell_type in self.organoid_types:
                 org_edt[cell_type] = edt; org_size[cell_type] = sz
                 org_open[cell_type] = opn; org_fill[cell_type] = fh
@@ -1497,7 +1520,7 @@ class PixelClassifierWidget(QWidget):
         if self.has_death:
             clf_death_path = get_clf_path('Death')
 
-        n_workers_val = int(self.spin_workers.value())
+        n_workers_val = run_params["n_workers"]
         log_bridge = ThreadSafeLogger(self.log)
         metadata_csv_path = self.metadata_loader.behav3d_parameters.get("paths", {}).get("metadata_csv")
 
@@ -2920,10 +2943,26 @@ class CellposeWidget(QWidget):
             "model_path": self.pretrained_model_dir,
         }
 
+    def collect_run_params(self):
+        """Save and snapshot the run settings (GUI thread only).
+
+        Returns ``None`` when the timepoint range is invalid.
+        """
+        self.channel_panel._persist_channel_config()
+        if self.check_process_all.isChecked():
+            return {"timepoint_range": None}
+        t_start = self.spin_t_start.value()
+        t_end = self.spin_t_end.value()
+        if t_start > t_end:
+            self.log("Error: Start timepoint must be <= End timepoint.")
+            return None
+        return {"timepoint_range": (t_start, t_end)}
+
     # ── run cellpose ────────────────────────────────────────────────────
     def run_batch_cellpose(self, interactive=True, skip_existing=False,
                            cell_type_override=None, model_path_override=None,
-                           block=True, extra_callbacks=None, plan=None):
+                           block=True, extra_callbacks=None, plan=None,
+                           run_params=None):
         """Run Cellpose segmentation for the selected cell type.
 
         ``block=True`` (default, queue) runs synchronously; ``block=False``
@@ -2957,12 +2996,18 @@ class CellposeWidget(QWidget):
 
         if not model_path:
             self.log("⚠️ Cannot run Cellpose: No model loaded.")
+            fire_extra_callback(extra_callbacks, "on_failed", "no Cellpose model loaded")
             return
         if not cell_type or cell_type == "(load metadata)":
             self.log("⚠️ Cannot run Cellpose: No cell type selected.")
+            fire_extra_callback(extra_callbacks, "on_failed", "no cell type selected")
             return
 
-        self.channel_panel._persist_channel_config()
+        if run_params is None:
+            run_params = self.collect_run_params()
+            if run_params is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "bad timepoint range")
+                return
 
         if plan is None:
             items = scan_segmentation_items(
@@ -2988,17 +3033,7 @@ class CellposeWidget(QWidget):
                 fire_extra_callback(extra_callbacks, "on_done", None)
                 return
 
-        # Timepoint range (Qt widget reads on caller thread).
-        if self.check_process_all.isChecked():
-            timepoint_range = None
-        else:
-            t_start = self.spin_t_start.value()
-            t_end = self.spin_t_end.value()
-            if t_start > t_end:
-                self.log("Error: Start timepoint must be <= End timepoint.")
-                fire_extra_callback(extra_callbacks, "on_failed", "bad timepoint range")
-                return
-            timepoint_range = (t_start, t_end)
+        timepoint_range = run_params["timepoint_range"]
 
         self.log(f"Starting Cellpose segmentation for '{cell_type}'...")
 
@@ -3059,7 +3094,8 @@ class CellposeWidget(QWidget):
 
     # ── run Otsu dead mask ──────────────────────────────────────────────
     def run_otsu_threshold(self, interactive=True, block=True,
-                           extra_callbacks=None, skip_existing=False, plan=None):
+                           extra_callbacks=None, skip_existing=False, plan=None,
+                           run_params=None):
         """Run Otsu thresholding on the dead channel.
 
         ``block=True`` (default, queue) runs synchronously; ``block=False``
@@ -3085,7 +3121,11 @@ class CellposeWidget(QWidget):
         ):
             return
 
-        self.channel_panel._persist_channel_config()
+        if run_params is None:
+            run_params = self.collect_run_params()
+            if run_params is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "bad timepoint range")
+                return
 
         # ---- Overwrite check ------------------------------------------------
         if plan is None:
@@ -3114,11 +3154,7 @@ class CellposeWidget(QWidget):
 
         self.log("Starting Otsu dead mask segmentation...")
 
-        # Timepoint range (Qt widget reads on caller thread).
-        if self.check_process_all.isChecked():
-            timepoint_range = None
-        else:
-            timepoint_range = (self.spin_t_start.value(), self.spin_t_end.value())
+        timepoint_range = run_params["timepoint_range"]
 
         def _do_otsu(progress_cb=None):
             return run_otsu_threshold_segmentation_from_zarr(
