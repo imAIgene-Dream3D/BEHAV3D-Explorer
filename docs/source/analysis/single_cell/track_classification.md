@@ -181,7 +181,7 @@ Prefer **slight over-splitting**: it is easier to merge similar clusters while [
 
 ### Running it
 
-Click **▶ Run Track Clustering** (labelled **▶ Run Bout/Proportion Clustering** for the `bouts` basis and **▶ Run Feature-based BEHAV3D Clustering** for the legacy option). It runs in the background with a progress bar and **Log** (see [Running Steps](../../plugin_essentials/running_steps.md#background-execution)). **+🛒** adds it to the [Processing Queue](../../plugin_essentials/processing_queue.md); the queue always runs the newer pipelines, so run the legacy option with its button.
+Click **▶ Run Track Clustering** (labelled **▶ Run Bout/Proportion Clustering** for the `bouts` basis and **▶ Run Feature-based BEHAV3D Clustering** for the legacy option). It runs in the background with a progress bar and **Log** (see [Running Steps](../../plugin_essentials/running_steps.md#background-execution)). **+🛒** adds it to the [Processing Queue](../../plugin_essentials/processing_queue.md), including the legacy option when it is ticked.
 
 ```{warning}
 Running the clustering again **replaces the whole previous State Trajectory result of this cell type** — cluster names, reports and the trained classifier included. There is no Overwrite / Skip prompt.
@@ -224,7 +224,7 @@ Combine clusters during renaming when their exemplars look alike, their feature 
 
 The rename button sits at the bottom of the **Track clustering** section. Until a result exists, the status line above it reads **"ℹ Run clustering first to enable renaming."**; afterwards it shows how many trajectories were loaded.
 
-Click **✏ Rename Track Clusters** to open **Rename Track Trajectory Clusters**. Each row shows the **Current name**, a **New name** field and a **Color** button; drag rows to set the order used in every plot. **Giving several clusters the same name merges them.** **💾 Save** applies the changes, **✖ Discard** closes without saving.
+Click **✏ Rename Track Clusters** to open **Rename Track Trajectory Clusters**. Each row shows the **Current name**, a **New name** field and a **Color** button; drag rows to set the order used in every plot. **Giving several clusters the same name merges them.** To merge several at once, tick their **Sel** boxes, type a name next to **Combine selected →**, pick a colour if you like (by default that of the first ticked cluster) and click **Combine**. The ticks are then cleared so you can pick the next group; **Deselect all** clears them without combining. **💾 Save** applies the changes, **✖ Discard** closes without saving.
 
 **↺ Reset Names** (bottom left) takes you back to the result as it was just after clustering: the original numbered clusters, with every merge undone and custom colours and order cleared. Use it to start the renaming over without re-running the clustering. It asks for confirmation and cannot be undone; like a save, it closes the dialog and redraws the diagnostics and exemplar/medoid overviews. 
 

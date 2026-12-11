@@ -95,7 +95,7 @@ The current settings are saved to `behav3d_parameters.yml` each time you run, so
 Two controls under the sub-tab area act on **all** cell types at once:
 
 - **Run Batch Tracking (All Cell Types)** — the blue button. Runs every sub-tab with its current method and parameters, one after the other (the All Organoids and multicolor sub-tabs included).
-- **+🛒** — adds a **📍 Batch Tracking** step to the [Processing Queue](../../plugin_essentials/processing_queue.md). The step is global: when it runs it tracks every cell type with the settings of its sub-tab at that moment.
+- **+🛒** adds a tracking step to the [Processing Queue](../../plugin_essentials/processing_queue.md): **📍 Batch Tracking** for all cell types, or **📍 Tracking** for one cell type from its sub-tab. The step uses the settings on screen when you add it.
 
 ### Existing tracking data
 

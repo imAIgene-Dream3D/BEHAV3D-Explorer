@@ -66,7 +66,7 @@ Tabs 2–7 show their options only once metadata is loaded in Data Preparation.
 Below the tabs sits the **🛒 Processing Queue** panel (click its title bar to open it). It collects the steps you add with the **+🛒** buttons of tabs 3–7 and runs them one after the other for all samples, for example overnight. See [Processing Queue](plugin_essentials/processing_queue.md). Feature Extraction, Filtering and Analysis also show a [📄 Results panel](plugin_essentials/results_panel.md) to browse and open their result files.
 
 ```{note}
-Steps run in the background. While one runs, a yellow **⏳ Running in the background: …** banner appears at the top of the panel and you cannot switch tabs or start another job. See [Running Steps](plugin_essentials/running_steps.md#background-execution).
+Steps run in the background. While one runs, a yellow **⏳ Running in the background: …** banner appears at the top of the panel. You can keep browsing the tabs, and run buttons offer to add the next step to the queue. See [Running Steps](plugin_essentials/running_steps.md#background-execution).
 ```
 
 ## Co-pilot assistant (QueenB)

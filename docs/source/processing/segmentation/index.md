@@ -118,7 +118,7 @@ The three pixel-classifier methods (APOC, ConvPaint, Pixel Classifier) follow th
 **Generate Training Data** (same for all three):
 
 - **Examples/sample** (default `3`, range 1–10) sets how many timepoints are taken from each sample. They are **evenly spaced** from the first to the last timepoint of the movie, not random.
-- The images are read in the background with a progress bar; napari stays responsive and the other tabs are locked meanwhile. The viewer is only cleared once the new layers are ready, so a failed load leaves your previous session untouched.
+- The images are read in the background with a progress bar; napari stays responsive meanwhile. The viewer is only cleared once the new layers are ready, so a failed load leaves your previous session untouched.
 - If training images were already generated for this project, a **Training Data Detected** dialog offers **Generate New**, **Load Existing** or **Cancel**. Previously saved labels are restored when they still fit the loaded images (Pixel Classifier: only with **Load Existing** — **Generate New** clears its saved labels).
 - The viewer then shows one image layer per channel (`Channel …`) plus empty or restored label layers to paint into.
 - Leaving the Segmentation tab while training layers are loaded asks whether to leave and then whether to save your labels; the training layers are then removed.

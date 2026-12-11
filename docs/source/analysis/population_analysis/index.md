@@ -71,7 +71,7 @@ Select your target(s) **first** — effector availability is judged against the 
 
 Next to each **▶ Run …** button:
 
-- **+🛒** — adds the step with the current selection to the [Processing Queue](../../plugin_essentials/processing_queue.md). A queued step whose inputs are still missing when it runs (e.g. Filtering earlier in the queue has not finished) skips itself with a log message instead of stopping the queue.
+- **+🛒** adds the step with the current selection to the [Processing Queue](../../plugin_essentials/processing_queue.md). A queued step that finds nothing to analyse when it runs is marked as skipped, and the other steps still run.
 - **👁** — opens the result PDF in napari, at the resolution set in the Results panel. It is enabled once the PDF exists; when several PDFs match your selection it offers a menu. If a PDF is older than the filtered table it was built from, the Log warns *"… is older than the track features it was built from — re-run this step to refresh it."* Interaction and Invasiveness PDFs do not record their source table, so for them the check compares against every filtered table of the project.
 
 After Death Dynamics and Invasiveness runs, a pop-up offers **Open folder**. Every result file is also listed in the [📄 Results panel](../../plugin_essentials/results_panel.md) below the sub-tabs; where each analysis writes is summarised in [Output Directory & File Layout](../../plugin_essentials/output_layout.md#analysis).

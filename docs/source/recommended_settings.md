@@ -95,9 +95,9 @@ Contact and intensity (and, for immune and other types, movement) are always ext
 what to add, and what to analyse, from the research question:
 
 - Movement for motility and directional behavior (optional only for organoids).
-- Contact: `*_contact` flags touching masks; `*_contact_on_distance` uses the contact
-  threshold, which at the default `0` µm counts only overlapping masks. Raise it (in µm)
-  for a calibrated proximity ([Contact](analysis/feature_extraction.md#contact)).
+- Contact: touching masks count at the default `0` µm. Raise the contact threshold (in µm)
+  to also count near-contacts. `*_contact` and `*_contact_on_distance` hold the same value
+  ([Contact](analysis/feature_extraction.md#contact)).
 - Morphology for shape/plasticity questions.
 - Channel intensity for switch-on or fluctuating reporters.
 - Invasiveness (immune types only) for how much of an effector cell lies inside or right

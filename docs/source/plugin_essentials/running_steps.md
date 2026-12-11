@@ -13,7 +13,7 @@ While a step runs:
 - a yellow banner at the top of the dock reads **⏳ Running in the background: … — please wait**.
 
 ```{important}
-While something runs, **you cannot switch tabs or start another job**. Clicking another tab, or another run button, shows a **Please wait — something is running** dialog listing what is still running. This prevents crashes caused by two jobs touching the same data. A running [Processing Queue](processing_queue.md) counts as running work too.
+While something runs, you can still switch tabs, cell types and segmentation methods, but **only one job runs at a time**. Clicking a run button offers **Add to queue**, so the step runs afterwards (see [Processing Queue](processing_queue.md#adding-steps-while-something-runs)). Where a step cannot be queued, a **Please wait** dialog lists what is still running. Some actions stay locked, such as renaming clusters, cell type groups and segment editing, to protect the data being used.
 ```
 
 A banner reading **⏳ Loading in the background: … — you can keep working** only signals an automatic load and does not block anything.
@@ -40,7 +40,7 @@ You then choose:
 In the **Customize…** table each row has an **Action**: complete items can be set to **Skip (keep existing)** or **Overwrite**, incomplete items to **Run missing** or **Overwrite**; missing items are always **Run**. The buttons **Overwrite all**, **Skip complete (default)**, **Overwrite selected** and **Reset selected** change many rows at once. **Run** starts the step, **Back** returns to the first dialog.
 
 ```{note}
-In the [Processing Queue](processing_queue.md) one dialog covers all queued steps. If an earlier step recomputes a sample, later steps that you set to skip for the same sample are re-run automatically, so results never get out of step with each other.
+In the [Processing Queue](processing_queue.md) one dialog covers the queued steps; a step added during a run is asked about when you add it. If an earlier step recomputes a sample, later steps that you set to skip for the same sample are re-run automatically, so results never get out of step with each other.
 ```
 
 ## Workers

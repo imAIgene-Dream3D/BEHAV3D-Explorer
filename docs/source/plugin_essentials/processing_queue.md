@@ -1,60 +1,66 @@
 # 🛒 Processing Queue
 
-The Processing Queue is the collapsible panel at the bottom of the BEHAV3D EXPLORER dock widget, under the title bar **🛒 Processing Queue (N)** (N = number of queued steps). Click the title bar or the **▲** / **▼** button to open or close it. It batches steps from segmentation, tracking, feature extraction, filtering and analysis and runs them one after the other, in pipeline order, for every sample. Use it to leave a long pipeline running overnight.
+The Processing Queue is the collapsible panel at the bottom of the BEHAV3D EXPLORER dock widget, under the title bar **🛒 Processing Queue (N)** (N = number of steps in the list). Click the title bar or the **▲** / **▼** button to open or close it. It batches steps from segmentation, tracking, feature extraction, filtering and analysis and runs them one after the other. Use it to leave a long pipeline running overnight.
 
 ## What it does
 
 The queue:
 
 - collects the steps you add with the **+🛒** buttons in the tabs, or with a preset;
-- sorts them into pipeline order, whatever order you add them in;
-- offers to add a missing upstream step (for example tracking before feature extraction);
-- asks **once**, before starting, what to do with results that already exist;
-- runs each step for all samples, in the background, showing progress per step and overall.
+- runs them **in the order of the list**, which is normally the order you added them in;
+- remembers each step's settings from the moment you add it;
+- offers to add a missing earlier step (for example tracking before feature extraction);
+- warns you when an order would leave results outdated;
+- asks what to do with results that already exist;
+- runs in the background, showing progress per step and overall.
 
-## Step types
+## What can be queued
 
-| Step (as shown in the queue) | Added from | What it does |
-|---|---|---|
-| 🧠 Train Classifier | Segmentation → Pixel Classifier | Trains the pixel classifier. Also adds the Pixel Classifier segmentation step. |
-| 🦠 Segmentation — APOC (GPU) / ConvPaint / CPU Pixel Classifier / Cellpose / Cellpose-SAM | Segmentation (each method's page) | Segments all samples. Cellpose and Cellpose-SAM steps show the population (or *all cell types*) they were queued for. |
-| ☠ Dead Mask (Otsu) | Segmentation → Cellpose page | Computes the dead-cell mask from the dead-dye channel. |
-| 📍 Batch Tracking | Tracking | Tracks all populations. |
-| 🧪 Feature Extraction | Feature Extraction | Computes per-timepoint features. |
-| 🔥 Active Killing — *immune type* | Feature Extraction → Active Killing | Detects killing events. |
-| 🧹 Filtering | Filtering | Filters tracks and writes the filtered and summarised tables. |
-| 💀 Death Dynamics / 💀 Combined Death Dynamics | Analysis → 👥 Population Dynamics | Per-target and combined death dynamics. |
-| 🤝 Interaction Analysis / 🤝 Interaction Overview | Analysis → 👥 Population Dynamics | Per-target and combined interaction analysis. |
-| 🧗 Invasiveness Analysis | Analysis → 👥 Population Dynamics | Invasiveness of an immune population into its targets. |
-| 🔬 State Clustering | Analysis → 🧬 Single Cell → 🔬 Behavioral State | Fits the behavioural states. |
-| 🛤️ Track Clustering | Analysis → 🧬 Single Cell → 🛤️ State Trajectory | Clusters whole trajectories. |
+| From | Steps |
+|---|---|
+| Segmentation | Each segmentation method, **🧠 Train Classifier** (Pixel Classifier), **☠ Dead Mask (Otsu)** |
+| Tracking | **📍 Batch Tracking**, or **📍 Tracking** for one cell type |
+| Feature Extraction | **🧪 Feature Extraction** (all or one cell type), **🔄 Re-run Death**, **🔥 Active Killing**, **🎞 Killing GIFs** |
+| Filtering | **🧹 Filtering** (all or one cell type) |
+| Analysis → 👥 Population Dynamics | Death Dynamics, Combined Death Dynamics, Interaction Analysis, Interaction Overview, Invasiveness |
+| Analysis → 🧬 Single Cell | **🔬 State Clustering**, **🧬 Apply Saved HMM**, **🛤️ Track Clustering**, **🌳 Train Track Classifier**, **🎯 Apply Track Classifier** (your own or a pretrained one) |
+| Single Cell reports | The state, trajectory and contact **📄 Report** cards, and both backprojection exports |
 
-Each step type can be queued once; adding it again is ignored (Cellpose and Cellpose-SAM can be queued once per population). The **+🛒** next to **▶▶ Run All Available** in Population Dynamics adds every applicable analysis step at once. In Single Cell only the two clustering steps can be queued; train and apply the classifiers with their own run buttons.
-
-```{note}
-**Which settings does a queued step use?** APOC and ConvPaint segmentation, and the Population Dynamics and Active Killing steps remember their settings from the moment you click **+🛒**. Cellpose-SAM steps remember only the population(s), model, device settings, CPU threads and cooldown; Cellpose steps only the population and model. Everything else (for Cellpose and Cellpose-SAM: timepoints, channel selection, thresholds and size filter; the dead-mask timepoint range) and all settings of the other steps are read from their tab when the step starts. Set up every tab before you click **▶ Run Queue**.
-```
+Single Cell steps are added for the cell type selected in that tab. The **+🛒** next to **▶▶ Run All Available** in Population Dynamics adds every applicable analysis step at once, and the one next to **Run All** in the contact reports adds one row per report.
 
 ## Adding steps
 
-Click the **+🛒** button next to a step's run button in its tab. The queue opens automatically and the new step is sorted into place.
+Click the **+🛒** button next to a step's run button. The queue opens and the step is added to the end of the list.
 
-### Dependency prompts
+### Settings are saved when you add the step
 
-When you add a step whose input data is missing for some samples, and the step that produces it is not queued yet, the queue asks whether to add it:
+A queued step uses the settings that were on screen when you added it, so you can change the tabs afterwards, for example to queue the same report twice with different options. Two exceptions are read from their tab when the step starts:
 
-| You add | If missing | Dialog | **Yes** adds |
-|---|---|---|---|
-| 📍 Batch Tracking | segmentation | **Missing Segmentation Data** | Pixel Classifier segmentation |
-| 🧪 Feature Extraction | tracking | **Missing Tracking Data** | 📍 Batch Tracking |
-| 🧹 Filtering | features | **Missing Feature Data** | 🧪 Feature Extraction |
-| 🔥 Active Killing | features of that immune type | **Missing Feature Data** | 🧪 Feature Extraction |
+- **Cellpose-SAM**: channel selection, thresholds, timepoint range and size filter (the step remembers the cell type, model, device, CPU threads and cooldown);
+- **🧠 Train Classifier**: its training settings.
 
-**No** cancels adding the step.
+If you load another output folder or change the samples, steps added before are removed or skipped. Add them again.
 
-```{tip}
-Add steps in pipeline order (segmentation first) to avoid these prompts. This matters especially if you do not segment with the Pixel Classifier: the tracking prompt always offers the Pixel Classifier, so queue your own segmentation method first.
-```
+### Questions you may get
+
+| Dialog | When | What you can do |
+|---|---|---|
+| **Missing Input** | The step needs data that does not exist and no queued step creates it | **Add it first** also queues the step that creates it. For segmentation this is the method selected in the Segmentation tab. |
+| **Already in the Queue** | A step of the same kind is already waiting to make the same result | **Replace the waiting one** with the current settings |
+| **Order of Steps** | A step already in the list uses what the new step makes, or removes what it needs | **Place it before** that step |
+
+Adding exactly the same step twice does nothing. Reports and exports only read data, so you can add as many as you like.
+
+## Adding steps while something runs
+
+You do not have to wait for a run to finish.
+
+- Click **+🛒**, or click a run button and choose **Add to queue**.
+- If you started the running job with a run button, it appears in the queue as **▶ Started by hand** and your steps start when it finishes. If that job fails, the waiting steps are not run.
+- The question about existing results is asked when you add the step, so nothing stops the run later.
+- If the new step changes data that a running or finished step used, the queue asks first (**Already Run**) and marks those rows **⚠ Needs to be run again**.
+
+While the queue runs you can browse the tabs and prepare the next steps. Changing project files (Data Preparation), cell type groups, renaming clusters and editing segments stay locked.
 
 ## Presets
 
@@ -71,25 +77,30 @@ The segmentation step is the method currently selected in the Segmentation tab. 
 
 Click **▶ Run Queue**. The metadata must be loaded, and nothing else may be running.
 
-1. If results already exist for any queued step, one **Existing Data** dialog lists them for all steps, with **Overwrite All**, **Skip Existing** (or **Skip & Resume**), **Customize…** and **Cancel**. See [Running Steps](running_steps.md#when-results-already-exist).
-2. The steps then run one after the other, each for every sample in the metadata:
-   - the icon of each row goes ⏸️ pending → ⏳ running → ✅ done (or ❌ failed);
-   - a small progress bar in the running row shows the progress of that step; when a step finishes its row shows the elapsed time (e.g. `12s`, `3.4m`);
-   - the title bar and the line above **▶ Run Queue** show the overall progress (`Queue 2/4: …`), with a percentage and estimated time left.
-3. While the queue runs, tabs are locked like for any [background step](running_steps.md#background-execution), and the queue cannot be edited.
-4. If a step fails, a **Queue Error** dialog shows the error and the queue **stops**; the remaining steps stay pending.
+1. If results already exist for any queued step, a dialog lists them, with **Overwrite All**, **Skip Existing** (or **Skip & Resume**), **Customize…** and **Cancel**. See [Running Steps](running_steps.md#when-results-already-exist).
+2. The steps run one after the other:
+   - the icon of each row goes ⏸️ pending → ⏳ running → ✅ done (or ❌ failed, ⏭ skipped);
+   - a small progress bar in the running row shows the progress of that step; a finished row shows the elapsed time (e.g. `12s`, `3.4m`);
+   - the line above the run button shows which step is running (`Queue 2/4: …`).
+3. If a step fails or has nothing to work on, only the steps that depend on it are skipped. The others still run.
+4. At the end, one **Queue Finished** message lists the steps that did not run. Hover over a row to read why. Click **▶ Run Queue** again to retry them.
+
+To pause, click **⏹ Stop after current step**. The running step finishes and the rest stay in the list until you click **▶ Run Queue**.
 
 ```{note}
-The queue refuses to run the Pixel Classifier segmentation and APOC segmentation together (**Queue Conflict: Segmentation Steps**); remove one of them.
+The queue refuses to run the Pixel Classifier segmentation and APOC segmentation together; remove one of them.
 ```
 
-## Removing / clearing
+## Reordering, removing and clearing
 
-- **x** at the right of a row removes that step (pending steps only, not while the queue runs). Removing the Pixel Classifier segmentation step also removes its **🧠 Train Classifier** step.
+These work while the queue is not running.
+
+- **▲** / **▼** on a row move a waiting step. A step cannot move past one it depends on.
+- **x** removes a step. If other steps need its result, you are asked whether to remove them too. Removing the Pixel Classifier segmentation step also removes its **🧠 Train Classifier** step.
 - **Clear** empties the whole queue.
-- The title bar text turns yellow while steps are queued.
+- **Clear finished** removes the steps that completed, failed or were skipped.
 
 ## What the queue does *not* do
 
-- It does not run samples in parallel: each step is heavy enough that running them one by one is usually fastest anyway.
-- It does not restart after a crash, and the queue is not saved: after restarting napari, add the steps again. Use **Skip Existing** to continue where it stopped.
+- It does not run steps or samples in parallel.
+- It is not saved: after restarting napari, add the steps again. Use **Skip Existing** to continue where it stopped.

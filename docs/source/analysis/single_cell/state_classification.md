@@ -205,7 +205,7 @@ Two buttons open the rename dialogs. A status line above them shows how many int
 | **✏  Rename intrinsic HMM behavioral states (e.g. morphodynamic)** | **Rename Primary Dynamic State Clusters** | A model exists. |
 | **✏  Rename full behavioral states (with binary features)** | **Rename Full Behavioral Clusters (Binary Groups)** | A model exists. |
 
-In the dialog, each row shows the **Current name**, a **New name** field and a **Color** swatch (click to pick a colour). Drag rows to set the display order. **Giving two clusters the same name merges them.** The full-state dialog also has a **Sel** checkbox per row and a **Combine selected →** field with a **Combine** button, which gives all ticked rows the typed name and the first one's colour.
+In the dialog, each row shows the **Current name**, a **New name** field and a **Color** swatch (click to pick a colour). Drag rows to set the display order. **Giving two clusters the same name merges them.** To merge several at once, tick their **Sel** boxes, type a name next to **Combine selected →**, pick a colour if you like (by default that of the first ticked state) and click **Combine**. The ticks are then cleared so you can pick the next group; **Deselect all** clears them without combining.
 
 **💾  Save** writes the names; the new labels are then applied to the full dataset and the diagnostics are refreshed automatically (watch the Log). **✖  Discard** closes without changes. **↺  Reset Names** restores the original labels after a confirmation; it cannot be undone.
 
