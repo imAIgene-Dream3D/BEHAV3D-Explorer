@@ -97,6 +97,10 @@ def artifact_exists(artifact: Artifact, out_dir, samples: Iterable[str],
 
         name = get_track_classifier_filename(ct)
         return any((analysis / d / "classification" / name).exists() for d in _TRAJECTORY_DIRS)
+    if kind == "killing":
+        name = f"BEHAV3D_{ct}_advanced_track_features.csv"
+        folder = analysis / "active_killing"
+        return (folder / name).exists() or any(folder.glob(f"*/{name}"))
     if kind == "state_clustering":
         return any(_trained_on_states(analysis / d, ct) for d in _TRAJECTORY_DIRS)
     if kind == "track_model":

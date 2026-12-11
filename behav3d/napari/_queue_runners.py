@@ -598,3 +598,23 @@ class QueueRunnersMixin:
         sc = self._require_single_cell_tab()
         sc.track_tab.run_apply_track(step.params["job"], extra_callbacks)
         return sc.track_tab
+
+    def _run_sc_report(self, step: QueueStep, extra_callbacks):
+        sc = self._require_single_cell_tab()
+        tab = sc.state_tab if step.params["report"].startswith("state_") else sc.track_tab
+        tab.run_report_job(step.params["job"], extra_callbacks)
+        return tab
+
+    def _run_death_rerun(self, step: QueueStep, extra_callbacks):
+        panel = self.feature_extraction_tab.panels.get(step.params.get("cell_type"))
+        if panel is None:
+            raise RuntimeError("That cell type is no longer in the Feature Extraction tab.")
+        panel.run_death_rerun(step.params["job"], extra_callbacks)
+        return panel
+
+    def _run_killing_gifs(self, step: QueueStep, extra_callbacks):
+        panel = getattr(self.feature_extraction_tab, "active_killing_panel", None)
+        if panel is None:
+            raise RuntimeError("Active Killing is not available in this project.")
+        panel.run_gif_export(step.params["job"], extra_callbacks)
+        return panel

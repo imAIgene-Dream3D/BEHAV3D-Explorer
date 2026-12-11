@@ -18,6 +18,7 @@ from behav3d.napari._background_runner import (
     install_busy_guard,
 )
 from behav3d.napari._queue import ProcessingQueuePanel, StepType
+from behav3d.napari._queue_job import CONTACT_REPORTS
 from behav3d.napari._global_workers import GlobalWorkersController
 from behav3d.napari._dock_fit import fit_dock_title_bar
 from behav3d.napari._preview_dims import close_backprojection_legend_docks
@@ -339,6 +340,19 @@ class BEHAV3DWidget(QWidget):
             lambda: self.queue_panel.add_step(StepType.FILTER)
         )
 
+        # One cell type at a time, plus death re-run and killing GIFs
+        for tab, step_type in (
+            (self.tracking_tab, StepType.TRACK),
+            (self.feature_extraction_tab, StepType.FEATURE_EXTRACT),
+            (self.filtering_tab, StepType.FILTER),
+        ):
+            tab.queue_cell_type_requested.connect(
+                lambda ct, s=step_type: self.queue_panel.add_step(s, params={"cell_type": ct}))
+        self.feature_extraction_tab.queue_death_requested.connect(
+            lambda ct: self.queue_panel.add_step(StepType.DEATH_RERUN, params={"cell_type": ct}))
+        self.feature_extraction_tab.queue_gifs_requested.connect(
+            lambda: self.queue_panel.add_step(StepType.KILLING_GIFS))
+
         # Population Dynamics tab +🛒 buttons (Death Dynamics + Interaction)
         dd = self.analysis_tab.population_dynamics_tab
         dd.btn_queue_dd_single.clicked.connect(self._add_death_dynamics_to_queue)
@@ -368,6 +382,14 @@ class BEHAV3DWidget(QWidget):
         sc.track_tab.btn_queue_apply_pretrained.clicked.connect(
             lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_TRACK, source="pretrained")
         )
+
+        for tab in (sc.state_tab, sc.track_tab):
+            for report, cart in tab.report_cart_buttons.items():
+                cart.clicked.connect(
+                    lambda _=False, r=report: self._add_sc_step_to_queue(
+                        StepType.SC_REPORT, report=r)
+                )
+        sc.track_tab.btn_queue_all_contact.clicked.connect(self._add_contact_reports_to_queue)
 
         # Let the tabs offer steps whose input an earlier queued step creates.
         for tab in (sc.state_tab, sc.track_tab, dd):
@@ -925,6 +947,26 @@ class BEHAV3DWidget(QWidget):
             )
 
     # ── Single Cell queue helpers ───────────────────────────────────────
+    def _add_contact_reports_to_queue(self):
+        """One queue row per contact report; those lacking a choice are skipped."""
+        sc = self.analysis_tab.single_cell_tab
+        ct = sc.cell_type_combo.currentText()
+        if not ct:
+            return
+        jobs = {}
+        for report in CONTACT_REPORTS:
+            # With chain_next the handler logs why it cannot run instead of asking.
+            job = sc.track_tab.collect_report(report, chain_next=lambda: None)
+            if job is not None:
+                jobs[report] = job
+        if not jobs:
+            self.queue_panel._inform(
+                "Nothing to Queue", "No contact report can run with these settings (see the log).")
+        for report, job in jobs.items():
+            if not self.queue_panel.add_step(
+                    StepType.SC_REPORT, params={"cell_type": ct, "report": report, "job": job}):
+                break
+
     def _on_queue_changed(self):
         """Refresh what can be queued; a running queue is left alone."""
         if self.queue_panel.engine.running:

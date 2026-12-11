@@ -36,6 +36,7 @@ from behav3d.napari._results_panel import (
     ResultsPanel,
     notify_results_changed,
 )
+from behav3d.napari._queue_job import make_cart_button
 from behav3d.napari._background_runner import (
     BackgroundOperation,
     ProgressBarRow,
@@ -462,7 +463,11 @@ class CellTypeFilterPanel(QWidget):
         # ``interactive=True`` default of ``_on_run_clicked``; wrap in a lambda
         # so the overwrite prompt is not silently skipped on button presses.
         self.btn_run.clicked.connect(lambda: self._on_run_clicked(interactive=True))
-        layout.addWidget(self.btn_run)
+        self.btn_queue_run = make_cart_button()
+        run_row = QHBoxLayout()
+        run_row.addWidget(self.btn_run, 1)
+        run_row.addWidget(self.btn_queue_run)
+        layout.addLayout(run_row)
 
         layout.addStretch()
 
@@ -814,6 +819,7 @@ class FilteringTab(QWidget):
     # route every log message through this queue-connected signal so the
     # actual ``QTextEdit.append`` always runs on the GUI thread.
     _log_message = Signal(str)
+    queue_cell_type_requested = Signal(str)
 
     def __init__(self, viewer=None, metadata_loader=None, parent=None):
         super().__init__(parent)
@@ -1081,6 +1087,8 @@ class FilteringTab(QWidget):
         )
         self.panels[ct] = panel
         panel.filtering_tab = self
+        panel.btn_queue_run.clicked.connect(
+            lambda _=False, c=ct: self.queue_cell_type_requested.emit(c))
 
         # Keep the global window in lockstep across tabs. Wired here rather
         # than in the panel because _rebuild_tabs tears down and recreates
@@ -1157,7 +1165,12 @@ class FilteringTab(QWidget):
                 fire_extra_callback(extra_callbacks, "on_failed", "invalid timepoint range")
                 return
 
-        total = len(self.panels)
+        only = run_params.get("only")  # a queued run for one cell type
+        if only and only not in self.panels:
+            self._log(f"⚠️ There is no {only} panel any more.")
+            fire_extra_callback(extra_callbacks, "on_failed", f"There is no {only} panel any more.")
+            return
+        total = len(run_params["panel_params"])
         self._log(f"Starting batch filtering for {total} cell types…")
 
         print(f"\n{'='*60}", file=sys.stderr)

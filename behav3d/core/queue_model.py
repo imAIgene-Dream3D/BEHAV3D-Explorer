@@ -149,6 +149,19 @@ def step_io(step_id: str, params: Mapping, cell_types: Sequence[str]) -> StepIO:
     if step_id == "sc_state_cluster":
         return StepIO(requires=need("filtered", "features"), produces=each("state_full"),
                       exclusive=True)
+    if step_id == "death_rerun":
+        # Rewrites the death column of the feature files, so filtering goes after.
+        return StepIO(requires=need("features"), modifies=each("features") | each("filtered"),
+                      exclusive=True)
+    if step_id == "killing_gifs":
+        return StepIO(requires=need("killing"))
+    if step_id == "report":
+        # Reports and exports only read: they can follow any step in any number.
+        requires = tuple(g for kind in params["needs"] for g in need(kind))
+        if params.get("target"):  # classes of the cells being touched
+            requires += ((Artifact(*params["target"]),),)
+        uses = frozenset(a for kind in params.get("uses", ()) for a in each(kind))
+        return StepIO(requires=requires, uses=uses)
     if step_id == "sc_apply_hmm":
         return StepIO(requires=need("filtered", "features"), produces=each("state_full"),
                       exclusive=True)
@@ -212,6 +225,13 @@ def _outdates(later: QueueItem, earlier: QueueItem) -> bool:
     return bool(later.io.rewrites & earlier.io.consumes)
 
 
+def _supersedes(new: QueueItem, old: QueueItem) -> bool:
+    """True if *new* redoes everything the waiting *old* step would do."""
+    if old.step_id != new.step_id or not old.io.rewrites & new.io.rewrites:
+        return False
+    return {a.cell_type for a in old.io.rewrites} <= {a.cell_type for a in new.io.rewrites}
+
+
 def assess(items: Sequence[QueueItem], new: QueueItem,
            exists: Callable[[Artifact], bool], *, running: bool = False) -> Verdict:
     """Decide whether and where *new* can be added to *items*."""
@@ -223,8 +243,7 @@ def assess(items: Sequence[QueueItem], new: QueueItem,
 
     if new.io.exclusive:
         for index, item in enumerate(items):
-            if (item.status is ItemStatus.PENDING and item.step_id == new.step_id
-                    and item.io.produces & new.io.produces):
+            if item.status is ItemStatus.PENDING and _supersedes(new, item):
                 return Verdict(VerdictKind.REPLACE, index=index, item=item)
 
     index, blocker = len(items), None

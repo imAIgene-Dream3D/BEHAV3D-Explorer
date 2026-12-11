@@ -230,6 +230,14 @@ class QueueExistingDataMixin:
         return warnings
 
     def _items_for_step(self, step: QueueStep, md, out_dir: Path):
+        """Like :meth:`_all_items_for_step`, limited to a one-cell-type step."""
+        items = self._all_items_for_step(step, md, out_dir)
+        only = (step.params or {}).get("run_params", {}).get("only")
+        if items is None or not only:
+            return items
+        return [it for it in items if it.cell_type == only]
+
+    def _all_items_for_step(self, step: QueueStep, md, out_dir: Path):
         """Per-item status for one planned step, or ``None`` if it cannot be listed."""
         from behav3d.core.metadata import has_dead_channel
         from behav3d.core.run_plan import (

@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 from behav3d.core.queue_model import ItemStatus, QueueItem, step_io
+from behav3d.napari._queue_job import REPORTS, report_inputs
 
 StepStatus = ItemStatus
 
@@ -36,6 +37,9 @@ class StepType(Enum):
     SC_TRACK_CLUSTER = "sc_track_cluster"
     SC_TRAIN_TRACK = "sc_train_track"
     SC_APPLY_TRACK = "sc_apply_track"
+    SC_REPORT = "report"
+    DEATH_RERUN = "death_rerun"
+    KILLING_GIFS = "killing_gifs"
 
     @property
     def label(self):
@@ -64,12 +68,22 @@ _LABELS = {
     StepType.SC_TRACK_CLUSTER: "🛤️ Track Clustering",
     StepType.SC_TRAIN_TRACK: "🌳 Train Track Classifier",
     StepType.SC_APPLY_TRACK: "🎯 Apply Track Classifier",
+    StepType.SC_REPORT: "📄 Report",
+    StepType.DEATH_RERUN: "🔄 Re-run Death",
+    StepType.KILLING_GIFS: "🎞 Killing GIFs",
+}
+
+#: Pipeline steps that can be limited to one cell type, and how they are then named.
+_ONE_TYPE_LABELS = {
+    StepType.TRACK: "📍 Tracking",
+    StepType.FEATURE_EXTRACT: "🧪 Feature Extraction",
+    StepType.FILTER: "🧹 Filtering",
 }
 
 #: Steps set up in the Single Cell tab for one cell type.
 SINGLE_CELL_STEPS = frozenset({
     StepType.SC_STATE_CLUSTER, StepType.SC_APPLY_HMM, StepType.SC_TRACK_CLUSTER,
-    StepType.SC_TRAIN_TRACK, StepType.SC_APPLY_TRACK,
+    StepType.SC_TRAIN_TRACK, StepType.SC_APPLY_TRACK, StepType.SC_REPORT,
 })
 
 #: Segmentation methods that run for one cell type per step.
@@ -106,6 +120,14 @@ class QueueStep(QueueItem):
     def display_label(self) -> str:
         step_type, params = self.step_type, self.params
         cell_type = params.get("cell_type")
+        if step_type == StepType.SC_REPORT:
+            return f"📄 {REPORTS[params['report']].label}: {cell_type}"
+        if step_type in _ONE_TYPE_LABELS and cell_type:
+            return f"{_ONE_TYPE_LABELS[step_type]}: {cell_type}"
+        if step_type == StepType.DEATH_RERUN:
+            return f"{step_type.label}: {', '.join(params.get('cell_types') or [])}"
+        if step_type == StepType.KILLING_GIFS:
+            return f"{step_type.label}: {params.get('immune_type', '')}"
         detail = ""
         if step_type == StepType.SEGMENT:
             detail = "CPU Pixel Classifier"
@@ -169,6 +191,12 @@ def _cell_types(owner, step_type: StepType, params: dict):
             types = list(getattr(page, "all_cell_types", None) or [])
         else:
             types = [params.get("cell_type")]
+    elif step_type in _ONE_TYPE_LABELS and params.get("cell_type"):
+        types = [params["cell_type"]]
+    elif step_type == StepType.DEATH_RERUN:
+        types = list(params.get("cell_types") or [])
+    elif step_type == StepType.KILLING_GIFS:
+        types = [params.get("immune_type")]
     elif step_type == StepType.TRACK:
         return _tracking_inputs(owner.tracking_tab), _tracked_types(owner.tracking_tab)
     elif step_type == StepType.FEATURE_EXTRACT:
@@ -218,6 +246,12 @@ def _collect_single_cell(owner, step_type: StepType, params: dict):
     if step_type == StepType.SC_STATE_CLUSTER:
         ok, settings = sc.state_tab.collect_queue_settings(ct)
         return {**params, "settings": settings} if ok else None
+    if step_type == StepType.SC_REPORT:
+        report = params["report"]
+        job = params.get("job") or _report_tab(sc, report).collect_report(report)
+        if job is None:
+            return None
+        return {**params, "job": job, **report_inputs(report, job)}
     if step_type == StepType.SC_APPLY_HMM:
         job = sc.state_tab.collect_apply_hmm(ct)
         return None if job is None else {**params, "job": job}
@@ -247,6 +281,23 @@ def _collect_single_cell(owner, step_type: StepType, params: dict):
         job["is_bouts"] or not job["features_only"] or job["use_state_preset"]
     )
     return {**params, "job": job, "needs_states": needs_states}
+
+
+def _only_one_type(owner, params):
+    """Cut a batch snapshot down to ``params["cell_type"]``, if it names one."""
+    if params is None or not params.get("cell_type"):
+        return params
+    ct = params["cell_type"]
+    panels = (params.get("run_params") or {}).get("panel_params") or {}
+    if ct not in panels:
+        owner._inform("Cannot Add to Queue", f"There are no settings for {ct}.")
+        return None
+    run_params = {"panel_params": {ct: panels[ct]}, "mc_params": {}, "only": ct}
+    return {**params, "run_params": run_params}
+
+
+def _report_tab(sc, report: str):
+    return sc.state_tab if report.startswith("state_") else sc.track_tab
 
 
 def _collect_train_track(owner, sc, ct: str, params: dict):
@@ -281,12 +332,26 @@ def _collect(owner, step_type: StepType, params: dict):
         if frozen is None:
             owner._inform("Cannot Add to Queue", "The timepoint range is invalid.")
         return frozen
-    if step_type == StepType.TRACK:
-        return _snapshot(owner.tracking_tab, "run_params", params)
-    if step_type == StepType.FEATURE_EXTRACT:
-        return _snapshot(owner.feature_extraction_tab, "run_params", params)
-    if step_type == StepType.FILTER:
-        return _snapshot(owner.filtering_tab, "run_params", params)
+    if step_type in _ONE_TYPE_LABELS:
+        tab = getattr(owner, {
+            StepType.TRACK: "tracking_tab",
+            StepType.FEATURE_EXTRACT: "feature_extraction_tab",
+            StepType.FILTER: "filtering_tab",
+        }[step_type])
+        frozen = _snapshot(tab, "run_params", params)
+        return _only_one_type(owner, frozen)
+    if step_type == StepType.DEATH_RERUN:
+        panel = owner.feature_extraction_tab.panels.get(params.get("cell_type"))
+        job = panel.collect_death_rerun(queued=True) if panel is not None else None
+        if job is None:
+            return None
+        return {**params, "job": job, "cell_types": list(job["targets"])}
+    if step_type == StepType.KILLING_GIFS:
+        panel = getattr(owner.feature_extraction_tab, "active_killing_panel", None)
+        job = panel.collect_gif_export() if panel is not None else None
+        if job is None:
+            return None
+        return {**params, "job": job, "immune_type": job["immune"]}
     if step_type == StepType.ACTIVE_KILLING:
         panel = getattr(owner.feature_extraction_tab, "active_killing_panel", None)
         return {**panel.get_queue_params(), **params} if panel is not None else params
@@ -355,5 +420,8 @@ def launch(owner, step: QueueStep, *, plan, skip_existing: bool, callbacks: dict
         StepType.SC_APPLY_HMM: owner._run_sc_apply_hmm,
         StepType.SC_TRAIN_TRACK: owner._run_sc_train_track,
         StepType.SC_APPLY_TRACK: owner._run_sc_apply_track,
+        StepType.SC_REPORT: owner._run_sc_report,
+        StepType.DEATH_RERUN: owner._run_death_rerun,
+        StepType.KILLING_GIFS: owner._run_killing_gifs,
     }
     return unplanned[step_type](step, callbacks)

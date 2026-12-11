@@ -84,6 +84,7 @@ from behav3d.core.qt_help import (
 from behav3d.core.utils import rmtree_ignore_missing, format_timepoints_as_time
 from behav3d.core.metadata import resolve_metadata_csv_path
 from behav3d.core.queue_model import Artifact
+from behav3d.napari._queue_job import ReportJobMixin, beside
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -287,6 +288,15 @@ class _QueueAwareMixin:
     def _queued(self, kind: str, ct: str) -> bool:
         return bool(self._queue_lookup and self._queue_lookup(Artifact(kind, ct)))
 
+    def _predicted_contact_columns(self, ct: str) -> list:
+        """Contact columns a queued feature extraction is expected to write."""
+        if not (self._queued("features", ct) or self._queued("filtered", ct)):
+            return []
+        from behav3d.napari._analysis import _detect_cell_types
+
+        organoids, immune, other = _detect_cell_types(self.metadata_loader)
+        return sorted(f"{c}_contact" for c in [*organoids, *immune, *other] if c != ct)
+
 
 #: State clustering settings that can only be chosen once the feature file exists.
 _STATE_FEATURE_KEYS = ("features", "binary_features_to_group", "log_scale_features")
@@ -325,6 +335,14 @@ def _features_for_pending_run(settings: dict, csv_path, metadata) -> dict:
         "binary_features_to_group": binary,
         "log_scale_features": [c for c in features if c in set(choice["log"])],
     }
+
+
+def _default_heatmap_features(out, ct, track_adata=None) -> list:
+    """The features a heatmap preselects, for steps queued before any were listed."""
+    from behav3d.analysis.behavior.track.visualization.plots.feature_heatmap import (
+        list_track_feature_candidates,
+    )
+    return list(list_track_feature_candidates(str(out), ct, track_adata=track_adata)[1])
 
 
 def _make_queue_btn() -> QPushButton:
@@ -1347,6 +1365,8 @@ class _ReportSettingsMixin:
         params = getattr(self.metadata_loader, "behav3d_parameters", None)
         if not isinstance(params, dict) or not ct:
             return
+        if getattr(self, "_collecting", None) is not None and not self._report_data_loaded():
+            return  # the option lists are still empty: keep what was saved
         try:
             if not isinstance(params.get(self._REPORT_SECTION), dict):
                 params[self._REPORT_SECTION] = {}
@@ -1409,7 +1429,7 @@ class _ReportSettingsMixin:
 # State Classification sub-tab
 # ═══════════════════════════════════════════════════════════════════════════
 
-class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget):
+class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSettingsMixin, QWidget):
     """Steps 1-4 for HMM-based behavioral state classification + backprojection."""
 
     _REPORT_SECTION = "state_reports"
@@ -2725,7 +2745,11 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         lay.addWidget(self.log_edit)
         lay.addStretch(1)
 
+        self.add_report_cart_buttons(_make_queue_btn)
         self._setup_signals()
+
+    def _report_data_loaded(self) -> bool:
+        return self._model_adata is not None
 
     def _setup_signals(self):
         self.chk_apply_existing.toggled.connect(self._toggle_apply_mode)
@@ -2853,8 +2877,10 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             self.warning_label.show()
             self.grp_train.setEnabled(True)
-            self.grp_bp.setEnabled(False)
+            self.grp_bp.setEnabled(True)
             set_scroll_content_enabled(self._subtab_stack, True)
+            self._refresh_state_contact_columns()
+            _apply_group_tracked_gate(self.warning_label, self.grp_bp, self.metadata_loader, ct)
             return False
         else:
             self.warning_label.setText(
@@ -3100,6 +3126,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                     contact_cols = list_available_contact_columns(pd.read_csv(csv_path, nrows=0))
                 except Exception:
                     contact_cols = []
+        contact_cols = contact_cols or self._predicted_contact_columns(ct)
 
         candidate_group_cols = self._composition_candidate_columns()
         prev_group_selection = {item.text() for item in self.list_state_contact_group_cols.selectedItems()}
@@ -3986,15 +4013,15 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         full_path = self._full_adata_path(ct)
-        if not full_path or not full_path.exists():
+        if not self._file_ready(full_path):
             QMessageBox.warning(self, "No data", "Run state classification first.")
             return
         features = _list_widget_items(self.list_state_heatmap_picked)
-        if not features:
+        if not features and (self._collecting is None or self._state_heatmap_candidates):
             QMessageBox.warning(self, "No features", "Add at least one feature to the heatmap.")
             return
         out = self._out_dir()
@@ -4013,12 +4040,12 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             adata = _read_h5ad_shared(str(full_path))
             state_col = _resolve_ui_state_col(adata, state_col_choice)
             return save_state_feature_heatmap(
-                adata, str(out), ct, features,
+                adata, str(out), ct, features or _default_heatmap_features(out, ct),
                 state_col=state_col, weighting=weighting, scaling=scaling, verbose=True,
             )
 
         self._persist_report_settings(ct, "feature_heatmap")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"State feature heatmap ({ct})…",
             progress_row=self.progress_row,
@@ -4723,19 +4750,20 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._model_adata is None:
+        if not self._have_data(self._model_adata):
             QMessageBox.warning(self, "No model", "Run state classification first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         self._log(f"▶ Creating state diagnostics for '{ct}'…")
-        model_adata = self._model_adata
+        load_model = self._data_source(
+            self._model_adata, lambda: self._model_adata_path(ct), _read_h5ad_shared)
 
         def _run(**kw):
-            return self._regenerate_state_diagnostics(ct, model_adata=model_adata, verbose=True)
+            return self._regenerate_state_diagnostics(ct, model_adata=load_model(), verbose=True)
 
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"State diagnostics ({ct})…",
             progress_row=self.progress_row,
@@ -4754,11 +4782,11 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         full_path = self._full_adata_path(ct)
-        if not full_path or not full_path.exists():
+        if not self._file_ready(full_path):
             QMessageBox.warning(self, "No data", "Run state classification first.")
             return
         out = self._out_dir()
@@ -4861,7 +4889,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "composition")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"State composition report ({ct})…",
             progress_row=self.progress_row,
@@ -4880,19 +4908,19 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         full_path = self._full_adata_path(ct)
-        if not full_path or not full_path.exists():
+        if not self._file_ready(full_path):
             QMessageBox.warning(self, "No data", "Run state classification first.")
             return
         contact_cols = [item.text() for item in self.list_state_contact_type_compare_cols.selectedItems()]
         if len(contact_cols) < 2:
             QMessageBox.warning(self, "Missing selection", "Select at least 2 contact columns to compare.")
             return
-        csv_path = self._state_track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._state_track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             QMessageBox.warning(self, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         state_col_choice = self.combo_state_contact_type_state_col.currentText()
@@ -4912,7 +4940,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             adata = _read_h5ad_shared(str(full_path))
             state_col = _resolve_ui_state_col(adata, state_col_choice)
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._state_track_features_csv_path(ct))
             state_dir = _resolve_state_paths(out, ct).state_outdir
             _inject_known_metadata_cols(adata, md_snapshot)
             return save_state_contact_type_comparison(
@@ -4927,7 +4955,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "contact_type_comparison")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"State contact type comparison ({ct})…",
             progress_row=self.progress_row,
@@ -4946,15 +4974,15 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         full_path = self._full_adata_path(ct)
-        if not full_path or not full_path.exists():
+        if not self._file_ready(full_path):
             QMessageBox.warning(self, "No data", "Run state classification first.")
             return
         self._refresh_state_killing_source()
-        if self._state_killing_baseline is None:
+        if self._collecting is None and self._state_killing_baseline is None:
             QMessageBox.warning(
                 self, "No killing efficiency",
                 self._state_killing_error or "Run Active Killing first, then Filtering.",
@@ -4970,7 +4998,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         selected_extra_cols = [item.text() for item in self.list_state_killing_group_cols.selectedItems()]
         params = getattr(self.metadata_loader, "behav3d_parameters", None) or {}
         active_killing_cfg = dict(params.get("active_killing") or {})
-        preferred_csv = self._state_track_features_csv_path(ct)
+        preferred_csv = self._path_now(self._state_track_features_csv_path(ct))
         _raw_md = getattr(self.metadata_loader, "metadata", None) if self.metadata_loader else None
         md_snapshot = _raw_md.copy() if _raw_md is not None else None
         out = self._out_dir()
@@ -4988,7 +5016,8 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             adata = _read_h5ad_shared(str(full_path))
             state_col = _resolve_ui_state_col(adata, state_col_choice)
-            df_table = read_killing_table(resolve_killing_features_csv(out, ct, preferred_csv))
+            df_table = read_killing_table(resolve_killing_features_csv(
+                out, ct, preferred_csv or self._state_track_features_csv_path(ct)))
             settings = resolve_killing_settings(
                 active_killing_cfg, out, ct, df_table.columns,
                 window_override=window_override, threshold_override=threshold_override,
@@ -5011,7 +5040,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "killing_by_state")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Killing by State report ({ct})…",
             progress_row=self.progress_row,
@@ -5030,19 +5059,19 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         full_path = self._full_adata_path(ct)
-        if not full_path or not full_path.exists():
+        if not self._file_ready(full_path):
             QMessageBox.warning(self, "No data", "Run state classification first.")
             return
         contact_col = self.combo_state_shift_contact_col.currentText()
         if not contact_col:
             QMessageBox.warning(self, "Missing selection", "Select a contact column to analyze.")
             return
-        csv_path = self._state_track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._state_track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             QMessageBox.warning(self, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         min_bout_length = int(self.spin_state_shift_min_bout.value())
@@ -5064,7 +5093,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             adata = _read_h5ad_shared(str(full_path))
             state_col = _resolve_ui_state_col(adata, state_col_choice)
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._state_track_features_csv_path(ct))
             state_dir = _resolve_state_paths(out, ct).state_outdir
             _inject_known_metadata_cols(adata, md_snapshot)
             return save_state_contact_shift_report(
@@ -5081,7 +5110,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "contact_shift")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"State contact-shift analysis ({ct})…",
             progress_row=self.progress_row,
@@ -5100,11 +5129,11 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         full_path = self._full_adata_path(ct)
-        if not full_path or not full_path.exists():
+        if not self._file_ready(full_path):
             QMessageBox.warning(self, "No data", "Run state classification first.")
             return
         out = self._out_dir()
@@ -5166,7 +5195,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "transition")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"State transition report ({ct})…",
             progress_row=self.progress_row,
@@ -5188,11 +5217,11 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         full_path = self._full_adata_path(ct)
-        if not full_path or not full_path.exists():
+        if not self._file_ready(full_path):
             QMessageBox.warning(self, "No data", "Run state classification first.")
             return
         condition_col = self.combo_comparison_condition_col.currentText()
@@ -5277,7 +5306,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "condition_comparison")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Condition comparison report ({ct})…",
             progress_row=self.progress_row,
@@ -6211,10 +6240,10 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             QMessageBox.warning(self, "No cell type", "Select a cell type first.")
             return
         state_path = self._full_adata_path(ct)
-        if not state_path or not state_path.exists():
+        if not self._file_ready(state_path):
             QMessageBox.warning(self, "No state adata", "Run State Clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         color_by = self.combo_state_color_by.currentText()
@@ -6246,7 +6275,7 @@ class StateClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 verbose=True,
             )
 
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Exporting state backprojection ({ct})…",
             progress_row=self.progress_row,
@@ -6803,7 +6832,7 @@ class TrajectoryFeatureSelector(QWidget):
 # Track Classification sub-tab
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget):
+class TrackClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSettingsMixin, QWidget):
     """Track clustering (config + rename), classifier training, reports/plots and
     backprojection for DTW-based track trajectory classification."""
 
@@ -8515,8 +8544,13 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         lay.addWidget(self.log_edit)
         lay.addStretch(1)
 
+        self.add_report_cart_buttons(_make_queue_btn)
+        self.btn_queue_all_contact = beside(self.btn_run_all_contact, _make_queue_btn())
         self._setup_signals()
         self._apply_clustering_controls_mode()
+
+    def _report_data_loaded(self) -> bool:
+        return self._track_adata is not None
 
     def _setup_signals(self):
         self.chk_apply_pretrained.toggled.connect(self._toggle_pretrained_mode)
@@ -8653,6 +8687,8 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 self.warning_label.show()
             for grp in [self.grp_track, self.grp3, self.grp_bp]:
                 grp.setEnabled(True)
+            if not states_exist:
+                self._refresh_contact_columns()
             set_scroll_content_enabled(self._plotting_page, True)
 
             # Only revert to State-based if the dropdown was previously force-locked
@@ -9020,6 +9056,9 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         show_controls = not (is_legacy or is_bouts)
         self._diag_umap_frame.setVisible(show_controls)
         self.btn_umap_only.setVisible(show_controls)
+        cart = getattr(self, "report_cart_buttons", {}).get("track_umap")
+        if cart is not None:
+            cart.setVisible(show_controls)
         self.btn_view_umap.setVisible(show_controls)
         self._diag_umap_legacy_note.setVisible(is_legacy)
 
@@ -10192,6 +10231,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                     contact_cols = list_available_contact_columns(pd.read_csv(csv_path, nrows=0))
                 except Exception:
                     contact_cols = []
+        contact_cols = contact_cols or self._predicted_contact_columns(ct)
         prev = self.combo_contact_col.currentText()
         self.combo_contact_col.blockSignals(True)
         self.combo_contact_col.clear()
@@ -11303,10 +11343,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             QMessageBox.warning(self, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         out = self._out_dir()
@@ -11315,10 +11355,12 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         make_bp_pdf = self.chk_backproj_pdf.isChecked()
         make_bp_mp4 = self.chk_backproj_mp4.isChecked()
         self._log(f"▶ Creating exemplar PDFs for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         state_adata_path = self._state_adata_path(ct)
 
         def _run(**kw):
+            track_adata = load_tracks()
             from pathlib import Path as _Path
             from behav3d.analysis.behavior.track.visualization.plots.exemplar_track_per_cluster import (
                 plot_exemplar_tracks_by_cluster,
@@ -11426,7 +11468,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             return results
 
         self._persist_report_settings(ct, "exemplars")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Exemplar PDFs ({ct})…",
             progress_row=self.progress_row,
@@ -11445,20 +11487,22 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             QMessageBox.warning(self, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         out = self._out_dir()
         self._log(f"▶ Creating diagnostics for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         # Read on the main thread; lets the user re-draw the QC UMAP with new
         # settings without re-running the clustering.
         umap_params = {**self._dtw_umap_params(), "random_state": int(self.spin_seed.value())}
 
         def _run(**kw):
+            track_adata = load_tracks()
             from behav3d.analysis.behavior.track.state_dtw import (
                 save_dtaidistance_diagnostics,
                 save_dtaidistance_overviews,
@@ -11547,7 +11591,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                     print(f"[BEHAV3D] Could not generate example/medoid overviews: {_exc}")
             return result
 
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Track diagnostics ({ct})…",
             progress_row=self.progress_row,
@@ -11577,21 +11621,23 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             QMessageBox.warning(
                 self, "No data",
                 "The saved trajectory clustering is not loaded yet. Run track clustering "
                 "first, or wait for the result to finish loading.",
             )
             return
-        if refuse_if_busy(self, "calculating the UMAP"):
+        if self._collecting is None and refuse_if_busy(self, "calculating the UMAP"):
             return
         out = self._out_dir()
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         umap_params = {**self._dtw_umap_params(), "random_state": int(self.spin_seed.value())}
         self._log(f"▶ Calculating UMAP for '{ct}'…")
 
         def _run(**kw):
+            track_adata = load_tracks()
             from behav3d.analysis.behavior.track.state_dtw import save_dtaidistance_umap_only
             return save_dtaidistance_umap_only(
                 track_adata,
@@ -11601,7 +11647,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 verbose=True,
             )
 
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"UMAP ({ct})…",
             progress_row=self.progress_row,
@@ -11621,15 +11667,16 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             QMessageBox.warning(self, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         out = self._out_dir()
         self._log(f"▶ Creating track proportion plots for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         time_bin_size = int(self.spin_track_composition_time_bin.value())
         selected_cols = [item.text() for item in self.list_track_proportion_group_cols.selectedItems()]
         group_x = self.combo_track_proportion_group_x.currentText()
@@ -11665,6 +11712,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         md = getattr(self.metadata_loader, "metadata", None) if self.metadata_loader else None
 
         def _run(**kw):
+            track_adata = load_tracks()
             from behav3d.analysis.behavior.track.utils import _resolve_track_paths
             from behav3d.analysis.behavior.track.visualization.plots.reports import (
                 save_track_class_proportions_by_sample_plot,
@@ -11692,7 +11740,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "track_composition")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Track proportion plots ({ct})…",
             progress_row=self.progress_row,
@@ -11711,22 +11759,24 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             QMessageBox.warning(self, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         features = _list_widget_items(self.list_feature_heatmap_picked)
-        if not features:
+        if not features and (self._collecting is None or self._feature_heatmap_candidates):
             QMessageBox.warning(self, "No features", "Add at least one feature to the heatmap.")
             return
         out = self._out_dir()
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         scaling = "zscore" if self.combo_feature_heatmap_scaling.currentText() == "z-score" else "minmax"
         self._log(f"▶ Creating feature heatmap for '{ct}' ({len(features)} features, {scaling})…")
 
         def _run(**kw):
+            track_adata = load_tracks()
             from behav3d.analysis.behavior.track.visualization.plots.feature_heatmap import (
                 save_track_feature_heatmap,
             )
@@ -11735,14 +11785,14 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 track_adata,
                 str(out) if out else "",
                 ct,
-                features,
+                features or _default_heatmap_features(out, ct, track_adata),
                 cluster_key=_track_cluster_col(track_adata) or "ClusterID",
                 scaling=scaling,
                 verbose=True,
             )
 
         self._persist_report_settings(ct, "feature_heatmap")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Feature heatmap ({ct})…",
             progress_row=self.progress_row,
@@ -11761,10 +11811,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             QMessageBox.warning(self, "No data", "Run track clustering first.")
             return
-        if "trajectory_window_id" not in self._track_adata.obs.columns:
+        if self._collecting is None and "trajectory_window_id" not in self._track_adata.obs.columns:
             QMessageBox.warning(
                 self, "No sub-track windows",
                 "This report needs tracks split into windows. Enable 'Divide long "
@@ -11789,12 +11839,13 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 "Select at least one page to include in the Track Transition Report.",
             )
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         out = self._out_dir()
         self._log(f"▶ Creating transition analysis for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
 
         min_prob_to_draw = self.spin_transanalysis_min_prob.value() / 100.0
         emphasis_gamma = self.spin_transanalysis_gamma.value()
@@ -11803,6 +11854,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         )
 
         def _run(**kw):
+            track_adata = load_tracks()
             from behav3d.napari._rename_dialog import _track_cluster_col
             cluster_col = _track_cluster_col(track_adata) or "ClusterID"
             results = {}
@@ -11840,7 +11892,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             return results
 
         self._persist_report_settings(ct, "transition")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Transition analysis ({ct})…",
             progress_row=self.progress_row,
@@ -11862,10 +11914,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         ct = self._cell_type()
         if not ct:
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             QMessageBox.warning(self, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             QMessageBox.warning(self, "Busy", "Another operation is running.")
             return
         condition_col = self.combo_track_comparison_condition_col.currentText()
@@ -11904,10 +11956,12 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         fold_change = self.chk_track_comparison_fold_change.isChecked()
         out = self._out_dir()
         self._log(f"▶ Creating track condition comparison plot for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         md = getattr(self.metadata_loader, "metadata", None) if self.metadata_loader else None
 
         def _run(**kw):
+            track_adata = load_tracks()
             from behav3d.analysis.behavior.track.utils import _resolve_track_paths
             from behav3d.analysis.behavior.track.visualization.plots.reports import (
                 save_track_condition_comparison_report,
@@ -11939,7 +11993,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
 
         self._persist_report_settings(ct, "condition_comparison")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Track condition comparison ({ct})…",
             progress_row=self.progress_row,
@@ -11969,10 +12023,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             if callable(chain_next):
                 chain_next()
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             self._contact_warn_or_skip(chain_next, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             self._contact_warn_or_skip(chain_next, "Busy", "Another operation is running.")
             return
         contact_col = self.combo_contact_col.currentText()
@@ -11980,13 +12034,13 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             self._contact_warn_or_skip(chain_next, "Missing selection", "Select a contact column to group tracks by.")
             return
         min_bout_length = int(self.spin_contact_min_bout.value())
-        csv_path = self._track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             self._contact_warn_or_skip(chain_next, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         use_target_class = self.chk_use_target_class.isChecked()
         target_available, target_warning = self._target_class_availability()
-        if use_target_class and not target_available:
+        if self._collecting is None and use_target_class and not target_available:
             self._contact_warn_or_skip(chain_next, "Target classification unavailable", target_warning)
             return
         target_ct = self._contact_target_cell_type() if use_target_class else None
@@ -11994,9 +12048,11 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         target_state_choice = self.combo_target_state_col.currentText()
         out = self._out_dir()
         self._log(f"▶ Creating contact rate report for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
 
         def _run(**kw):
+            track_adata = load_tracks()
             import pandas as pd
             import anndata as ad
             from behav3d.analysis.behavior.track.contact_grouping import (
@@ -12008,7 +12064,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             from behav3d.analysis.behavior.track.visualization.plots.reports import (
                 save_track_contact_rate_report,
             )
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._track_features_csv_path(ct))
             contact_dir = _resolve_track_paths(str(out) if out else "", ct).outfolder
 
             target_class_kwargs = {}
@@ -12058,7 +12114,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 chain_next()
 
         self._persist_report_settings(ct, "contact")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Contact rate report ({ct})…",
             progress_row=self.progress_row,
@@ -12075,10 +12131,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             if callable(chain_next):
                 chain_next()
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             self._contact_warn_or_skip(chain_next, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             self._contact_warn_or_skip(chain_next, "Busy", "Another operation is running.")
             return
         contact_col = self.combo_contact_col.currentText()
@@ -12086,13 +12142,13 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             self._contact_warn_or_skip(chain_next, "Missing selection", "Select a contact column to group tracks by.")
             return
         min_bout_length = int(self.spin_contact_min_bout.value())
-        csv_path = self._track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             self._contact_warn_or_skip(chain_next, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         use_target_class = self.chk_use_target_class.isChecked()
         target_available, target_warning = self._target_class_availability()
-        if use_target_class and not target_available:
+        if self._collecting is None and use_target_class and not target_available:
             self._contact_warn_or_skip(chain_next, "Target classification unavailable", target_warning)
             return
         target_ct = self._contact_target_cell_type() if use_target_class else None
@@ -12139,9 +12195,11 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         md = getattr(self.metadata_loader, "metadata", None) if self.metadata_loader else None
         out = self._out_dir()
         self._log(f"▶ Creating contact composition grid for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
 
         def _run(**kw):
+            track_adata = load_tracks()
             import pandas as pd
             import anndata as ad
             from behav3d.analysis.behavior.track.contact_grouping import (
@@ -12156,7 +12214,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             from behav3d.core.metadata import merge_condition_columns_into_obs
             from behav3d.napari._rename_dialog import _track_cluster_col
             cluster_col = _track_cluster_col(track_adata) or "ClusterID"
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._track_features_csv_path(ct))
             contact_dir = _resolve_track_paths(str(out) if out else "", ct).outfolder
             all_extra_cols = selected_extra_cols + [c for c in (group_x, group_y) if c]
             cols_to_merge = [c for c in all_extra_cols if c not in track_adata.obs.columns]
@@ -12215,7 +12273,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 chain_next()
 
         self._persist_report_settings(ct, "contact")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Contact composition grid ({ct})…",
             progress_row=self.progress_row,
@@ -12232,10 +12290,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             if callable(chain_next):
                 chain_next()
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             self._contact_warn_or_skip(chain_next, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             self._contact_warn_or_skip(chain_next, "Busy", "Another operation is running.")
             return
         contact_col = self.combo_contact_col.currentText()
@@ -12243,13 +12301,13 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             self._contact_warn_or_skip(chain_next, "Missing selection", "Select a contact column to group tracks by.")
             return
         min_bout_length = int(self.spin_contact_min_bout.value())
-        csv_path = self._track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             self._contact_warn_or_skip(chain_next, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         use_target_class = self.chk_use_target_class.isChecked()
         target_available, target_warning = self._target_class_availability()
-        if use_target_class and not target_available:
+        if self._collecting is None and use_target_class and not target_available:
             self._contact_warn_or_skip(chain_next, "Target classification unavailable", target_warning)
             return
         target_ct = self._contact_target_cell_type() if use_target_class else None
@@ -12290,9 +12348,11 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         md = getattr(self.metadata_loader, "metadata", None) if self.metadata_loader else None
         out = self._out_dir()
         self._log(f"▶ Creating contact condition comparison for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
 
         def _run(**kw):
+            track_adata = load_tracks()
             import pandas as pd
             import anndata as ad
             from behav3d.analysis.behavior.track.contact_grouping import (
@@ -12314,7 +12374,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             from behav3d.core.metadata import merge_condition_columns_into_obs
             from behav3d.napari._rename_dialog import _track_cluster_col
             cluster_col = _track_cluster_col(track_adata) or "ClusterID"
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._track_features_csv_path(ct))
             # Same layout as the other contact reports:
             # contact_analysis/contact_condition_comparison/{contact_col}/ (+ csv/ subfolder).
             contact_dir = _contact_analysis_dir(
@@ -12394,7 +12454,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 chain_next()
 
         self._persist_report_settings(ct, "contact")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Contact condition comparison ({ct})…",
             progress_row=self.progress_row,
@@ -12411,10 +12471,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             if callable(chain_next):
                 chain_next()
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             self._contact_warn_or_skip(chain_next, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             self._contact_warn_or_skip(chain_next, "Busy", "Another operation is running.")
             return
         contact_col = self.combo_contact_col.currentText()
@@ -12422,16 +12482,18 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             self._contact_warn_or_skip(chain_next, "Missing selection", "Select a contact column to group tracks by.")
             return
         min_bout_length = int(self.spin_contact_min_bout.value())
-        csv_path = self._track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             self._contact_warn_or_skip(chain_next, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         out = self._out_dir()
         self._log(f"▶ Running contact cluster heatmap for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         md = getattr(self.metadata_loader, "metadata", None) if self.metadata_loader else None
 
         def _run(**kw):
+            track_adata = load_tracks()
             import pandas as pd
             from behav3d.analysis.behavior.track.utils import _resolve_track_paths
             from behav3d.analysis.behavior.track.visualization.plots.contact_cluster_heatmap import (
@@ -12440,7 +12502,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             from behav3d.core.utils import minutes_per_frame_from_metadata
             from behav3d.napari._rename_dialog import _track_cluster_col
             cluster_col = _track_cluster_col(track_adata) or "ClusterID"
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._track_features_csv_path(ct))
             contact_dir = _resolve_track_paths(str(out) if out else "", ct).outfolder
             minutes_per_frame, minutes_valid = minutes_per_frame_from_metadata(md)
 
@@ -12468,7 +12530,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 chain_next()
 
         self._persist_report_settings(ct, "contact")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Contact cluster heatmap ({ct})…",
             progress_row=self.progress_row,
@@ -12485,10 +12547,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             if callable(chain_next):
                 chain_next()
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             self._contact_warn_or_skip(chain_next, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             self._contact_warn_or_skip(chain_next, "Busy", "Another operation is running.")
             return
         contact_col = self.combo_contact_col.currentText()
@@ -12502,12 +12564,12 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             return
         target_available, target_warning = self._target_class_availability()
-        if not target_available:
+        if self._collecting is None and not target_available:
             self._contact_warn_or_skip(chain_next, "Target classification unavailable", target_warning)
             return
         min_bout_length = int(self.spin_contact_min_bout.value())
-        csv_path = self._track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             self._contact_warn_or_skip(chain_next, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         from behav3d.core.utils import minutes_per_frame_from_metadata
@@ -12531,9 +12593,11 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
         target_state_choice = self.combo_target_state_col.currentText()
         out = self._out_dir()
         self._log(f"▶ Running contact duration comparison for '{ct}'…")
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
 
         def _run(**kw):
+            track_adata = load_tracks()
             import pandas as pd
             import anndata as ad
             from behav3d.analysis.behavior.track.contact_grouping import (
@@ -12547,7 +12611,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             from behav3d.core.metadata import merge_condition_columns_into_obs
             from behav3d.core.utils import minutes_per_frame_from_metadata
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._track_features_csv_path(ct))
             contact_dir = _resolve_track_paths(str(out) if out else "", ct).outfolder
 
             cols_to_merge = [
@@ -12605,7 +12669,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 chain_next()
 
         self._persist_report_settings(ct, "contact", "contact_duration")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Contact duration comparison ({ct})…",
             progress_row=self.progress_row,
@@ -12622,10 +12686,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             if callable(chain_next):
                 chain_next()
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             self._contact_warn_or_skip(chain_next, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             self._contact_warn_or_skip(chain_next, "Busy", "Another operation is running.")
             return
         contact_cols = [item.text() for item in self.list_contact_type_compare_cols.selectedItems()]
@@ -12635,15 +12699,17 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             return
         min_bout_length = int(self.spin_contact_min_bout.value())
-        csv_path = self._track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             self._contact_warn_or_skip(chain_next, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         out = self._out_dir()
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         self._log(f"▶ Running contact type comparison for '{ct}'…")
 
         def _run(**kw):
+            track_adata = load_tracks()
             import pandas as pd
             from behav3d.analysis.behavior.track.utils import _resolve_track_paths
             from behav3d.analysis.behavior.track.visualization.plots.contact_type_report import (
@@ -12651,7 +12717,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             from behav3d.napari._rename_dialog import _track_cluster_col
             cluster_col = _track_cluster_col(track_adata) or "ClusterID"
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._track_features_csv_path(ct))
             contact_dir = _resolve_track_paths(str(out) if out else "", ct).outfolder
             return save_track_contact_type_comparison(
                 track_adata,
@@ -12676,7 +12742,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 chain_next()
 
         self._persist_report_settings(ct, "contact", "contact_type_comparison")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Contact type comparison ({ct})…",
             progress_row=self.progress_row,
@@ -12693,10 +12759,10 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             if callable(chain_next):
                 chain_next()
             return
-        if self._track_adata is None:
+        if not self._have_data(self._track_adata):
             self._contact_warn_or_skip(chain_next, "No data", "Run track clustering first.")
             return
-        if self._bg.is_running():
+        if self._report_busy():
             self._contact_warn_or_skip(chain_next, "Busy", "Another operation is running.")
             return
         contact_col = self.combo_contact_col.currentText()
@@ -12704,24 +12770,26 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             self._contact_warn_or_skip(chain_next, "Missing selection", "Select a contact column to analyze.")
             return
         state_adata_path = self._state_adata_path(ct)
-        if not state_adata_path or not state_adata_path.exists():
+        if not self._file_ready(state_adata_path):
             self._contact_warn_or_skip(
                 chain_next, "No data",
                 "Behavioral states h5ad not found. Run State Clustering first.",
             )
             return
-        csv_path = self._track_features_csv_path(ct)
-        if not csv_path or not csv_path.exists():
+        csv_path = self._path_now(self._track_features_csv_path(ct))
+        if not self._file_ready(csv_path):
             self._contact_warn_or_skip(chain_next, "No data", "Track-features CSV not found. Run feature extraction first.")
             return
         min_bout_length = int(self.spin_contact_min_bout.value())
         state_col_choice = self.combo_contact_shift_state_col.currentText()
         rows_per_page = int(self.spin_track_overview_rows_per_page.value())
         out = self._out_dir()
-        track_adata = self._track_adata
+        load_tracks = self._data_source(
+            self._track_adata, lambda: self._track_adata_path(ct), _read_h5ad_shared)
         self._log(f"▶ Creating track contact overview for '{ct}'…")
 
         def _run(**kw):
+            track_adata = load_tracks()
             import pandas as pd
             import anndata as _ad
             from behav3d.analysis.behavior.track.utils import _resolve_track_paths
@@ -12730,7 +12798,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             )
             full_adata = _read_h5ad_shared(str(state_adata_path))
             state_col = _resolve_ui_state_col(full_adata, state_col_choice)
-            df_timepoints = pd.read_csv(csv_path)
+            df_timepoints = pd.read_csv(csv_path or self._track_features_csv_path(ct))
             contact_dir = _resolve_track_paths(str(out) if out else "", ct).outfolder
             return save_track_contact_overview_report(
                 track_adata,
@@ -12757,7 +12825,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 chain_next()
 
         self._persist_report_settings(ct, "contact", "contact_overview")
-        self._bg.run(
+        self._submit(
             fn=_run,
             desc=f"Track contact overview ({ct})…",
             progress_row=self.progress_row,
@@ -13165,7 +13233,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             self._log(f"❌ Backprojection failed: {e}")
 
     def _on_export_track_bp(self):
-        if refuse_if_busy(self, "exporting the track backprojection"):
+        if self._collecting is None and refuse_if_busy(self, "exporting the track backprojection"):
             return
         ct = self._cell_type()
         sample = self._sample()
@@ -13173,8 +13241,11 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             QMessageBox.warning(self, "No cell type", "Select a cell type first.")
             return
         track_path = self._track_adata_path(ct)
-        if not track_path or not track_path.exists():
+        if not self._file_ready(track_path):
             QMessageBox.warning(self, "No track adata", "Run Track Clustering first.")
+            return
+        if self._collecting is not None:
+            self._submit_queued_track_bp_export(ct, sample)
             return
 
         # Stage 1 (worker): import scanpy and read the track h5ad, which used to
@@ -13192,7 +13263,7 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
                 lambda: self._run_track_bp_export(ct, sample, adata_tracks, color_by),
             )
 
-        self._bg.run(
+        self._submit(
             fn=_read,
             desc=f"Loading track data ({ct})…",
             progress_row=self.progress_row,
@@ -13204,35 +13275,59 @@ class TrackClassificationSubTab(_QueueAwareMixin, _ReportSettingsMixin, QWidget)
             on_failed=lambda e: self._log(f"❌ Export failed: {e}"),
         )
 
+    def _submit_queued_track_bp_export(self, ct, sample):
+        """Both export stages in one job, with the colouring chosen now."""
+        color_by = self.combo_track_color_by.currentText()
+        out = self._out_dir()
+        logger = ThreadSafeLogger(self._log)
+        load_tracks = self._data_source(
+            None, lambda: self._track_adata_path(ct), _read_h5ad_shared)
+
+        def _export(**kw):
+            return self._write_track_bp(ct, sample, load_tracks(), color_by, out, logger)
+
+        self._submit(
+            fn=_export,
+            desc=f"Exporting track backprojection ({ct})…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_export_track_bp, self.btn_show_track_bp],
+            viewer=self.viewer,
+            inject_progress=False,
+            on_done=lambda r: _log_backprojection_manifest(self._log, r),
+            on_failed=lambda e: self._log(f"❌ Export failed: {e}"),
+        )
+
+    def _write_track_bp(self, ct, sample, adata_tracks, color_by, out, logger):
+        """Worker-thread part of the track backprojection export."""
+        from behav3d.analysis.behavior.track.visualization.backprojection import (
+            export_track_cluster_backprojection as _track_bp_export,
+        )
+        state_adata_path = self._per_timepoint_adata_path(ct, adata_tracks)
+        if not state_adata_path or not state_adata_path.exists():
+            raise FileNotFoundError(
+                f"Per-timepoint data not found at '{state_adata_path}'. "
+                "Run State Classification or Track Clustering first."
+            )
+        adata_full = _read_h5ad_shared(str(state_adata_path))
+        logger("▶ Writing track backprojection zarrs…")
+        return _track_bp_export(
+            adata_full=adata_full,
+            adata_tracks=adata_tracks,
+            output_dir=out,
+            cell_type=ct,
+            cluster_col=color_by if color_by else "ClusterID",
+            sample_name=sample if sample else None,
+            n_workers=1,
+            verbose=True,
+        )
+
     def _run_track_bp_export(self, ct, sample, adata_tracks, color_by):
         out = self._out_dir()
         logger = ThreadSafeLogger(self._log)
         self._log(f"▶ Exporting track backprojection for '{ct}'…")
 
         def _run(**kw):
-            from behav3d.analysis.behavior.track.visualization.backprojection import (
-                export_track_cluster_backprojection as _track_bp_export,
-            )
-            state_adata_path = self._per_timepoint_adata_path(ct, adata_tracks)
-            if not state_adata_path or not state_adata_path.exists():
-                raise FileNotFoundError(
-                    f"Per-timepoint data not found at '{state_adata_path}'. "
-                    "Run State Classification or Track Clustering first."
-                )
-            adata_full = _read_h5ad_shared(str(state_adata_path))
-            cluster_col = color_by if color_by else "ClusterID"
-            sample_name = sample if sample else None
-            logger("▶ Writing track backprojection zarrs…")
-            return _track_bp_export(
-                adata_full=adata_full,
-                adata_tracks=adata_tracks,
-                output_dir=out,
-                cell_type=ct,
-                cluster_col=cluster_col,
-                sample_name=sample_name,
-                n_workers=1,
-                verbose=True,
-            )
+            return self._write_track_bp(ct, sample, adata_tracks, color_by, out, logger)
 
         self._bg.run(
             fn=_run,

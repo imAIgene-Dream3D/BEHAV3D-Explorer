@@ -48,6 +48,7 @@ _INPUTS = {
     "state_full": ("behavioral states", StepType.SC_STATE_CLUSTER),
     "track_model": ("a trajectory clustering", StepType.SC_TRACK_CLUSTER),
     "track_classifier": ("a trained track classifier", StepType.SC_TRAIN_TRACK),
+    "killing": ("active killing results", StepType.ACTIVE_KILLING),
     "state_clustering": (
         "a trajectory clustering based on behavioral states", StepType.SC_TRACK_CLUSTER,
     ),
@@ -413,6 +414,8 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
             producer, params = self._active_segment_step()
         elif producer in _queue_steps.SINGLE_CELL_STEPS:
             params = {"cell_type": artifact.cell_type}
+        elif producer == StepType.ACTIVE_KILLING:
+            params = {"immune_type": artifact.cell_type}
         if producer is None:
             self._inform(
                 "Missing Input",
