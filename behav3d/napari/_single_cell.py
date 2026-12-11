@@ -522,6 +522,37 @@ def _file_key(path):
     return (str(path), st.st_mtime_ns, st.st_size)
 
 
+def _backfill_original_behav3d_backprojection(adata, path, out, cell_type, loaded_key):
+    """Bring an older original-BEHAV3D track h5ad up to date (per-frame file for
+    backprojection, names from earlier notebook renames) and save it once.
+
+    Runs on the loader thread. The file is only rewritten if nobody changed it
+    since it was read (`loaded_key`), so a newer clustering result is never
+    overwritten. Returns the file key to remember for the loaded data; failures
+    only log, the load still succeeds."""
+    if not out or not cell_type:
+        return loaded_key
+    try:
+        from behav3d.analysis.behavior.track.feature_dtw import (
+            ensure_original_behav3d_backprojection_source,
+        )
+        from behav3d.analysis.behavior.utils import _save_adata_obs_csv
+        from behav3d.core.h5_access import h5_access, prepare_adata_for_write
+
+        if not ensure_original_behav3d_backprojection_source(adata, str(out), cell_type):
+            return loaded_key
+        with h5_access(write=True):
+            if _file_key(path) != loaded_key:
+                return loaded_key  # changed meanwhile: keep the newer file, reload later
+            prepare_adata_for_write(adata).write(str(path), compression="gzip")
+            new_key = _file_key(path)
+        _save_adata_obs_csv(adata, path)
+        return new_key
+    except Exception as exc:
+        print(f"[BEHAV3D] Could not update {Path(path).name}: {exc}")
+        return loaded_key
+
+
 class _LatestOnlyLoader:
     """Background-load one file at a time; deliver only the *latest* request.
 
@@ -793,19 +824,8 @@ def _bp_save_channel_display(viewer, metadata_loader, out_dir_fn):
     params = getattr(metadata_loader, "behav3d_parameters", None)
     if not isinstance(params, dict):
         return
-    channels_cfg = params.setdefault("viewer_display", {}).setdefault("channels", {})
-    for layer in viewer.layers:
-        if " – Ch" not in layer.name:
-            continue
-        try:
-            ch_idx = int(layer.name.rsplit("Ch", 1)[1])
-        except (ValueError, IndexError):
-            continue
-        if hasattr(layer, "contrast_limits") and hasattr(layer, "colormap"):
-            channels_cfg[ch_idx] = {
-                "colormap": str(layer.colormap.name),
-                "contrast_limits": [float(layer.contrast_limits[0]), float(layer.contrast_limits[1])],
-            }
+    from behav3d.napari._loaders import snapshot_channel_display
+    snapshot_channel_display(viewer, params)
     _save_behav3d_params(metadata_loader, out_dir_fn)
 
 
@@ -1490,10 +1510,9 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.spin_window_size.setValue(5)
         win_feat_form.addRow("Window size (timepoints):", make_help_row(
             self.spin_window_size, "Window size",
-            "Size of the rolling window (in timepoints/frames) used to compute window "
-            "features (net_displacement, straightness, mean_square_displacement). The line "
-            "below shows the equivalent real time, computed from this sample's "
-            "time_interval/time_unit metadata."
+            "Number of timepoints used to compute movement features such as "
+            "straightness and net displacement. The line below shows the same window "
+            "in real time."
         ))
         self.lbl_window_size_time = _make_timepoint_time_label()
         win_feat_form.addRow("", self.lbl_window_size_time)
@@ -1541,9 +1560,9 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.spin_hmm_feature_smoothing_window.setValue(5)
         proc_form.addRow("Smooth window (timepoints):", make_help_row(
             self.spin_hmm_feature_smoothing_window, "Feature smoothing window",
-            "Size of the rolling smoothing window (in timepoints/frames) applied to features "
-            "before HMM fitting. 1 = no smoothing. The line below shows the equivalent real "
-            "time, computed from this sample's time_interval/time_unit metadata."
+            "Number of timepoints over which features are smoothed before finding "
+            "states. 1 = no smoothing. The line below shows the same window in real "
+            "time."
         ))
         self.lbl_hmm_smoothing_time = _make_timepoint_time_label()
         proc_form.addRow("", self.lbl_hmm_smoothing_time)
@@ -1593,9 +1612,10 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.row_n_states_mode = QLabel("State selection mode:")
         n_states_mode_row = make_help_row(
             self.combo_hmm_n_states_mode, "State selection mode",
-            "'fixed' uses n_states directly. 'auto' fits a separate HMM for every k "
-            "between k_min and k_max and selects the model with the lowest BIC "
-            "(Bayesian Information Criterion)."
+            "'fixed': use the number of states you set.\n"
+            "\n"
+            "'auto': try every number between the minimum and maximum and keep the "
+            "one that fits the data best."
         )
         self.help_n_states_mode = n_states_mode_row.itemAt(1).widget()
         adv_form.addRow(self.row_n_states_mode, n_states_mode_row)
@@ -1644,8 +1664,8 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.combo_hmm_covariance_type.addItems(["full", "diag", "spherical", "tied"])
         adv_form.addRow("Covariance type:", make_help_row(
             self.combo_hmm_covariance_type, "Covariance type",
-            "Covariance matrix structure for the HMM Gaussian emissions. "
-            "'full' is most flexible; 'diag' is faster and avoids overfitting on small data."
+            "How flexibly each behavioural state is modelled. 'full' is the most "
+            "flexible; 'diag' is faster and safer with little data."
         ))
 
         self.spin_hmm_n_iter = QSpinBox()
@@ -5963,8 +5983,9 @@ class TrajectoryFeatureSelector(QWidget):
         self.spin_smoothing.valueChanged.connect(self.paramsChanged)
         proc_form.addRow("Smooth window (timepoints):", make_help_row(
             self.spin_smoothing, "Feature smoothing window",
-            "Rolling-mean window applied to the continuous timepoint features per track. "
-            "1 = no smoothing."
+            "Number of timepoints over which features are smoothed before finding "
+            "states. 1 = no smoothing. The line below shows the same window in real "
+            "time."
         ))
         self.spin_quant_lo = QDoubleSpinBox()
         self.spin_quant_lo.setRange(0.0, 0.5)
@@ -6527,17 +6548,12 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         method_lay.addWidget(self.combo_clustering_family, stretch=1)
         method_lay.addWidget(HelpButton(
             "Trajectory clustering method",
-            "'State-based' clusters tracks using their behavioral-state sequence "
-            "(from State Classification): choose the Basis below (dtw on the state "
-            "sequence, or bouts/proportions). 'Feature-based' instead clusters "
-            "tracks by dynamic time warping over hand-picked raw per-timepoint "
-            "features (Trajectory Features below), and does not require State "
-            "Classification to have been run; tick 'Use features used in "
-            "behavioral state clustering' there to instead run DTW over the state "
-            "model's own numeric features with its exact scaling. An 'Advanced: "
-            "run legacy BEHAV3D algorithm' option in Advanced Configuration "
-            "switches Feature-based to the original BEHAV3D DTW+UMAP+KMeans "
-            "pipeline instead of the newer DTW+Agglomerative/Leiden one."
+            "How tracks are grouped into clusters:\n"
+            "\n"
+            "• State-based: by their sequence of behavioural states. Needs State "
+            "Classification first.\n"
+            "• Feature-based: by how chosen features (e.g. speed) change over time. "
+            "Does not need State Classification."
         ))
         g1.addWidget(method_frame)
 
@@ -6653,15 +6669,11 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.combo_trajectory_basis.setMaximumWidth(130)
         basis_row_form.addRow("Basis:", make_help_row(
             self.combo_trajectory_basis, "Trajectory basis",
-            "'dtw' clusters tracks by dynamic time warping distance over their raw "
-            "per-timepoint behavioral-state sequences. 'bouts' describes each track "
-            "with bout/proportion features (fraction of time per state, bout "
-            "counts/lengths, state-transition probabilities, n-grams) and clusters "
-            "those feature vectors. To instead run DTW over the numeric features the "
-            "states were built from (continuous features with the state model's exact "
-            "scaling, plus the binary grouping columns) rather than the state labels "
-            "themselves, switch 'Trajectory clustering method' to 'Feature-based' and "
-            "tick 'Use features used in behavioral state clustering' below."
+            "How tracks are compared in State-based clustering:\n"
+            "\n"
+            "• dtw: compares the order of states over time.\n"
+            "• bouts: compares how much time each track spends in each state and how "
+            "often it switches."
         ))
         basis_method_form.addRow(self._basis_row)
 
@@ -6942,9 +6954,8 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.spin_dtw_umap_spread.setMaximumWidth(90)
         dtw_umap_form.addRow("UMAP spread:", make_help_row(
             self.spin_dtw_umap_spread, "UMAP spread",
-            "Overall scale of the UMAP embedding. Together with min_dist it controls how "
-            "spread out points are; raising it (1.5-3) spreads everything out. "
-            "Only affects the UMAP plot, not the clusters."
+            "How spread out the points are in the UMAP plot. Higher values (1.5-3) "
+            "spread them more. Only changes the plot, not the clusters."
         ))
         # UMAP requires min_dist <= spread; keep the controls consistent.
         self.spin_dtw_umap_spread.valueChanged.connect(self.spin_dtw_umap_min_dist.setMaximum)
@@ -6959,7 +6970,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         seed_form.setSpacing(3)
         seed_form.addRow("Random seed:", make_help_row(
             self.spin_seed, "Random seed",
-            "Seed for reproducibility of clustering and UMAP."
+            "Keeps clustering and UMAP the same each time you run them."
         ))
         self.adv1.addLayout(seed_form)
 
@@ -7666,14 +7677,12 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.spin_long_contact_threshold.setMaximumWidth(100)
         duration_form2.addRow("Long contact threshold:", make_help_row(
             self.spin_long_contact_threshold, "Long contact threshold",
-            "When set above 0, adds an extra page per group: for tracks in contact with each "
-            "touched class, the percentage with 'long' contact — the track's contact with that "
-            "class reached this threshold, in the unit picked below — vs. 'short' contact, "
-            "restricted to tracks that touched that class at all (long vs. short contact, not "
-            "vs. no contact). 'Percent': the track spent at least this % of its classified time "
-            "window in contact with the class (contiguity-agnostic: brief gaps don't reset it; "
-            "no time metadata needed). 'Seconds'/'Minutes'/'Hours': its longest sustained "
-            "contact bout with the class reached this real-time length (requires time metadata)."
+            "Above 0, adds a page showing, for cells that touched each cell type, how "
+            "many had a long contact and how many a short one.\n"
+            "\n"
+            "'Percent': long means in contact for at least this % of the time.\n"
+            "'Seconds' / 'Minutes' / 'Hours': long means one unbroken contact at "
+            "least this long (needs time information in the metadata)."
         ))
         self.combo_long_contact_unit = QComboBox()
         self.combo_long_contact_unit.addItem("Percent of time window", "percent")
@@ -8963,19 +8972,24 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         # ── Slow async phase (background thread) ──────────────────────────
         # A newer request supersedes an in-flight one (see _LatestOnlyLoader), so
         # rapid cell-type / tab switches can never deliver the wrong file.
+        out = self._out_dir()
+
         def _load():
             import h5py
             from behav3d.core.h5_access import h5_access, read_h5ad_locked
             with h5_access():
                 if not h5py.is_hdf5(str(path)):
                     raise ValueError(f"Not a valid HDF5 file: {path.name}")
-                return read_h5ad_locked(path)
+                adata = read_h5ad_locked(path)
+            return adata, _backfill_original_behav3d_backprojection(adata, path, out, ct, key)
 
         def _on_done(result):
-            self._track_adata = result
-            self._track_adata_key = key
+            adata, loaded_key = result
+            self._track_adata = adata
+            self._track_adata_key = loaded_key
             self._refresh_buttons()
-            self._sync_track_cluster_combo(result)
+            self._update_bp_buttons()
+            self._sync_track_cluster_combo(adata)
 
         def _on_failed(err):
             print(f"[BEHAV3D] Track adata failed to load: {err}")
@@ -9732,8 +9746,16 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         # directly from features - from the trajectory-features file.
         tp_path = self._per_timepoint_adata_path(ct) if ct else state_path
         has_timepoints = bool(tp_path and tp_path.exists())
-        self.btn_show_track_bp.setEnabled(has_track and has_timepoints)
-        self.btn_export_track_bp.setEnabled(has_track and has_timepoints)
+        enabled = has_track and has_timepoints
+        if enabled:
+            tip = ""
+        elif not has_track:
+            tip = "Run track clustering first."
+        else:
+            tip = "No per-frame data found for these trajectories. Re-run the clustering."
+        for btn in (self.btn_show_track_bp, self.btn_export_track_bp):
+            btn.setEnabled(enabled)
+            btn.setToolTip(tip)
 
     # ── Click handlers ───────────────────────────────────────────────────
 
@@ -10118,6 +10140,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         traj_size = int(self.spin_traj_size.value())
         n_neigh = int(self.spin_umap_neighbors.value())
         min_dist = float(self.spin_umap_min_dist.value())
+        seed = int(self.spin_seed.value())
 
         def _cluster(**kw):
             from behav3d.analysis.behavior.track.utils import (
@@ -10150,6 +10173,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                     umap_n_neighbors=n_neigh,
                     umap_minimal_distance=min_dist,
                     feature_scaling_preset="original_behav3d",
+                    seed=seed,
                     output_subdir_name=_original_subdir_name,
                 )
             # Custom feature selection (from the shared Trajectory Features
@@ -10171,6 +10195,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 feature_scaling_preset=None,
                 columns_to_use=continuous_cols + binary_cols,
                 columns_to_normalize=continuous_cols,
+                seed=seed,
                 output_subdir_name=_original_subdir_name,
             )
 
@@ -10240,11 +10265,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         track_adata = self._track_adata
         method = (track_adata.uns.get("dtai_trajectory_clustering", {}) or {}).get("method")
         if method == "original_behav3d_feature_dtw":
-            # Known limitation: renaming feature-DTW clusters via this generic dialog updates
-            # adata.uns["classification"], but diagnostics for this method read colors/order from
-            # a separate YAML store (see `_save_feature_dtw_quality_control`) that isn't refreshed
-            # here, so its own reports can go stale after a rename. Regenerate manually via
-            # "Create diagnostics" if needed.
+            self._refresh_original_behav3d_reports_after_rename(ct, out, track_adata)
             return
 
         def _run(**kw):
@@ -10342,6 +10363,38 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 self._update_view_buttons(),
             ),
             on_failed=lambda e: self._log(f"⚠ Could not refresh track reports after rename: {e}"),
+        )
+
+    def _refresh_original_behav3d_reports_after_rename(self, ct: str, out, track_adata):
+        """Redraw the original-BEHAV3D diagnostics with the renamed clusters/colors.
+
+        Only the plots outside raw/ are rewritten; raw/ keeps the first-run output."""
+        output_dir = str(out) if out else ""
+
+        def _run(**kw):
+            from behav3d.analysis.behavior.track.feature_dtw import (
+                _save_feature_dtw_quality_control,
+            )
+            from behav3d.analysis.behavior.track.utils import _resolve_track_paths
+            return _save_feature_dtw_quality_control(
+                output_dir=output_dir,
+                cell_type=ct,
+                adata_tracks=track_adata,
+                proportions_outfolder=_resolve_track_paths(output_dir, ct).behavior_proportions_outfolder,
+            )
+
+        self._bg.run(
+            fn=_run,
+            desc=f"Refreshing original BEHAV3D reports after rename ({ct})…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_rename_track],
+            viewer=self.viewer,
+            inject_progress=False,
+            on_done=lambda r: (
+                self._log("✅ Original BEHAV3D reports refreshed after rename."),
+                self._update_view_buttons(),
+            ),
+            on_failed=lambda e: self._log(f"⚠ Could not refresh original BEHAV3D reports after rename: {e}"),
         )
 
     def _on_train_track(self):
@@ -10817,6 +10870,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 result = _save_feature_dtw_quality_control(
                     output_dir=str(out) if out else "",
                     cell_type=ct,
+                    adata_tracks=track_adata,
                     proportions_outfolder=_resolve_track_paths(
                         str(out) if out else "", ct
                     ).behavior_proportions_outfolder,
@@ -12360,12 +12414,20 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             if track_mapping_dock is not None:
                 track_mapping_dock.widget()._behav3d_backprojection_legend_dock = True
             from behav3d.core.state_columns import resolve_full_state_col
-            resolved_full_state_col = resolve_full_state_col(adata_full)
+            statebar_full = adata_full
+            resolved_full_state_col = resolve_full_state_col(statebar_full)
+            if resolved_full_state_col is None:
+                # Features-only per-frame files (e.g. original BEHAV3D) carry no
+                # states; use the State Classification output when it exists.
+                states_path = self._state_adata_path(ct)
+                if states_path and states_path.exists() and Path(states_path) != Path(state_adata_path):
+                    statebar_full = _read_h5ad_shared(str(states_path))
+                    resolved_full_state_col = resolve_full_state_col(statebar_full)
             if resolved_full_state_col is not None:
                 statebar_widget = _add_track_statebar_click_dock(
                     self.viewer,
                     sample_name=sample_name,
-                    adata_full=adata_full,
+                    adata_full=statebar_full,
                     adata_tracks=adata_tracks,
                     cluster_col=cluster_col,
                     state_col=resolved_full_state_col,

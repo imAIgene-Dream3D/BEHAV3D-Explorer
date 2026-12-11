@@ -533,31 +533,60 @@ def _load_all_segments_for_sample(
     return result, sources
 
 
-def _add_channel_layers(viewer, dask_img, sample_name: str, prefix: str = _PREVIEW_PREFIX):
+def _add_channel_layers(
+    viewer,
+    dask_img,
+    sample_name: str,
+    prefix: str = _PREVIEW_PREFIX,
+    params: dict | None = None,
+    on_display_changed=None,
+):
     """Split a (T, C, Z, Y, X) dask array along C and add each channel as a
-    napari Image layer with additive blending."""
+    napari Image layer with additive blending.
+
+    ``params`` (``behav3d_parameters``) supplies the colormap / contrast limits
+    last saved by any tab (``viewer_display.channels``); channels without a
+    saved entry fall back to the default colour and auto-contrast.
+    ``on_display_changed`` is connected to the layer's colormap / contrast
+    events so user tweaks can be persisted.
+    """
+    from behav3d.napari._loaders import saved_channel_display
+
     if dask_img is None:
         return
     n_channels = dask_img.shape[1] if dask_img.ndim >= 5 else 1
     for c in range(n_channels):
         ch_data = dask_img[:, c, ...] if dask_img.ndim >= 5 else dask_img
-        color = _CHANNEL_COLORS[c % len(_CHANNEL_COLORS)]
-        layer = viewer.add_image(
-            ch_data,
+        saved = saved_channel_display(params, c)
+        default_color = _CHANNEL_COLORS[c % len(_CHANNEL_COLORS)]
+        color = (saved or {}).get("colormap") or default_color
+        add_kwargs = dict(
             name=f"{prefix} {sample_name} – Ch{c}",
-            colormap=color,
             blending="additive",
             opacity=0.7,
             visible=True,
         )
-        # Auto-contrast on non-zero pixels
         try:
-            flat = np.asarray(ch_data[0]).ravel()
-            flat = flat[flat > 0]
-            if flat.size > 0:
-                layer.contrast_limits = (0, float(np.percentile(flat, 99.8)))
+            layer = viewer.add_image(ch_data, colormap=color, **add_kwargs)
         except Exception:
-            pass
+            # Saved colormap no longer resolvable -> fall back to the default.
+            layer = viewer.add_image(ch_data, colormap=default_color, **add_kwargs)
+        limits = (saved or {}).get("contrast_limits")
+        if limits and len(limits) == 2:
+            layer.contrast_limits = (float(limits[0]), float(limits[1]))
+        else:
+            # Auto-contrast on non-zero pixels
+            try:
+                flat = np.asarray(ch_data[0]).ravel()
+                flat = flat[flat > 0]
+                if flat.size > 0:
+                    layer.contrast_limits = (0, float(np.percentile(flat, 99.8)))
+            except Exception:
+                pass
+        # Connect AFTER the initial limits so restoring doesn't re-save.
+        if on_display_changed is not None:
+            layer.events.contrast_limits.connect(on_display_changed)
+            layer.events.colormap.connect(on_display_changed)
 
 
 def _overlay_for_volume(seg_vol, dead_vol, threshold_pct, frame_label="", log_fn=None):
@@ -761,6 +790,12 @@ class CellTypeFeaturePanel(QWidget):
         self._thr_preview_timer.setSingleShot(True)
         self._thr_preview_timer.setInterval(THRESHOLD_PREVIEW_DELAY_MS)
         self._thr_preview_timer.timeout.connect(self._apply_pending_threshold_preview)
+        # Debounced persistence of raw-channel colormap / contrast edits made
+        # on the preview layers (shared with the Visualizer tab's settings).
+        self._display_save_timer = QTimer(self)
+        self._display_save_timer.setSingleShot(True)
+        self._display_save_timer.setInterval(1000)
+        self._display_save_timer.timeout.connect(self._persist_preview_channel_display)
         # Background-execution infrastructure.
         self.tab_progress_row = tab_progress_row
         self._bg = BackgroundOperation(self)
@@ -905,19 +940,13 @@ class CellTypeFeaturePanel(QWidget):
         contact_help = make_help_row(
             self.contact_threshold,
             "Contact Threshold",
-            "Distance used to decide whether two cell segments are 'in "
-            "contact'.\n\n"
-            "Entered in the unit selected above (µm by default; contact "
-            "distance is computed in real (µm) space using the sample's "
-            "voxel spacing, so pixel-entered values are converted to µm "
-            "before use).\n\n"
-            "A distance transform (using real voxel spacing) is computed "
-            "around each segment's border; any other segment "
-            "found within this distance sets '{type}_contact_on_distance' "
-            "= True and adds its TrackID to 'touching_{type}s'.\n\n"
-            "This value also defines what counts as 'in contact' for the "
-            "Organoid Invasiveness calculation and for the Active Killing "
-            "contact/target matching.",
+            "How close two cells must be to count as 'in contact'.\n\n"
+            "0 = the cells touch (or overlap). This is the minimum: touching "
+            "cells always count.\n\n"
+            "A higher value also counts cells that are close but not touching, "
+            "up to that extra distance.\n\n"
+            "The same setting is used for Organoid Invasiveness and Active "
+            "Killing.",
         )
         contact_row.addLayout(contact_help)
         self._contact_unit_mgr.register(
@@ -930,34 +959,23 @@ class CellTypeFeaturePanel(QWidget):
         if self.category == "immune" and "invasiveness" in self.feature_checks:
             inv_cb = self.feature_checks["invasiveness"]
             inv_cb.setToolTip(
-                "Percentage (0-100%) of the immune cell's boundary voxels that lie "
-                "within the Contact Threshold of an organoid, at each timepoint. "
-                "Requires both immune segments and organoid masks, and Contact."
+                "How much of the immune cell's surface is in contact with an "
+                "organoid (0-100%), at each timepoint. Needs Contact enabled."
             )
             contact_row.addWidget(inv_cb)
             contact_row.addWidget(HelpButton(
                 "Organoid Invasiveness (Advanced)",
-                "Per-timepoint measure of how much of this immune cell's surface\n"
-                "is engaged with an organoid, not a voxel count inside the mask.\n\n"
-                "The cell's 'surface' is its own outermost voxels (its segment\n"
-                "minus a one-voxel erosion). The share of those surface voxels that\n"
-                "lie within the Contact Threshold distance of an organoid segment\n"
-                "gives '{organoid}_invasiveness_perc'. It is always between 0 and\n"
-                "100% and uses the same distance as '{organoid}_contact_on_distance',\n"
-                "so a cell with no contact scores 0%.\n\n"
-                "A Contact Threshold of 0 counts only surface voxels that overlap\n"
-                "the organoid segment. A larger threshold also counts voxels that\n"
-                "are merely close to an organoid, so the percentage rises with the\n"
-                "threshold. Choose it with that in mind.\n\n"
-                "'{organoid}_invasiveness' (bool) is True when that percentage is\n"
-                "≥ 50%. 'any_org_invasiveness[_perc]' aggregates across all\n"
-                "organoid types (max / any).\n\n"
-                "Requires both immune segments and organoid masks; only available "
-                "when Contact is enabled.\n\n"
-                "Features extracted with earlier versions used a different surface\n"
-                "definition and could exceed 100%. Re-run them with Overwrite to\n"
-                "regenerate the combined table. Stale per-sample contact files are\n"
-                "recomputed automatically when this option is checked."
+                "How much of each immune cell's surface is in contact with an "
+                "organoid, as a percentage (0-100%), at each timepoint.\n"
+                "\n"
+                "0% = not touching any organoid. 100% = fully surrounded by organoid. "
+                "A cell counts as invasive at 50% or more.\n"
+                "\n"
+                "'In contact' follows the Contact Threshold: at 0 only surface "
+                "touching or inside the organoid counts; a higher value also counts "
+                "surface that is close to it, so the percentage goes up.\n"
+                "\n"
+                "Needs immune cells and organoid masks, and Contact enabled."
             ))
         contact_row.addStretch()
 
@@ -1059,16 +1077,13 @@ class CellTypeFeaturePanel(QWidget):
         spinner_row = make_help_row(
             self.spin_dead_threshold,
             "Dead Mask Percentage Threshold",
-            "Percentage of dead-mask pixels overlapping a segment's volume\n"
-            "required to classify the cell as dead.\n\n"
-            "On organoid sub-tabs classification is sticky by default: once a\n"
-            "track crosses this threshold it is marked 'dead' from that timepoint\n"
-            "onward for the rest of the track, even if the percentage later\n"
-            "drops again. On immune/other sub-tabs it is pointwise by default.\n"
-            "Change this in Advanced Configuration below ('Propagate dead signal').\n\n"
-            "Set to 0 to skip dead classification.\n"
-            "Entered as a percentage here; saved to behav3d_parameters.yml\n"
-            "as a fraction (e.g. 3 % is saved as 0.03).",
+            "How much of a cell must be covered by the dead mask to call it dead.\n"
+            "\n"
+            "On organoid tabs a cell stays dead once it crosses this value. On immune "
+            "and other tabs it is judged at each timepoint. You can change this with "
+            "'Propagate dead signal' in Advanced Configuration.\n"
+            "\n"
+            "Set to 0 to skip dead classification.",
         )
         spinner_row.addWidget(self.btn_rerun_death)
         dead_form.addRow("Dead mask % threshold:", spinner_row)
@@ -2085,6 +2100,31 @@ class CellTypeFeaturePanel(QWidget):
             on_failed=_on_failed,
         )
 
+    def _on_preview_channel_display_changed(self, event=None):
+        self._display_save_timer.start()
+
+    def _persist_preview_channel_display(self):
+        """Save the preview's raw-channel colormap / contrast to YAML."""
+        from behav3d.napari._loaders import snapshot_channel_display
+
+        params = getattr(self.metadata_loader, "behav3d_parameters", None)
+        if not isinstance(params, dict) or self.viewer is None:
+            return
+        try:
+            snapshot_channel_display(self.viewer, params)
+        except Exception as e:  # layers may be mid-teardown
+            self.log(f"Warning: Could not read channel display settings: {e}")
+            return
+        out_dir = self.metadata_loader.output_dir
+        if not out_dir:
+            return
+        params_path = Path(out_dir) / "behav3d_parameters.yml"
+        try:
+            with open(params_path, "w") as f:
+                yaml.safe_dump(params, f, sort_keys=False)
+        except Exception as e:
+            self.log(f"Warning: Could not save display settings: {e}")
+
     # ── Non-organoid Dead Threshold Preview ──────────────────────────────────
     # -- Dead Threshold Preview (all panel types) -------------------------
     def _on_preview_dead_clicked(self):
@@ -2267,7 +2307,11 @@ class CellTypeFeaturePanel(QWidget):
             # Raw channels
             if raw_dask is not None:
                 n_ch = raw_dask.shape[1] if raw_dask.ndim >= 5 else 1
-                _add_channel_layers(viewer, raw_dask, sample_name)
+                _add_channel_layers(
+                    viewer, raw_dask, sample_name,
+                    params=self.metadata_loader.behav3d_parameters,
+                    on_display_changed=self._on_preview_channel_display_changed,
+                )
                 self.log(f"  Added {n_ch} raw channel(s).")
             else:
                 self.log("  \u26a0\ufe0f Could not load raw image.")
@@ -2791,13 +2835,15 @@ class ActiveKillingPanel(QWidget):
             make_help_row(
                 self.death_signal_combo,
                 "Death Signal Column",
-                "Which target-cell column is read as the death signal:\n\n"
-                "  percentage_dead_mask  - fraction (0-1) of the segment in the dead mask\n"
-                "  mean_dead_dye         - mean dead-dye channel intensity\n"
-                "  nr_dead_mask_pixels   - raw count of dead-mask pixels\n\n"
-                "Switching this changes the units of the Absolute Threshold below,\n"
-                "so re-check that value. For an absolute threshold, nr_dead_mask_pixels\n"
-                "is recommended - a flat pixel count is easiest to reason about.",
+                "Which measurement tells whether a target cell is dying:\n"
+                "\n"
+                "• percentage_dead_mask: share of the cell covered by the dead mask "
+                "(0-1).\n"
+                "• mean_dead_dye: average brightness of the dead dye.\n"
+                "• nr_dead_mask_pixels: number of dead-mask pixels.\n"
+                "\n"
+                "Changing this changes the units of the Absolute Threshold, so check "
+                "that value too.",
             ),
         )
 
@@ -2812,15 +2858,13 @@ class ActiveKillingPanel(QWidget):
             make_help_row(
                 self.spin_threshold_mult,
                 "Killing Threshold Multiplier",
-                "Sets the kill threshold as a multiple of each touched target's OWN\n"
-                "death signal at the contact timepoint t being scored (no sample-wide\n"
-                "or cross-organoid averaging).\n\n"
-                "Active killing at t when, by the end of the observation window\n"
-                "(t + window), the target's signal exceeds  signal_at_t x multiplier.\n\n"
-                "Default 1.5  ->  signal must grow past 150% of its value at t.\n\n"
-                "If the signal is exactly 0 at t, 0.1 is used in its place\n"
-                "so the threshold isn't trivially 0 (which would flag any rise).\n\n"
-                "Ignored when 'Use absolute threshold' is checked.",
+                "How much a target's death signal must grow after contact to count as "
+                "killed.\n"
+                "\n"
+                "1.5 (default) means the signal must rise above 150% of its value at "
+                "the moment of contact, within the observation window.\n"
+                "\n"
+                "Not used when 'Use absolute threshold' is ticked.",
             ),
         )
 
@@ -2898,17 +2942,13 @@ class ActiveKillingPanel(QWidget):
             make_help_row(
                 self.contact_column_combo,
                 "Contact Column",
-                "Which per-target-type column decides when a contact event starts/ends:\n\n"
-                "  contact              - pixel/mask adjacency (segments within ~1.73 px);\n"
-                "                         the target must also be within the Feature\n"
-                "                         Extraction Contact Threshold, as the touched-\n"
-                "                         target list is distance-based. Original behavior.\n"
-                "  contact_on_distance  - real (µm) distance-based contact, using the\n"
-                "                         Contact Threshold configured in Feature\n"
-                "                         Extraction. Matches the distance-based matching\n"
-                "                         already used to identify which target was touched.\n\n"
-                "Only affects the contact-event gate (start/end/duration); which touched\n"
-                "target is evaluated for killing is unaffected by this setting.",
+                "Which contact column decides when a contact starts and ends.\n"
+                "\n"
+                "For data extracted with the current version both options give the "
+                "same result, so you can keep the default.\n"
+                "\n"
+                "They only differ for data extracted with older versions. Re-run "
+                "Feature Extraction to update it.",
             ),
         )
         layout.addWidget(params_group)
@@ -2922,15 +2962,11 @@ class ActiveKillingPanel(QWidget):
         adv_killing_row = make_help_row(
             self.check_persistent_death_signal,
             "Persistent Death Signal",
-            "ON (default): each target's death signal is read as a running maximum\n"
-            "over its own track before measuring the increase used for the killing\n"
-            "decision -- e.g. raw values 0,10,20,200,150,100,200,200,250 are read as\n"
-            "0,10,20,200,200,200,200,200,250.\n\n"
-            "Segmentation is sometimes unstable: a target's dead-mask segment can be\n"
-            "included/excluded from frame to frame, making the raw death signal dip\n"
-            "and rise instead of monotonically increasing as the cell actually dies.\n"
-            "This prevents that flicker from being misread as the target un-dying.\n\n"
-            "OFF: use the raw, possibly non-monotonic signal as-is.",
+            "ON (recommended): once a target's death signal has risen, it never goes "
+            "back down. This stops segmentation flicker from making a dying cell look "
+            "alive again.\n"
+            "\n"
+            "OFF: use the raw signal, which can go up and down.",
         )
         adv_killing_section.addLayout(adv_killing_row)
         layout.addWidget(adv_killing_section)

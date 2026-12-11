@@ -154,10 +154,8 @@ class FeatureBackprojectionTab(QWidget):
         self.combo_feature = QComboBox()
         form.addRow("Feature:", make_help_row(
             self.combo_feature, "Feature",
-            "Numeric column from the combined track-features CSV for the "
-            "selected cell type (the filtered CSV is used if it exists, "
-            "otherwise the unfiltered one). Examples: elongation, "
-            "nr_dead_mask_pixels, percentage_dead_mask, speed.",
+            "Which measurement to show on the cells in the image, e.g. speed or "
+            "elongation. Uses the filtered results when available.",
         ))
 
         outer.addLayout(form)

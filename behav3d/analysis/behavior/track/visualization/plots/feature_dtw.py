@@ -15,6 +15,22 @@ from behav3d.analysis.behavior.general.visualization.plots.proportion_bars impor
     hash_stable_label_color_map,
 )
 from behav3d.analysis.behavior.state.utils import _apply_state_order
+from behav3d.analysis.behavior.utils import _mixed_label_sort_key
+
+
+def _ordered_cluster_labels(values, cluster_order=None):
+    """Present cluster labels as strings, natural-sorted, then put in the saved display order."""
+    present = sorted(
+        {str(v) for v in pd.Series(values).dropna().tolist()}, key=_mixed_label_sort_key,
+    )
+    return _apply_state_order(present, cluster_order)
+
+
+def _as_ordered_str_categorical(values, categories):
+    """Cluster column as a string Categorical, so seaborn palettes keyed by label match."""
+    series = pd.Series(values)
+    as_str = series.astype(object).where(series.isna(), series.astype(str))
+    return pd.Categorical(as_str, categories=list(categories))
 
 
 def plot_cluster_percentage_bars(
@@ -271,12 +287,13 @@ def plot_feature_umap(
     plot_results=True,
     cluster_key="ClusterID",
     cluster_colors=None,
+    cluster_order=None,
 ):
     n_plots = len(info_cols)
-    umap_palette = "Set1"
-    if cluster_colors:
-        cluster_labels = sorted(df_umap[cluster_key].dropna().astype(str).unique().tolist())
-        umap_palette = hash_stable_label_color_map(cluster_labels, colors=cluster_colors)
+    hue_order = _ordered_cluster_labels(df_umap[cluster_key], cluster_order)
+    umap_palette = hash_stable_label_color_map(hue_order, colors=cluster_colors)
+    df_umap = df_umap.copy()
+    df_umap[cluster_key] = _as_ordered_str_categorical(df_umap[cluster_key], hue_order)
     n_rows = (n_plots // nr_cols) + (1 if n_plots % nr_cols != 0 else 0) + rows_first_img
     nr_pages = (n_rows // rows_per_page) + (1 if n_rows % rows_per_page != 0 else 0)
 
@@ -291,7 +308,8 @@ def plot_feature_umap(
                 ax = fig.add_subplot(gs[:rows_first_img, :])
                 sns.scatterplot(
                     data=df_umap, x="UMAP1", y="UMAP2",
-                    hue=cluster_key, s=20, alpha=0.5, palette=umap_palette, ax=ax,
+                    hue=cluster_key, hue_order=hue_order, s=20, alpha=0.5,
+                    palette=umap_palette, ax=ax,
                 )
                 ax.legend(
                     loc="upper left", prop={"size": 8},
@@ -363,6 +381,8 @@ def plot_clustering_feature_heatmap(
     point_size=8,
     mean_marker_size=60,
     cluster_key="ClusterID",
+    cluster_colors=None,
+    cluster_order=None,
 ):
     """
     Produce a PDF with:
@@ -375,6 +395,10 @@ def plot_clustering_feature_heatmap(
         df_umap = df_umap.rename(columns={cluster_key: "ClusterID"})
         info_cols = [("ClusterID" if str(c) == str(cluster_key) else c) for c in info_cols]
         sample_cols = [("ClusterID" if str(c) == str(cluster_key) else c) for c in sample_cols]
+    resolved_order = _ordered_cluster_labels(df_umap["ClusterID"], cluster_order)
+    cluster_palette = hash_stable_label_color_map(resolved_order, colors=cluster_colors)
+    df_umap = df_umap.copy()
+    df_umap["ClusterID"] = _as_ordered_str_categorical(df_umap["ClusterID"], resolved_order)
 
     def _round_legend_ticks(max_val):
         try:
@@ -411,6 +435,9 @@ def plot_clustering_feature_heatmap(
         cluster_means_scaled[scale_columns] = MinMaxScaler().fit_transform(X_filled[scale_columns])
         df_heatmap_scaled = cluster_means_scaled.melt(id_vars="ClusterID", var_name="var", value_name="AU")
         overall_heatmap_data = df_heatmap_scaled.pivot(index="var", columns="ClusterID", values="AU")
+        overall_heatmap_data = overall_heatmap_data.reindex(
+            columns=[c for c in resolved_order if c in overall_heatmap_data.columns]
+        )
     else:
         overall_heatmap_data = pd.DataFrame()
 
@@ -420,7 +447,7 @@ def plot_clustering_feature_heatmap(
     df_values.replace([np.inf, -np.inf], np.nan, inplace=True)
     df_long = df_values.melt(id_vars="ClusterID", var_name="var", value_name="value")
 
-    cluster_order = sorted(df_values["ClusterID"].dropna().unique().tolist())
+    cluster_order = [c for c in resolved_order if c in set(df_values["ClusterID"].dropna().astype(str))]
     feat_names = [c for c in value_cols if c in df_long["var"].unique()]
     n_plots = len(feat_names)
     rows_for_plots = (n_plots + nr_cols - 1) // nr_cols
@@ -480,7 +507,8 @@ def plot_clustering_feature_heatmap(
                 try:
                     sns.violinplot(
                         data=sub, x="ClusterID", y="value",
-                        order=cluster_order, inner=None, ax=ax, cut=0,
+                        hue="ClusterID", hue_order=cluster_order, palette=cluster_palette,
+                        legend=False, order=cluster_order, inner=None, ax=ax, cut=0,
                     )
                 except Exception:
                     ax.text(0.5, 0.5, f"{feat}\n(plot unavailable)", ha="center", va="center")

@@ -97,15 +97,15 @@ INTERACTION = {
 INVASIVENESS = {
     "id": "invasiveness",
     "title": "Invasiveness Analysis",
-    "subtitle": "How much of each interacting cell overlaps the target?",
+    "subtitle": "How much of each interacting cell is in contact with the target?",
     "color": "#0f6e56",
     "what_does": (
-        "Measures, for each interacting cell over the movie, what % of the cell "
-        "(plus a 2 µm shell) overlaps the target, and whether it is ≥50% "
+        "Measures, for each interacting cell over the movie, what % of its surface "
+        "is in contact with the target, and whether it is 50% or more "
         "('invasive'), summarised over time and per movie."
     ),
     "concept": None,
-    "what_get": "An invasiveness PDF: invasive fraction and overlap % over time, plus per-movie summaries.",
+    "what_get": "An invasiveness PDF: invasive fraction and invasiveness % over time, plus per-movie summaries.",
     "decide": [
         _decide("Which interacting and target cell types", _ONLY_YOU),
         _decide("Per-movie summary statistic", _SUGGESTED),

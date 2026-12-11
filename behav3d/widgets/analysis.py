@@ -1314,7 +1314,7 @@ class ActiveKillingPanel:
             self.immune_dd, self.target_dd, self.validation_html, widgets.HTML("<hr>"),
             widgets.HBox([self.observation_window, widgets.HTML('<span style="color:#666;font-size:12px;">timepoints after contact</span>'), widgets.HTML("&nbsp;&nbsp;&nbsp;"), self.killing_threshold, widgets.HTML('<span style="color:#666;font-size:12px;">× organoid\'s own signal at contact start</span>')], layout=widgets.Layout(align_items="center")),
             widgets.HBox([self.min_contact_duration, widgets.HTML('<span style="color:#666;font-size:12px;">timepoints</span>'), widgets.HTML("&nbsp;&nbsp;&nbsp;"), self.death_signal_dd], layout=widgets.Layout(align_items="center")),
-            widgets.HBox([self.contact_column_dd, widgets.HTML('<span style="color:#666;font-size:12px;">"contact" = pixel adjacency; "contact_on_distance" = respects the Contact Threshold (µm) set in Feature Extraction</span>')], layout=widgets.Layout(align_items="center")),
+            widgets.HBox([self.contact_column_dd, widgets.HTML('<span style="color:#666;font-size:12px;">Identical for current Feature Extraction output (touching + extra Contact Threshold); differs only for older contact files</span>')], layout=widgets.Layout(align_items="center")),
             widgets.HBox([self.use_absolute_threshold, self.absolute_threshold, widgets.HTML('<span style="color:#666;font-size:12px;">death signal increase (bypasses multiplier)</span>')], layout=widgets.Layout(align_items="center")),
             self.absolute_hint_html,
             widgets.HTML("<hr>"),
