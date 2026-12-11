@@ -22,6 +22,7 @@ from behav3d.core.queue_artifacts import artifact_exists
 from behav3d.core.queue_engine import QueueEngine
 from behav3d.core.queue_model import (
     Artifact, VerdictKind, assess, can_move, dependents_of, missing_inputs,
+    Verdict,
 )
 from behav3d.napari import _queue_steps
 from behav3d.napari._background_runner import (
@@ -30,6 +31,7 @@ from behav3d.napari._background_runner import (
     set_queue_active,
     warn_if_busy,
 )
+from behav3d.napari._queue_live import QueueLiveMixin
 from behav3d.napari._queue_existing import PLANNED_STEP_TYPES, QueueExistingDataMixin
 from behav3d.napari._queue_rows import QueueStepRow
 from behav3d.napari._queue_runners import QueueRunnersMixin
@@ -57,7 +59,7 @@ _INPUTS = {
 _WAITING = (StepStatus.PENDING, StepStatus.FAILED, StepStatus.SKIPPED)
 
 
-class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
+class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersMixin, QWidget):
     """Collapsible bottom panel for managing the processing queue."""
 
     # Emitted when queue finishes (success or with errors)
@@ -98,7 +100,11 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
         self._run_ids: set = set()
         self._active_progress_conn = None
 
+        self._skip_existing, self._step_plans = False, {}
+        self._skip_by_id, self._run_ids = {}, set()
+        self._queue_flag = False
         self._init_ui()
+        self._init_live()
         self._assert_seg_method_alignment()
         self._rebuild_list()
 
@@ -315,9 +321,16 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
         Asks the user when an input is missing or the step belongs earlier in
         the list. Returns ``True`` if the step is now in the queue.
         """
-        if self.engine.running:
-            self._inform("Queue Is Running", "Steps can be added once the queue has finished.")
-            return False
+        jobs = self._manual_jobs()
+        with self.engine.hold():  # the list must not move while we ask about it
+            added = self._add_step(step_type, params, bool(jobs))
+        if added and jobs and not self._stopped_by_user and self._manual_jobs():
+            if self._prepare_run():
+                self._adopt_manual_job(jobs)
+        return added
+
+    def _add_step(self, step_type: StepType, params: dict, behind_manual: bool) -> bool:
+        live = self.engine.running
         try:
             step = _queue_steps.build(self, step_type, params)
         except Exception as exc:
@@ -330,17 +343,54 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
         self._drop_other_projects(step.context)
         # Failed and skipped rows run again next time, so they count as waiting.
         self.engine.reset_failed()
-        verdict = assess(self._steps, step, self._exists)
+        verdict = assess(self._steps, step, self._exists, running=live)
         if verdict.kind is VerdictKind.MISSING:
-            if not self._add_producer(step, verdict.missing[0]):
+            if behind_manual or self._made_by_manual_row():
+                if not self._confirm(
+                    "Not There Yet",
+                    f"{step.display_label} needs {_INPUTS[verdict.missing[0].kind][0]}, which "
+                    "is not there yet. The job now running may create it.",
+                    "Add it anyway",
+                ):
+                    return False
+                verdict = Verdict(VerdictKind.OK, index=len(self._steps))
+            else:
+                if not self._add_producer(step, verdict.missing[0]):
+                    return False
+                verdict = assess(self._steps, step, self._exists, running=live)
+        if verdict.kind is not VerdictKind.DUPLICATE:
+            if verdict.outdated and not self._confirm_outdated(step, verdict):
                 return False
-            verdict = assess(self._steps, step, self._exists)
+            if live and not self._prepare_live(step):
+                return False
         if not self._accept(step, verdict):
             return False
+        if live and verdict.kind is not VerdictKind.DUPLICATE:
+            self._register_live(step)
+        for row in self._steps:
+            if row.id in verdict.outdated:
+                row.note = "Needs to be run again."
+        self._rebuild_list()
 
         if step_type == StepType.TRAIN and not self.has_step(StepType.SEGMENT):
             self.add_step(StepType.SEGMENT)
         self._after_adding()
+        return True
+
+    def _made_by_manual_row(self) -> bool:
+        current = self.engine.current
+        return current is not None and current.step_type == StepType.EXTERNAL
+
+    def _confirm_outdated(self, step: QueueStep, verdict) -> bool:
+        rows = [s for s in self._steps if s.id in verdict.outdated]
+        listed = "\n".join(f"  • {s.display_label}" for s in rows)
+        if not self._confirm(
+            "Already Run",
+            f"{step.display_label} changes data used by:\n{listed}\n\n"
+            "Those would need to be run again.",
+            "Add it at the end",
+        ):
+            return False
         return True
 
     def _drop_other_projects(self, context: tuple) -> None:
@@ -715,19 +765,35 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
 
     def _on_run_queue(self):
         if self.engine.running:
+            self._stopped_by_user = True
             self.engine.request_stop()
             return
-        indices = [i for i, s in enumerate(self._steps) if s.status in _WAITING]
-        if not indices:
-            return
-
         # Don't start a queue on top of a manual run that is still going.
         if warn_if_busy(self, "starting the queue"):
             return
+        self._stopped_by_user = False
+        if not self._prepare_run():
+            return
+        set_queue_active(True)
+        self._queue_flag = True
+        self._show_progress("Queue: starting…")
+        print("\n" + "=" * 60, file=sys.stderr)
+        print("  🛒 BEHAV3D Processing Queue: starting", file=sys.stderr)
+        print("=" * 60, file=sys.stderr)
+
+        self.engine.start()
+
+    def _prepare_run(self) -> bool:
+        """Check the waiting steps and ask about existing data."""
+        self._skip_existing, self._step_plans = False, {}
+        self._skip_by_id, self._run_ids = {}, set()
+        indices = [i for i, s in enumerate(self._steps) if s.status in _WAITING]
+        if not indices:
+            return False
 
         if self.metadata_loader.metadata is None:
             QMessageBox.warning(self, "No Metadata", "Please load metadata first.")
-            return
+            return False
 
         # Block conflicting segmentation strategies in the same queue run.
         waiting = [self._steps[i] for i in indices]
@@ -742,27 +808,23 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
                 "These are two different segmentation strategies and cannot run together.\n\n"
                 "Please remove one of the two segmentation steps before starting the queue.",
             )
-            return
+            return False
 
         step_items = self._collect_step_items(set(indices))
         coarse = self._check_existing_data(exclude_types=PLANNED_STEP_TYPES, steps=waiting)
         planned = self._build_step_plans(step_items, coarse)
         if planned is None:
-            return
+            return False
         self._skip_existing, plans = planned
         self._step_plans = {self._steps[i].id: plan for i, plan in plans.items()}
         self._run_ids = {s.id for s in waiting}
+        return True
 
-        set_queue_active(True)
+    def _show_progress(self, text: str) -> None:
         self.toggle_progress.setVisible(True)
         self.toggle_progress.setRange(0, 0)  # busy until first sample-level tick
         self.body_progress_row.setVisible(True)
-        self.body_progress_row.start("Queue: starting…")
-        print("\n" + "=" * 60, file=sys.stderr)
-        print("  🛒 BEHAV3D Processing Queue: starting", file=sys.stderr)
-        print("=" * 60, file=sys.stderr)
-
-        self.engine.start()
+        self.body_progress_row.start(text)
 
     def _precheck(self, step: QueueStep):
         """Why *step* cannot run any more, or ``None``."""
@@ -793,7 +855,7 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
                 widget = _queue_steps.launch(
                     self, step,
                     plan=self._step_plans.get(step.id),
-                    skip_existing=self._skip_existing,
+                    skip_existing=self._skip_by_id.get(step.id, self._skip_existing),
                     callbacks=callbacks,
                 )
         except Exception:
@@ -854,7 +916,9 @@ class ProcessingQueuePanel(QueueExistingDataMixin, QueueRunnersMixin, QWidget):
 
     def _finalize_queue(self) -> None:
         """Release the busy state, report problems, emit ``queue_finished``."""
-        set_queue_active(False)
+        if self._queue_flag:
+            set_queue_active(False)
+            self._queue_flag = False
         self._disconnect_active_progress()
         self.toggle_progress.setVisible(False)
         self.toggle_progress.setRange(0, 0)

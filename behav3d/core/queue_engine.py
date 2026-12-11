@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import time
+from contextlib import contextmanager
 from typing import Callable, Iterable, List, Optional
 
 from behav3d.core.queue_model import ItemStatus, QueueItem, consumers_of
@@ -36,6 +37,7 @@ class QueueEngine:
         self.stop_requested = False
         self._current: Optional[int] = None
         self._started_at = 0.0
+        self._held = 0
 
     # ── editing ───────────────────────────────────────────────────────────
 
@@ -105,6 +107,29 @@ class QueueEngine:
         self._changed()
         self._defer(self._advance)
 
+    @contextmanager
+    def hold(self):
+        """Start nothing new while the caller is deciding about the queue."""
+        self._held += 1
+        try:
+            yield
+        finally:
+            self._held -= 1
+            if not self._held:
+                self._defer(self._advance)
+
+    def adopt(self, item: QueueItem) -> QueueItem:
+        """Take a job that is already running as the current step."""
+        index = next((i for i, other in enumerate(self.items)
+                      if other.status is ItemStatus.PENDING), len(self.items))
+        item.status = ItemStatus.RUNNING
+        self.running, self.stop_requested = True, False
+        item.id = next(self._ids)
+        self.items.insert(index, item)
+        self._current, self._started_at = item.id, time.time()
+        self._changed()
+        return item
+
     def request_stop(self) -> None:
         """Finish the current step, then leave the rest waiting."""
         if self.running:
@@ -112,7 +137,7 @@ class QueueEngine:
             self._changed()
 
     def _advance(self) -> None:
-        if not self.running or self._current is not None:
+        if not self.running or self._current is not None or self._held:
             return
         item = next((i for i in self.items if i.status is ItemStatus.PENDING), None)
         if item is None or self.stop_requested:

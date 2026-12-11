@@ -38,16 +38,17 @@ def _trained_on_states(folder: Path, ct: str) -> bool:
         path = next(iter(sorted(folder.glob("*.h5ad"))), None)
     if path is None:
         return False
-    try:
-        import h5py
+    import h5py
+    from behav3d.core.h5_access import H5Busy, h5_read
 
-        with h5py.File(path, "r") as handle:
+    try:
+        with h5_read(), h5py.File(path, "r") as handle:
             meta = handle.get("uns/dtai_trajectory_clustering")
             if meta is None or "source_adata_full_path" not in meta:
                 return False
             flag = meta.get("has_behavioral_states")
             return True if flag is None else bool(flag[()])
-    except OSError:
+    except (OSError, H5Busy):  # unreadable, or being written right now
         return False
 
 

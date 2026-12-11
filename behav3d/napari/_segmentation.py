@@ -59,6 +59,7 @@ from behav3d.preprocessing.segmentation.napari_pixelclassifier import (
     _set_dead_mask_layer_color,
 )
 from behav3d.napari._background_runner import (
+    any_background_work,
     BackgroundOperation,
     ProgressBarRow,
     ThreadSafeLogger,
@@ -196,11 +197,6 @@ class SegmentationTab(QWidget):
         ]
         self.method_combo.addItems(methods)
         self.method_combo.currentIndexChanged.connect(self._on_method_changed)
-        # Showing another method's page imports torch / probes devices on the GUI
-        # thread; refuse the switch while background work is running.
-        self._method_busy_guard = install_busy_guard(
-            self.method_combo, owner=self, what="changing the segmentation method"
-        )
         method_layout.addWidget(QLabel("Method:"))
         method_layout.addWidget(self.method_combo)
         method_group.setLayout(method_layout)
@@ -455,25 +451,6 @@ class SegmentationTab(QWidget):
     def request_tab_exit(self):
         """Called by the main widget when the user tries to leave this tab."""
         from qtpy.QtWidgets import QMessageBox
-
-        # 0. Block tab switching while any background run is in flight.
-        for page_name in (
-            "pixel_classifier_page",
-            "cellpose_page",
-            "cellpose_sam_page",
-            "apoc_page",
-            "convpaint_page",
-        ):
-            page = getattr(self, page_name, None)
-            bg = getattr(page, "_bg", None) if page is not None else None
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A segmentation run is still in progress. Please wait "
-                    "for it to finish before switching tabs.",
-                )
-                return False
 
         # 1. Pixel Classifier Page
         if self.pixel_classifier_page.is_session_active:
@@ -4136,7 +4113,8 @@ class CellposeSAMWidget(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._ensure_torch_devices()
+        if not any_background_work():  # importing torch beside a job can crash
+            self._ensure_torch_devices()
 
     def _ensure_torch_devices(self):
         """Fill the device combo from a real torch probe, once."""
@@ -7995,7 +7973,8 @@ class ConvPaintWidget(QWidget):
     # ── Helpers ──────────────────────────────────────────────────
     def showEvent(self, event):
         super().showEvent(event)
-        self._ensure_torch_devices()
+        if not any_background_work():  # importing torch beside a job can crash
+            self._ensure_torch_devices()
 
     def _ensure_torch_devices(self):
         """Fill the device combo from a real torch probe, once.

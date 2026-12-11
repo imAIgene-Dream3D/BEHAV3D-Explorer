@@ -15,10 +15,10 @@ from behav3d.napari._background_runner import (
     background_work_descriptions,
     busy_notifier,
     informational_work_descriptions,
-    install_busy_guard,
 )
 from behav3d.napari._queue import ProcessingQueuePanel, StepType
-from behav3d.napari._queue_job import CONTACT_REPORTS
+from behav3d.core.qt_help import set_scroll_content_enabled
+from behav3d.napari._queue_job import CONTACT_REPORTS, offer_queue, set_queue_offer
 from behav3d.napari._global_workers import GlobalWorkersController
 from behav3d.napari._dock_fit import fit_dock_title_bar
 from behav3d.napari._preview_dims import close_backprojection_legend_docks
@@ -260,7 +260,6 @@ class BEHAV3DWidget(QWidget):
         layout.addWidget(self.tabs, stretch=1)
         # Refuse user-initiated tab switches (click / wheel / arrow keys) while
         # background work runs; programmatic switches are unaffected.
-        self._tab_switch_guard = install_busy_guard(self.tabs, owner=self, what="switching tabs")
 
         # --- Tab 1: Data Preparation (metadata + dim order + zarr) --------
         from behav3d.napari._data_preparation import DataPreparationTab
@@ -352,6 +351,10 @@ class BEHAV3DWidget(QWidget):
             lambda ct: self.queue_panel.add_step(StepType.DEATH_RERUN, params={"cell_type": ct}))
         self.feature_extraction_tab.queue_gifs_requested.connect(
             lambda: self.queue_panel.add_step(StepType.KILLING_GIFS))
+
+        self._offer_queue_on_run_buttons()
+        self.queue_panel.queue_changed.connect(self._lock_data_preparation)
+        self.data_prep_tab.before_metadata_refresh = self._save_open_settings
 
         # Population Dynamics tab +🛒 buttons (Death Dynamics + Interaction)
         dd = self.analysis_tab.population_dynamics_tab
@@ -945,6 +948,61 @@ class BEHAV3DWidget(QWidget):
                 "configure a dead channel in metadata or select at least "
                 "one interaction cell type."
             )
+
+    def _lock_data_preparation(self):
+        """Project files and folders must not change while the queue has work."""
+        running = self.queue_panel.engine.running
+        set_scroll_content_enabled(self.data_prep_tab, not running)
+        self.data_prep_tab.setToolTip(
+            "Locked while the processing queue runs." if running else "")
+
+    def _save_open_settings(self):
+        """A metadata refresh rebuilds the panels: keep what is typed in them."""
+        try:
+            tracking = self.tracking_tab
+            for panel in (*tracking.panels.values(), *tracking._multicolor_panels.values()):
+                panel._persist()
+            self.feature_extraction_tab.collect_run_params()
+            for panel in self.filtering_tab.panels.values():
+                panel._persist()
+        except Exception:
+            traceback.print_exc()
+
+    def _offer_queue_on_run_buttons(self):
+        """While something runs, Run buttons offer to queue their step."""
+        set_queue_offer(self.queue_panel.add_from_notice)
+        seg = self.segmentation_tab
+        dd = self.analysis_tab.population_dynamics_tab
+        sc = self.analysis_tab.single_cell_tab
+        pairs = (
+            (seg.pixel_classifier_page, "btn_run_segmentation", "btn_queue_segment"),
+            (seg.cellpose_page, "btn_run_cellpose", "btn_queue_cellpose"),
+            (seg.cellpose_page, "btn_run_otsu", "btn_queue_otsu"),
+            (seg.cellpose_sam_page, "btn_run", "btn_queue_cellpose_sam"),
+            (seg.apoc_page, "btn_run_segmentation", "btn_queue_apoc_segment"),
+            (seg.convpaint_page, "btn_run_segmentation", "btn_queue_segment"),
+            (self.tracking_tab, "btn_run_batch", "btn_queue_track"),
+            (self.feature_extraction_tab, "btn_run_batch", "btn_queue_feature"),
+            (self.filtering_tab, "btn_run_batch", "btn_queue_filter"),
+            (dd, "btn_run_dd_single", "btn_queue_dd_single"),
+            (dd, "btn_run_dd_combined", "btn_queue_dd_combined"),
+            (dd, "btn_run_ia_single", "btn_queue_ia_single"),
+            (dd, "btn_run_ia_combined", "btn_queue_ia_combined"),
+            (dd, "btn_run_inv", "btn_queue_inv"),
+            (dd, "btn_run_all", "btn_queue_all"),
+            (sc.state_tab, "btn_run_state", "btn_queue_state_cluster"),
+            (sc.state_tab, "btn_apply_hmm", "btn_queue_apply_hmm"),
+            (sc.track_tab, "btn_run_track", "btn_queue_track_cluster"),
+            (sc.track_tab, "btn_train_track", "btn_queue_train_track"),
+            (sc.track_tab, "btn_apply_track", "btn_queue_apply_track"),
+            (sc.track_tab, "btn_run_apply_pretrained", "btn_queue_apply_pretrained"),
+            (sc.track_tab, "btn_run_all_contact", "btn_queue_all_contact"),
+        )
+        for owner, run, cart in pairs:
+            if hasattr(owner, run) and hasattr(owner, cart):
+                offer_queue(getattr(owner, run), getattr(owner, cart))
+            else:
+                print(f"[BEHAV3D] No queue offer for {type(owner).__name__}.{run}")
 
     # ── Single Cell queue helpers ───────────────────────────────────────
     def _add_contact_reports_to_queue(self):

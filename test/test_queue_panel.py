@@ -216,3 +216,158 @@ def test_invasiveness_waits_when_filtering_is_queued_over_an_old_file(tmp_path):
     )
 
     assert PopulationDynamicsTab.invasiveness_waits_for_queue(tab)
+
+
+# ── the live queue ──────────────────────────────────────────────────────
+
+def _running(panel):
+    """Start the queue with steps that only finish when the test says so."""
+    launched = []
+    panel.engine._launch = launched.append
+    panel.engine._defer = lambda fn: fn()
+    panel._build_step_plans = lambda items, coarse, labels=None: (False, {})
+    panel._on_run_queue()
+    return launched
+
+
+def test_a_step_added_while_the_queue_runs_joins_it(tmp_path, monkeypatch):
+    panel = _panel(tmp_path, monkeypatch)
+    panel.add_step(StepType.SEGMENT)
+    launched = _running(panel)
+
+    assert panel.add_step(StepType.TRACK) is True
+    _segments_on_disk(tmp_path)  # what the first step writes
+    panel.engine.complete(launched[0].id)
+
+    assert [s.step_type for s in launched] == [StepType.SEGMENT, StepType.TRACK]
+    assert launched[1].id in panel._run_ids
+    panel.engine.complete(launched[1].id)
+
+
+def test_a_step_that_outdates_a_finished_one_is_confirmed_and_marked(tmp_path, monkeypatch):
+    _segments_on_disk(tmp_path)
+    panel = _panel(tmp_path, monkeypatch)
+    panel.add_step(StepType.TRACK)
+    panel.add_step(StepType.DEAD_MASK)
+    launched = _running(panel)
+
+    assert panel.add_step(StepType.SEGMENT) is True
+
+    assert "run again" in panel.questions[-1]
+    assert "run again" in launched[0].note
+    for step in list(panel._steps):
+        panel.engine.complete(step.id)
+
+
+def _manual_run(monkeypatch, descriptions):
+    from behav3d.napari import _queue_live
+
+    monkeypatch.setattr(_queue_live, "background_work_descriptions",
+                        lambda **kw: list(descriptions))
+    return _queue_live
+
+
+def test_a_manual_run_becomes_the_first_row_and_the_queue_follows(tmp_path, monkeypatch):
+    panel = _panel(tmp_path, monkeypatch)
+    jobs = ["Batch segmentation"]
+    _manual_run(monkeypatch, jobs)
+    launched = []
+    panel.engine._launch = launched.append
+    panel.engine._defer = lambda fn: fn()
+    panel._build_step_plans = lambda items, coarse, labels=None: (False, {})
+
+    assert panel.add_step(StepType.TRACK) is True  # its input is still being made
+    assert [s.step_type for s in panel._steps] == [StepType.EXTERNAL, StepType.TRACK]
+    assert panel.engine.running and not launched
+
+    jobs.clear()
+    _segments_on_disk(tmp_path)
+    panel._check_external(idle_before=True)
+
+    assert [s.step_type for s in launched] == [StepType.TRACK]
+    panel.engine.complete(launched[0].id)
+
+
+def test_notice_starts_the_step_if_everything_finished_meanwhile(tmp_path, monkeypatch):
+    _segments_on_disk(tmp_path)
+    panel = _panel(tmp_path, monkeypatch)
+    _manual_run(monkeypatch, [])
+    launched = []
+    panel.engine._launch = launched.append
+    panel.engine._defer = lambda fn: fn()
+    panel._build_step_plans = lambda items, coarse, labels=None: (False, {})
+
+    panel.add_from_notice(lambda: panel.add_step(StepType.TRACK))
+
+    assert [s.step_type for s in launched] == [StepType.TRACK]
+    panel.engine.complete(launched[0].id)
+
+
+@pytest.mark.parametrize("busy, enabled, offered", [
+    (True, True, True), (True, False, True), (False, True, False)])
+def test_run_button_offers_the_queue_while_something_runs(monkeypatch, busy, enabled, offered):
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from qtpy.QtWidgets import QPushButton
+    from behav3d.napari import _queue_job
+
+    from qtpy.QtWidgets import QWidget
+
+    box = QWidget()
+    run, cart = QPushButton("Run", box), QPushButton("+", box)
+    box.show()
+    ran, queued = [], []
+    run.clicked.connect(lambda: ran.append(1))
+    cart.clicked.connect(lambda: queued.append(1))
+    monkeypatch.setattr(_queue_job, "any_background_work", lambda: busy)
+    monkeypatch.setattr(_queue_job, "_ask_add_to_queue", lambda parent: True)
+    monkeypatch.setattr(_queue_job, "_queue_offer", lambda add: add())
+    _queue_job.offer_queue(run, cart)
+    run.setEnabled(enabled)  # a tab disables its own Run button while it works
+
+    QTest.mouseClick(run, Qt.LeftButton)
+    app.processEvents()
+
+    assert bool(queued) is offered
+    assert bool(ran) is (not busy and enabled)
+
+
+def _behind_manual(tmp_path, monkeypatch):
+    _segments_on_disk(tmp_path)
+    panel = _panel(tmp_path, monkeypatch)
+    jobs = ["Batch segmentation"]
+    live = _manual_run(monkeypatch, jobs)
+    failures = [0]
+    monkeypatch.setattr(live, "failure_count", lambda: failures[0])
+    launched = []
+    panel.engine._launch = launched.append
+    panel.engine._defer = lambda fn: fn()
+    panel._build_step_plans = lambda items, coarse, labels=None: (False, {})
+    panel.add_step(StepType.TRACK)
+    jobs.clear()
+    return panel, live, launched, failures
+
+
+def test_a_failed_manual_run_stops_the_queue(tmp_path, monkeypatch):
+    panel, _, launched, failures = _behind_manual(tmp_path, monkeypatch)
+    failures[0] = 1
+
+    panel._check_external(idle_before=True)
+
+    assert launched == [] and panel.engine.running is False
+    assert [s.status for s in panel._steps] == [StepStatus.FAILED, StepStatus.PENDING]
+    assert "failed" in panel.messages[-1]
+
+
+def test_the_queue_waits_while_the_finished_jobs_dialog_is_open(tmp_path, monkeypatch):
+    panel, live, launched, _ = _behind_manual(tmp_path, monkeypatch)
+    dialog = [object()]
+    monkeypatch.setattr(live, "_open_dialog", lambda: dialog[0])
+
+    panel._check_external(idle_before=True)
+    assert launched == []
+
+    dialog[0] = None
+    panel._check_external(idle_before=True)
+    assert [s.step_type for s in launched] == [StepType.TRACK]
+    panel.engine.complete(launched[0].id)

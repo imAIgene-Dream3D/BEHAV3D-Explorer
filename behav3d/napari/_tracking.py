@@ -53,7 +53,7 @@ from behav3d.napari._btrack_panel import (
     collect_btrack_params,
 )
 from behav3d.core.qt_help import reset_scroll_on_page_change
-from behav3d.napari._queue_job import make_cart_button
+from behav3d.napari._queue_job import make_cart_button, offer_queue
 from behav3d.napari._background_runner import (
     BackgroundOperation,
     ProgressBarRow,
@@ -1097,6 +1097,7 @@ class CellTypeTrackingPanel(QWidget):
         run_row = QHBoxLayout()
         run_row.addWidget(self.btn_run, 1)
         run_row.addWidget(self.btn_queue_run)
+        offer_queue(self.btn_run, self.btn_queue_run)
         layout.addLayout(run_row)
         self.btn_queue_run.hide()  # shown by the tab for cell types tracked on their own
 
@@ -2123,38 +2124,7 @@ class TrackingTab(QWidget):
 
     # ------------------------------------------------------------------
     def request_tab_exit(self) -> bool:
-        """Block tab switching while a background tracking run is in flight."""
-        from qtpy.QtWidgets import QMessageBox
-
-        if self._bg.is_running():
-            QMessageBox.information(
-                self,
-                "Operation in progress",
-                "A tracking run is still in progress. Please wait for it "
-                "to finish before switching tabs.",
-            )
-            return False
-        for panel in list(self.panels.values()) + list(self._multicolor_panels.values()):
-            bg = getattr(panel, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A tracking run is still in progress. Please wait for "
-                    "it to finish before switching tabs.",
-                )
-                return False
-        all_org = getattr(self, "_all_organoids_panel", None)
-        if all_org is not None:
-            bg = getattr(all_org, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A tracking run is still in progress. Please wait for "
-                    "it to finish before switching tabs.",
-                )
-                return False
+        """Leaving is allowed: running jobs carry on in the background."""
         return True
 
     def _detect_cell_types(self):

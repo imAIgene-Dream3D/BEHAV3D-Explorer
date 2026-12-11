@@ -3315,7 +3315,8 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
             self._update_bp_buttons()
 
             path = self._model_adata_path(ct)
-            if not path or not path.exists():
+            if (not path or not path.exists()
+                    or self._wait_for_rewrite("state_full", ct)):
                 self._preload_loader.invalidate()
                 self._model_adata = None
                 self._model_adata_key = None
@@ -4568,6 +4569,8 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
         )
 
     def _on_rename_intrinsic(self):
+        if warn_if_busy(self, "renaming clusters"):
+            return
         ct = self._cell_type()
         if self._model_adata is None:
             QMessageBox.warning(self, "No model", "Run state classification first.")
@@ -4595,6 +4598,8 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
             )
 
     def _on_rename_full(self):
+        if warn_if_busy(self, "renaming clusters"):
+            return
         ct = self._cell_type()
         if self._model_adata is None:
             QMessageBox.warning(self, "No model", "Run state classification first.")
@@ -9596,6 +9601,9 @@ class TrackClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
             return
         if reuse:
             return
+        if self._wait_for_rewrite("track_model", ct):
+            self._preload_loader.invalidate()
+            return
 
         # ── Slow async phase (background thread) ──────────────────────────
         # A newer request supersedes an in-flight one (see _LatestOnlyLoader), so
@@ -10591,7 +10599,9 @@ class TrackClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
             from behav3d.analysis.behavior.track.utils import _peek_track_outfolder
             _existing_traj_dir = _peek_track_outfolder(out, ct)
             if _existing_traj_dir.exists():
-                rmtree_ignore_missing(_existing_traj_dir)
+                from behav3d.core.h5_access import h5_access
+                with h5_access(write=True):  # no reader holds a file in it
+                    rmtree_ignore_missing(_existing_traj_dir)
             # Re-resolve after clearing: with neither the canonical nor legacy
             # folder left on disk, this always lands on the canonical name,
             # matching what run_state_based_analysis/run_categorical_dtaidistance_
@@ -10609,8 +10619,8 @@ class TrackClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
                 # unchanged regardless of which basis produced the model.
                 model_path = _traj_dir / get_dtaidistance_track_trajectories_filename(ct)
                 model_path.parent.mkdir(parents=True, exist_ok=True)
-                from behav3d.core.h5_access import prepare_adata_for_write
-                prepare_adata_for_write(result).write(model_path, compression="gzip")
+                from behav3d.core.h5_access import write_adata
+                write_adata(result, model_path, compression="gzip")
                 return result
             from behav3d.analysis.behavior.track.state_dtw import (
                 run_categorical_dtaidistance_trajectory_clustering,
@@ -10868,7 +10878,9 @@ class TrackClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
             )
             _traj_dir = _peek_track_outfolder(out, ct)
             if _traj_dir.exists():
-                rmtree_ignore_missing(_traj_dir)
+                from behav3d.core.h5_access import h5_access
+                with h5_access(write=True):  # no reader holds a file in it
+                    rmtree_ignore_missing(_traj_dir)
             from behav3d.analysis.behavior.track.feature_dtw import run_tcell_analysis
             # Resolve the legacy method's raw-output staging dir (relative to
             # analysis/<cell_type>/) through the shared resolver, so it lands
@@ -10957,6 +10969,8 @@ class TrackClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
         )
 
     def _on_rename_track(self):
+        if warn_if_busy(self, "renaming clusters"):
+            return
         ct = self._cell_type()
         if self._track_adata is None:
             QMessageBox.warning(self, "No data", "Run track clustering first.")
@@ -13537,11 +13551,6 @@ class SingleCellTab(QWidget):
         )
         self.cell_type_combo.currentTextChanged.connect(self._on_cell_type_changed)
         hdr_lay.addWidget(self.cell_type_combo)
-        # Changing the cell type reloads every sub-tab (h5ad / CSV reads); refuse it
-        # while background work is running.
-        self._cell_type_busy_guard = install_busy_guard(
-            self.cell_type_combo, owner=self, what="changing the cell type"
-        )
         hdr_lay.addStretch()
 
         self.status_lbl = QLabel("Load metadata to begin.")
@@ -13627,8 +13636,6 @@ class SingleCellTab(QWidget):
     # ── Guided overview / focused settings ──────────────────────────────────
     def _on_guided_start(self, analysis_id: str):
         """Start from a Guided card: show only that analysis's settings."""
-        if warn_if_busy(self, "opening this analysis"):
-            return
         from behav3d.napari.analysis_guided_copy import (
             BEHAVIORAL_STATE, STATE_TRAJECTORY,
         )

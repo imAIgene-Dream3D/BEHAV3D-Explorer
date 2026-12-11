@@ -40,7 +40,7 @@ from behav3d.napari._results_panel import (
     ResultsPanel,
     notify_results_changed,
 )
-from behav3d.napari._queue_job import make_cart_button
+from behav3d.napari._queue_job import make_cart_button, offer_queue
 from behav3d.napari._background_runner import (
     guarded,
     BackgroundOperation,
@@ -1091,6 +1091,7 @@ class CellTypeFeaturePanel(QWidget):
         spinner_row.addWidget(self.btn_rerun_death)
         self.btn_queue_death = make_cart_button()
         spinner_row.addWidget(self.btn_queue_death)
+        offer_queue(self.btn_rerun_death, self.btn_queue_death)
         dead_form.addRow("Dead mask % threshold:", spinner_row)
         dead_lay.addLayout(dead_form)
 
@@ -1254,6 +1255,7 @@ class CellTypeFeaturePanel(QWidget):
         run_row = QHBoxLayout()
         run_row.addWidget(self.btn_run, 1)
         run_row.addWidget(self.btn_queue_run)
+        offer_queue(self.btn_run, self.btn_queue_run)
         layout.addLayout(run_row)
 
         layout.addStretch()
@@ -3063,6 +3065,7 @@ class ActiveKillingPanel(QWidget):
         gif_row = QHBoxLayout()
         gif_row.addWidget(self.btn_export_gifs, 1)
         gif_row.addWidget(self.btn_queue_gifs)
+        offer_queue(self.btn_export_gifs, self.btn_queue_gifs)
         viewer_form.addRow("", gif_row)
         layout.addWidget(viewer_group)
 
@@ -4054,40 +4057,7 @@ class FeatureExtractionTab(QWidget):
         self._rebuild_tabs()
 
     def request_tab_exit(self) -> bool:
-        """Block tab switching while a background feature run is in flight."""
-        from qtpy.QtWidgets import QMessageBox
-
-        if self._bg.is_running():
-            QMessageBox.information(
-                self,
-                "Operation in progress",
-                "A feature extraction run is still in progress. Please "
-                "wait for it to finish before switching tabs.",
-            )
-            return False
-        for panel in self.panels.values():
-            bg = getattr(panel, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A feature extraction run is still in progress. "
-                    "Please wait for it to finish before switching tabs.",
-                )
-                return False
-        ak = getattr(self, "active_killing_panel", None)
-        if ak is not None:
-            bg = getattr(ak, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "An active-killing analysis is still in progress. "
-                    "Please wait for it to finish before switching tabs.",
-                )
-                return False
-
-        # All guards passed — clean up preview state before leaving
+        """Clean up previews before leaving; running jobs carry on."""
         self._org_thr_preview_timer.stop()
         for panel in self.panels.values():
             panel._thr_preview_timer.stop()
@@ -4113,7 +4083,6 @@ class FeatureExtractionTab(QWidget):
         disconnect_all_preview_dims_listeners(self.viewer)
         clear_viewer_layers(self.viewer)
         self._log("Cleaned up viewer layers.")
-
         return True
 
     def _detect_cell_types(self):
@@ -4185,6 +4154,8 @@ class FeatureExtractionTab(QWidget):
                     tab_progress_row=self.progress_row,
                 )
                 self._ak_inner_layout.addWidget(self.active_killing_panel)
+                offer_queue(self.active_killing_panel.btn_run,
+                            self.active_killing_panel.btn_queue)
                 self.active_killing_panel.btn_queue_gifs.clicked.connect(
                     lambda _=False: self.queue_gifs_requested.emit())
             else:

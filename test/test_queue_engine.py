@@ -150,3 +150,42 @@ def test_running_step_cannot_be_removed_and_finished_rows_can_be_cleared():
     h.engine.complete(first.id)
     h.engine.clear_finished()
     assert h.engine.items == [second]
+
+
+def test_nothing_new_starts_while_the_engine_is_held():
+    h = Harness()
+    first = h.engine.add(item("cellpose_segment"))
+    h.engine.start()
+    second = h.engine.add(item("track"))
+    with h.engine.hold():  # the user is answering a question about the queue
+        h.engine.complete(first.id)
+        assert [i.id for i in h.launched] == [first.id]
+    assert [i.id for i in h.launched] == [first.id, second.id]
+
+
+def test_a_job_started_outside_the_queue_runs_first():
+    h = Harness()
+    manual = h.engine.adopt(item("cellpose_segment"))
+    waiting = h.engine.add(item("track"))
+    assert (h.engine.running, h.engine.current) == (True, manual)
+    assert h.launched == []  # it is already running
+    h.engine.complete(manual.id)
+    assert [i.id for i in h.launched] == [waiting.id]
+
+
+def test_an_adopted_job_goes_before_the_waiting_steps():
+    h = Harness()
+    waiting = h.engine.add(item("track"))
+    manual = h.engine.adopt(item("cellpose_segment"))
+    assert [i.id for i in h.engine.items] == [manual.id, waiting.id]
+
+
+def test_additions_after_stop_wait_for_run_to_be_pressed():
+    h = Harness()
+    first = h.engine.add(item("cellpose_segment"))
+    h.engine.start()
+    h.engine.request_stop()
+    added = h.engine.add(item("track"))
+    h.engine.complete(first.id)
+    assert h.engine.running is False
+    assert h.engine.get(added.id).status is ItemStatus.PENDING

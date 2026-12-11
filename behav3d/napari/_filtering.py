@@ -36,7 +36,7 @@ from behav3d.napari._results_panel import (
     ResultsPanel,
     notify_results_changed,
 )
-from behav3d.napari._queue_job import make_cart_button
+from behav3d.napari._queue_job import make_cart_button, offer_queue
 from behav3d.napari._background_runner import (
     BackgroundOperation,
     ProgressBarRow,
@@ -467,6 +467,7 @@ class CellTypeFilterPanel(QWidget):
         run_row = QHBoxLayout()
         run_row.addWidget(self.btn_run, 1)
         run_row.addWidget(self.btn_queue_run)
+        offer_queue(self.btn_run, self.btn_queue_run)
         layout.addLayout(run_row)
 
         layout.addStretch()
@@ -954,27 +955,7 @@ class FilteringTab(QWidget):
         self._rebuild_tabs()
 
     def request_tab_exit(self) -> bool:
-        """Block tab switching while a background filtering run is in flight."""
-        from qtpy.QtWidgets import QMessageBox
-
-        if self._bg.is_running():
-            QMessageBox.information(
-                self,
-                "Operation in progress",
-                "A filtering run is still in progress. Please wait for "
-                "it to finish before switching tabs.",
-            )
-            return False
-        for panel in self.panels.values():
-            bg = getattr(panel, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A filtering run is still in progress. Please wait "
-                    "for it to finish before switching tabs.",
-                )
-                return False
+        """Leaving is allowed: running jobs carry on in the background."""
         return True
 
     def _detect_cell_types(self):

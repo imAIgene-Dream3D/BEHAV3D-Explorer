@@ -2783,13 +2783,6 @@ class AnalysisTab(QWidget):
 
         self.inner_tabs = QTabWidget()
         self.splitter.addWidget(self.inner_tabs)
-        # Entering another analysis page triggers reloads / scans; refuse the switch
-        # while background work is running.
-        from behav3d.napari._background_runner import install_busy_guard
-
-        self._inner_tabs_busy_guard = install_busy_guard(
-            self.inner_tabs, owner=self, what="switching analysis pages"
-        )
 
         self.feature_backprojection_tab = FeatureBackprojectionTab(
             viewer=viewer, metadata_loader=metadata_loader, parent=self

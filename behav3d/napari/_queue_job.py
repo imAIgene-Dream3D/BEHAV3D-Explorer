@@ -14,9 +14,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from qtpy.QtWidgets import QHBoxLayout, QPushButton, QWidget
+from qtpy.QtCore import QEvent, QObject, Qt, QTimer
+from qtpy.QtWidgets import QHBoxLayout, QMessageBox, QPushButton, QWidget
 
-from behav3d.napari._background_runner import fire_extra_callback, guarded
+from behav3d.napari._background_runner import (
+    any_background_work,
+    fire_extra_callback,
+    guarded,
+)
 
 
 @dataclass(frozen=True)
@@ -155,6 +160,30 @@ class ReportJobMixin:
 
     #: A list while the cart button is collecting a job, otherwise ``None``.
     _collecting: Optional[list] = None
+    #: ``(kind, cell_type)`` whose data is awaited, see :meth:`_wait_for_rewrite`.
+    _rewrite_wait: Optional[tuple] = None
+
+    def _wait_for_rewrite(self, kind: str, cell_type: str) -> bool:
+        """True if the data cannot be loaded yet; it is loaded once it can be."""
+        if not being_rewritten(kind, cell_type):
+            return False
+        if self._rewrite_wait != (kind, cell_type):
+            self._rewrite_wait = (kind, cell_type)
+            self._log(f"⏳ The results for '{cell_type}' are being rewritten by the queue.")
+            QTimer.singleShot(2000, self._poll_rewrite)
+        return True
+
+    def _poll_rewrite(self) -> None:
+        """Only look; reloading on every check would reset the settings on screen."""
+        if self._rewrite_wait is None:
+            return
+        kind, cell_type = self._rewrite_wait
+        if cell_type == self._cell_type() and being_rewritten(kind, cell_type):
+            QTimer.singleShot(2000, self._poll_rewrite)
+            return
+        self._rewrite_wait = None
+        if cell_type == self._cell_type():
+            self._reload()
 
     def _submit(self, **call) -> None:
         if self._collecting is None:
@@ -230,7 +259,77 @@ class ReportJobMixin:
             if run_button is not None:
                 cart = beside(run_button, make_button())
                 cart.setVisible(not run_button.isHidden())
+                offer_queue(run_button, cart)
                 self.report_cart_buttons[report_id] = cart
+
+
+#: Set by the queue panel: called with a function that queues one step.
+_queue_offer: Optional[Callable[[Callable[[], None]], None]] = None
+
+
+def set_queue_offer(handler) -> None:
+    global _queue_offer
+    _queue_offer = handler
+
+
+def _ask_add_to_queue(parent) -> bool:
+    box = QMessageBox(parent)
+    box.setWindowTitle("Something is still running")
+    box.setText("Something is still running. You can add this step to the queue "
+                "and it will run afterwards.")
+    add = box.addButton("Add to queue", QMessageBox.AcceptRole)
+    box.addButton(QMessageBox.Cancel)
+    box.exec_()
+    return box.clickedButton() is add
+
+
+class _QueueOffer(QObject):
+    """While work runs, a press on a Run button offers to queue the step instead.
+
+    A disabled button still passes its events to this filter, so the offer is
+    also there on the button of the job that is running.
+    """
+
+    def __init__(self, run_button: QPushButton, cart: QPushButton) -> None:
+        super().__init__(run_button)
+        self._run_button, self._cart = run_button, cart
+        run_button.installEventFilter(self)
+
+    def _offer(self) -> None:
+        if _queue_offer is not None and _ask_add_to_queue(self._run_button.window()):
+            _queue_offer(self._cart.click)
+
+    def eventFilter(self, obj, event):  # noqa: N802 (Qt API)
+        kind = event.type()
+        pressed = (
+            (kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick)
+             and event.button() == Qt.LeftButton)
+            or (kind == QEvent.KeyPress and event.key() == Qt.Key_Space)
+        )
+        if not pressed or _queue_offer is None or not any_background_work():
+            return False
+        if self._cart.isHidden() or not self._cart.isEnabled():
+            return False  # it cannot be queued: the usual notice applies
+        QTimer.singleShot(0, self._offer)
+        return True
+
+
+def offer_queue(run_button: QPushButton, cart: QPushButton) -> None:
+    _QueueOffer(run_button, cart)
+
+
+#: Set by the queue panel: ``(kind, cell_type) -> bool``.
+_rewrite_probe: Optional[Callable[[str, str], bool]] = None
+
+
+def set_rewrite_probe(probe) -> None:
+    global _rewrite_probe
+    _rewrite_probe = probe
+
+
+def being_rewritten(kind: str, cell_type: str) -> bool:
+    """True while the running queue step writes or deletes that data."""
+    return _rewrite_probe is not None and _rewrite_probe(kind, cell_type)
 
 
 def make_cart_button() -> QPushButton:

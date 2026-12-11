@@ -192,6 +192,14 @@ def _emit_busy_changed() -> None:
         pass
 
 
+_failure_count = 0
+
+
+def failure_count() -> int:
+    """How many operations have failed so far (silent ones not counted)."""
+    return _failure_count
+
+
 def set_queue_active(active: bool) -> None:
     """Called by the Processing Queue when a queue run starts / ends."""
     global _queue_active_count
@@ -1368,9 +1376,12 @@ class BackgroundOperation(QObject):
 
     # ------------------------------------------------------------------
     def _on_failed(self, error: str) -> None:
+        global _failure_count
         st = self._state
         if st is None:
             return
+        if not self.silent:
+            _failure_count += 1
         self._cleanup_ui()
         st.pending_result = (False, error)
 

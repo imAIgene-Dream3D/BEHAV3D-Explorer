@@ -40,6 +40,7 @@ class StepType(Enum):
     SC_REPORT = "report"
     DEATH_RERUN = "death_rerun"
     KILLING_GIFS = "killing_gifs"
+    EXTERNAL = "external"
 
     @property
     def label(self):
@@ -71,6 +72,7 @@ _LABELS = {
     StepType.SC_REPORT: "📄 Report",
     StepType.DEATH_RERUN: "🔄 Re-run Death",
     StepType.KILLING_GIFS: "🎞 Killing GIFs",
+    StepType.EXTERNAL: "▶ Started by hand",
 }
 
 #: Pipeline steps that can be limited to one cell type, and how they are then named.
@@ -120,6 +122,8 @@ class QueueStep(QueueItem):
     def display_label(self) -> str:
         step_type, params = self.step_type, self.params
         cell_type = params.get("cell_type")
+        if step_type == StepType.EXTERNAL:
+            return f"{step_type.label}: {params.get('desc', '')}"
         if step_type == StepType.SC_REPORT:
             return f"📄 {REPORTS[params['report']].label}: {cell_type}"
         if step_type in _ONE_TYPE_LABELS and cell_type:
