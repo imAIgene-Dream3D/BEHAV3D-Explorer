@@ -37,6 +37,7 @@ from qtpy.QtWidgets import (
 from qtpy.QtCore import Qt, QUrl
 from qtpy.QtGui import QDesktopServices
 
+from behav3d.core.queue_model import Artifact
 from behav3d.napari._background_runner import (
     BackgroundOperation,
     ProgressBarRow,
@@ -1186,6 +1187,60 @@ class PopulationDynamicsTab(QWidget):
     def _on_metadata_updated(self, *_):
         self._rebuild()
 
+    # ── what the processing queue will create ──────────────────────────
+    _queue_lookup = None
+
+    def set_queue_lookup(self, lookup) -> None:
+        """``lookup(Artifact) -> bool``, see ``ProcessingQueuePanel.will_produce``."""
+        self._queue_lookup = lookup
+
+    def _filtering_queued(self, ct: str) -> bool:
+        return bool(self._queue_lookup and self._queue_lookup(Artifact("filtered", ct)))
+
+    def refresh_queue_availability(self) -> None:
+        """Re-enable targets and buttons after the queue changed."""
+        for ct in self._target_checks:
+            self._apply_target_availability(ct)
+        self._refresh_interaction_availability()
+        self._refresh_button_states()
+        # Targets only: rebuilding the immune list would reset the user's choice.
+        unticked = {t for t, cb in self._inv_target_checks.items() if not cb.isChecked()}
+        self._rebuild_invasiveness_targets()
+        for target in unticked & set(self._inv_target_checks):
+            self._inv_target_checks[target].setChecked(False)
+
+    def _apply_target_availability(self, ct: str) -> None:
+        meta = self._target_meta.get(ct)
+        checkbox = self._target_checks.get(ct)
+        if meta is None or checkbox is None:
+            return
+        meta["filtered"] = meta["csv"].exists()  # a queued run may have made it
+        meta["dead_col"] = meta["filtered"] and _csv_has_column(meta["csv"], "dead")
+        meta["queued"] = not meta["filtered"] and self._filtering_queued(ct)
+        checkbox.setEnabled(meta["filtered"] or meta["queued"])
+        if meta["filtered"]:
+            parts = ["✅ filtered", "✅ dead-col" if meta["dead_col"] else "⚠ no dead column"]
+        elif meta["queued"]:
+            parts = ["⏳ filtering is queued"]
+        else:
+            parts = ["⚠ no filtered CSV (run Filtering)"]
+        meta["badge"].setText(" · ".join(parts))
+
+    def invasiveness_waits_for_queue(self) -> bool:
+        """True if filtering is still queued for a selected immune type."""
+        return any(self._filtering_queued(im) for im in self._selected_invasiveness_immune())
+
+    def invasiveness_queue_targets(self):
+        """Targets to store in a queued run.
+
+        ``[]`` means every target found when the step runs, ``None`` that
+        nothing is selected.
+        """
+        ticked = self._selected_invasiveness_targets()
+        if self.invasiveness_waits_for_queue() and len(ticked) == len(self._inv_target_checks):
+            return []
+        return ticked or None
+
     def _clear_layout(self, lay):
         while lay.count():
             item = lay.takeAt(0)
@@ -1250,17 +1305,9 @@ class PopulationDynamicsTab(QWidget):
                     "csv": csv,
                 }
                 cb = QCheckBox(ct)
-                cb.setEnabled(has_filtered)
                 cb.toggled.connect(lambda _checked, _ct=ct: self._on_target_toggled(_ct))
-                badge_parts = []
-                badge_parts.append(
-                    "✅ filtered" if has_filtered else "⚠ no filtered CSV (run Filtering)"
-                )
-                if has_filtered:
-                    badge_parts.append(
-                        "✅ dead-col" if has_dead_col else "⚠ no dead column"
-                    )
-                badge = QLabel(" · ".join(badge_parts))
+                badge = QLabel()
+                self._target_meta[ct]["badge"] = badge
                 badge.setStyleSheet("color: #aaa; font-size: 10px;")
                 row = QHBoxLayout()
                 row.addWidget(cb)
@@ -1275,6 +1322,7 @@ class PopulationDynamicsTab(QWidget):
                         "Filtering for this cell type first."
                     )
                 self._target_checks[ct] = cb
+                self._apply_target_availability(ct)
 
         # ---- Per-target read-only thresholds (inline info block) --
         params = (
@@ -1385,8 +1433,9 @@ class PopulationDynamicsTab(QWidget):
                 else:
                     contacts = set()
                 ok = ct in contacts
-                any_available = any_available or ok
-                parts.append(f"{tgt}: {'✅' if ok else '⚠'}")
+                queued = bool(meta.get("queued"))  # columns unknown until it runs
+                any_available = any_available or ok or queued
+                parts.append(f"{tgt}: {'✅' if ok else '⏳' if queued else '⚠'}")
             cb.setEnabled(any_available)
             if not any_available and cb.isChecked():
                 cb.blockSignals(True)
@@ -1408,18 +1457,24 @@ class PopulationDynamicsTab(QWidget):
             ct for ct in targets
             if self._target_meta.get(ct, {}).get("dead_col")
         ]
+        queued_targets = [
+            ct for ct in targets if self._target_meta.get(ct, {}).get("queued")
+        ]
         missing_dead_targets = [
-            ct for ct in targets if ct not in targets_with_dead
+            ct for ct in targets
+            if ct not in targets_with_dead and ct not in queued_targets
         ]
 
         # Step 1 — Death Dynamics requires both the dead channel in
         # metadata AND a ``dead`` column in the selected target's CSV.
         dd_ready_single = bool(targets_with_dead) and has_dead
         dd_ready_combined = (len(targets_with_dead) >= 2) and has_dead
+        # "Run" needs the data now; "+🛒" also accepts data the queue will make.
+        dd_queueable = len(targets_with_dead) + len(queued_targets) if has_dead else 0
         self.btn_run_dd_single.setEnabled(dd_ready_single)
-        self.btn_queue_dd_single.setEnabled(dd_ready_single)
+        self.btn_queue_dd_single.setEnabled(dd_queueable >= 1)
         self.btn_run_dd_combined.setEnabled(dd_ready_combined)
-        self.btn_queue_dd_combined.setEnabled(dd_ready_combined)
+        self.btn_queue_dd_combined.setEnabled(dd_queueable >= 2)
 
         # Disclaimer for missing death classification (only relevant when
         # the metadata says a dead channel is configured — otherwise the
@@ -1466,11 +1521,12 @@ class PopulationDynamicsTab(QWidget):
         # ``has_dead_data`` branches in
         # ``behav3d/analysis/interaction_analysis.py``.
         ia_ready_single = bool(targets) and bool(interactions)
-        self.btn_run_ia_single.setEnabled(ia_ready_single)
+        ia_ready_now = ia_ready_single and not queued_targets
+        self.btn_run_ia_single.setEnabled(ia_ready_now)
         self.btn_queue_ia_single.setEnabled(ia_ready_single)
         self.check_group_by_lc.setEnabled(ia_ready_single)
         ia_ready_overview = ia_ready_single
-        self.btn_run_ia_combined.setEnabled(ia_ready_overview)
+        self.btn_run_ia_combined.setEnabled(ia_ready_now)
         self.btn_queue_ia_combined.setEnabled(ia_ready_overview)
         for w in self._ia_overview_setting_widgets:
             w.setEnabled(ia_ready_overview)
@@ -1536,7 +1592,7 @@ class PopulationDynamicsTab(QWidget):
         # inputs (filtered CSV with 'dead' column, contact columns, …)
         # must already be on disk. Enabled only when at least one
         # analysis step is runnable right now.
-        run_all_ready = bool(targets) and (
+        run_all_ready = bool(targets) and not queued_targets and (
             bool(targets_with_dead) or bool(interactions)
         )
         self.btn_run_all.setEnabled(run_all_ready)
@@ -2280,8 +2336,9 @@ class PopulationDynamicsTab(QWidget):
         cts = list(cell_types)
         ints = list(interaction_cell_types)
         if not cts or not ints:
-            return
+            return False
         out_dir = str(Path(self.metadata_loader.output_dir).expanduser())
+        any_ok = False
         for ct in cts:
             csv = _filtered_csv(Path(out_dir), ct)
             if not csv.exists():
@@ -2308,11 +2365,13 @@ class PopulationDynamicsTab(QWidget):
                     group_by_line_condition=group_by_line_condition,
                 )
                 self._log(f"✅ Interaction Analysis complete for {ct}.")
+                any_ok = True
             except Exception as e:
                 traceback.print_exc()
                 self._log(f"❌ Interaction Analysis failed for {ct}: {e}")
                 if not interactive:
                     raise
+        return any_ok
 
     def run_multi_organoid_interaction_for(
         self,
@@ -2343,7 +2402,7 @@ class PopulationDynamicsTab(QWidget):
         cts = list(cell_types)
         ints = list(interaction_cell_types)
         if not cts or not ints:
-            return
+            return False
         if not _has_dead_channel(self.metadata_loader.metadata):
             self._log(
                 "ⓘ Running Interaction Overview without dead "
@@ -2378,7 +2437,7 @@ class PopulationDynamicsTab(QWidget):
                 f"⏭ Skipping Interaction Overview: no targets with "
                 f"usable data."
             )
-            return
+            return False
 
         try:
             self._log(
@@ -2397,11 +2456,13 @@ class PopulationDynamicsTab(QWidget):
                 show_plots=show_plots,
             )
             self._log("✅ Interaction Overview complete.")
+            return True
         except Exception as e:
             traceback.print_exc()
             self._log(f"❌ Interaction Overview failed: {e}")
             if not interactive:
                 raise
+            return False
 
     # ── Invasiveness Analysis (Step 3, immune-cell perspective) ─────────
     def _selected_invasiveness_immune(self) -> list[str]:
@@ -2466,6 +2527,15 @@ class PopulationDynamicsTab(QWidget):
             for t in tg:
                 if t not in targets:
                     targets.append(t)
+        if not targets and self.invasiveness_waits_for_queue():
+            note = QLabel("⏳ Filtering is queued. All targets found then will be analysed.")
+            note.setWordWrap(True)
+            note.setStyleSheet("color: #888; font-style: italic;")
+            self.inv_targets_lay.addWidget(note)
+            self.btn_run_inv.setEnabled(False)
+            self.btn_queue_inv.setEnabled(True)
+            self._update_view_buttons()
+            return
         if not targets:
             msg = QLabel(
                 f"⚠ No invasiveness columns for: {', '.join(missing or immune_list)}. "
@@ -2487,6 +2557,11 @@ class PopulationDynamicsTab(QWidget):
             )
             self.inv_targets_lay.addWidget(cb)
             self._inv_target_checks[t] = cb
+        if self.invasiveness_waits_for_queue():
+            note = QLabel("⏳ Filtering is queued. With all boxes ticked, new targets are included too.")
+            note.setWordWrap(True)
+            note.setStyleSheet("color: #888; font-style: italic;")
+            self.inv_targets_lay.addWidget(note)
         self._refresh_invasiveness_buttons()
 
     def _refresh_invasiveness_buttons(self):
@@ -2708,13 +2783,6 @@ class AnalysisTab(QWidget):
 
         self.inner_tabs = QTabWidget()
         self.splitter.addWidget(self.inner_tabs)
-        # Entering another analysis page triggers reloads / scans; refuse the switch
-        # while background work is running.
-        from behav3d.napari._background_runner import install_busy_guard
-
-        self._inner_tabs_busy_guard = install_busy_guard(
-            self.inner_tabs, owner=self, what="switching analysis pages"
-        )
 
         self.feature_backprojection_tab = FeatureBackprojectionTab(
             viewer=viewer, metadata_loader=metadata_loader, parent=self

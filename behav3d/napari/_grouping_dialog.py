@@ -47,6 +47,7 @@ from behav3d.analysis.grouping import (
     remove_cell_type_group,
     validate_group_name,
 )
+from behav3d.napari._background_runner import warn_if_busy
 from behav3d.core.qt_help import HelpButton
 from behav3d.napari._background_runner import BackgroundOperation, ProgressBarRow, ThreadSafeLogger
 
@@ -354,6 +355,8 @@ class GroupBuilderDialog(QDialog):
 
     # ── Action: create ───────────────────────────────────────────────
     def _on_create_clicked(self):
+        if warn_if_busy(self, "creating a group"):
+            return
         try:
             group_name = self.name_edit.text().strip()
             existing_groups = list_cell_type_groups(self._params())
@@ -542,6 +545,8 @@ class GroupBuilderDialog(QDialog):
     # ── Action: build tracked segments (existing group) ──────────────
     def _on_build_tracked_clicked(self):
         """Build/rebuild tracked segments for the single selected existing group."""
+        if warn_if_busy(self, "building tracked segments"):
+            return
         try:
             selected = [s for s in self._selected_cell_types() if s in self._existing_group_ids()]
             if len(selected) != 1:
@@ -567,6 +572,8 @@ class GroupBuilderDialog(QDialog):
     # ── Action: remove ────────────────────────────────────────────────
     def _on_remove_clicked(self):
         """Remove the single selected group from ``cell_type_groups``."""
+        if warn_if_busy(self, "removing a group"):
+            return
         try:
             selected = [s for s in self._selected_cell_types() if s in self._existing_group_ids()]
             if len(selected) != 1:

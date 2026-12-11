@@ -53,6 +53,7 @@ from behav3d.napari._btrack_panel import (
     collect_btrack_params,
 )
 from behav3d.core.qt_help import reset_scroll_on_page_change
+from behav3d.napari._queue_job import make_cart_button, offer_queue
 from behav3d.napari._background_runner import (
     BackgroundOperation,
     ProgressBarRow,
@@ -1092,13 +1093,20 @@ class CellTypeTrackingPanel(QWidget):
             "border-radius: 4px; padding: 6px;"
         )
         self.btn_run.clicked.connect(self._on_run_clicked)
-        layout.addWidget(self.btn_run)
+        self.btn_queue_run = make_cart_button()
+        run_row = QHBoxLayout()
+        run_row.addWidget(self.btn_run, 1)
+        run_row.addWidget(self.btn_queue_run)
+        offer_queue(self.btn_run, self.btn_queue_run)
+        layout.addLayout(run_row)
+        self.btn_queue_run.hide()  # shown by the tab for cell types tracked on their own
 
         # Disable run button for coming-soon methods (only Import tracking)
         def _on_method_idx_changed(idx):
             key = _METHOD_ORDER[idx] if 0 <= idx < len(_METHOD_ORDER) else None
             is_coming_soon = key == "import"
             self.btn_run.setEnabled(not is_coming_soon)
+            self.btn_queue_run.setEnabled(not is_coming_soon)
             if is_coming_soon:
                 self.btn_run.setToolTip("Import tracking uses the buttons on the import page above (Convert / Import / Process All Samples).")
             else:
@@ -1992,6 +2000,7 @@ class MulticolorTrackingPanel(QWidget):
 class TrackingTab(QWidget):
     # Signal emitted when tracking is completed
     tracking_completed = Signal()
+    queue_cell_type_requested = Signal(str)
 
     def __init__(self, viewer, metadata_loader, parent=None):
         super().__init__(parent)
@@ -2115,38 +2124,7 @@ class TrackingTab(QWidget):
 
     # ------------------------------------------------------------------
     def request_tab_exit(self) -> bool:
-        """Block tab switching while a background tracking run is in flight."""
-        from qtpy.QtWidgets import QMessageBox
-
-        if self._bg.is_running():
-            QMessageBox.information(
-                self,
-                "Operation in progress",
-                "A tracking run is still in progress. Please wait for it "
-                "to finish before switching tabs.",
-            )
-            return False
-        for panel in list(self.panels.values()) + list(self._multicolor_panels.values()):
-            bg = getattr(panel, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A tracking run is still in progress. Please wait for "
-                    "it to finish before switching tabs.",
-                )
-                return False
-        all_org = getattr(self, "_all_organoids_panel", None)
-        if all_org is not None:
-            bg = getattr(all_org, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A tracking run is still in progress. Please wait for "
-                    "it to finish before switching tabs.",
-                )
-                return False
+        """Leaving is allowed: running jobs carry on in the background."""
         return True
 
     def _detect_cell_types(self):
@@ -2310,6 +2288,7 @@ class TrackingTab(QWidget):
             )
             self._multicolor_panels[base] = panel
             self.cell_tabs.addTab(panel, f"🟡 {base.capitalize()} (multicolor)")
+        self._offer_queueing_panels()
 
     # ------------------------------------------------------------------
     def _on_all_organoids_toggled(self, checked):
@@ -2361,8 +2340,30 @@ class TrackingTab(QWidget):
             members[ALL_ORGANOIDS] = list(self._organoid_types)
         return members
 
+    def _offer_queueing_panels(self):
+        for ct, panel in self.panels.items():
+            panel.btn_queue_run.show()
+            panel.btn_queue_run.clicked.connect(
+                lambda _=False, c=ct: self.queue_cell_type_requested.emit(c))
+
+    def collect_run_params(self) -> dict:
+        """Save and snapshot every panel's settings (GUI thread only)."""
+        for panel in self.panels.values():
+            panel._persist()
+        for mc_panel in self._multicolor_panels.values():
+            mc_panel._persist()
+        return {
+            "panel_params": {
+                ct: panel.collect_runtime_params() for ct, panel in self.panels.items()
+            },
+            "mc_params": {
+                base: mc_panel._inner_panel.collect_runtime_params()
+                for base, mc_panel in self._multicolor_panels.items()
+            },
+        }
+
     def run_batch_tracking(self, interactive=True, skip_existing=False, block=True,
-                           extra_callbacks=None, plan=None):
+                           extra_callbacks=None, plan=None, run_params=None):
         """Sequential run for all configured cell type panels.
 
         When ``interactive=False``, skips overwrite and visualization
@@ -2393,11 +2394,19 @@ class TrackingTab(QWidget):
         ):
             return
 
-        all_organoids_mode = self._all_organoids_panel is not None
+        only = (run_params or {}).get("only")  # a queued run for one cell type
+        if only and only not in self.panels:
+            self._log(f"⚠️ {only} is no longer tracked on its own.")
+            fire_extra_callback(extra_callbacks, "on_failed",
+                                f"{only} is no longer tracked on its own.")
+            return
+        all_organoids_mode = self._all_organoids_panel is not None and not only
+        multicolor = {} if only else self._multicolor_panels
+        panels = {ct: p for ct, p in self.panels.items() if not only or ct == only}
         total = (
-            len(self.panels)
+            len(panels)
             + (len(self._organoid_types) if all_organoids_mode else 0)
-            + len(self._multicolor_panels)
+            + len(multicolor)
         )
         self._log(f"Starting batch tracking for {total} cell types...")
         if all_organoids_mode:
@@ -2434,21 +2443,13 @@ class TrackingTab(QWidget):
                         fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                         return
 
-        # Persist all panel params before starting so config is saved even if an error occurs
-        for ct, panel in self.panels.items():
-            panel._persist()
-        for base, mc_panel in self._multicolor_panels.items():
-            mc_panel._persist()
-
-        # Snapshot every panel's Qt widget state so the worker thread
-        # never has to read from Qt (only safe to read widgets here).
-        panel_params: dict[str, dict] = {
-            ct: panel.collect_runtime_params() for ct, panel in self.panels.items()
-        }
-        mc_params: dict[str, dict] = {
-            base: mc_panel._inner_panel.collect_runtime_params()
-            for base, mc_panel in self._multicolor_panels.items()
-        }
+        # Persist and snapshot every panel's Qt widget state so the worker thread
+        # never has to read from Qt. The queue passes the snapshot it took when
+        # the step was added.
+        if run_params is None:
+            run_params = self.collect_run_params()
+        panel_params: dict[str, dict] = run_params["panel_params"]
+        mc_params: dict[str, dict] = run_params["mc_params"]
 
         # Cell-type-level progress: one "step" per cell-type panel.  We
         # scale each step into 100 sub-units so the activity dock can
@@ -2518,7 +2519,7 @@ class TrackingTab(QWidget):
                     steps_done[0] += len(self._organoid_types)
 
             # ── Per-cell-type tracking ──────────────────────────────
-            for i, (ct, panel) in enumerate(self.panels.items(), 1):
+            for i, (ct, panel) in enumerate(panels.items(), 1):
                 if ct in organoids_done:
                     continue
                 if not plan.for_cell_type(ct).any_work():
@@ -2552,7 +2553,7 @@ class TrackingTab(QWidget):
                 steps_done[0] += 1
 
             # ── Multicolor groups (track channels + auto-merge) ───────
-            for base, mc_panel in self._multicolor_panels.items():
+            for base, mc_panel in multicolor.items():
                 merged_name = f"{base}_merged"
                 print(f"\n▶ [{steps_done[0] + 1}/{total}] Multicolor tracking: {base} "
                       f"({len(mc_panel.channel_types)} channels + merge)…",

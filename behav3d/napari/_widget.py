@@ -7,6 +7,7 @@ from qtpy.QtCore import Qt, QSize, QEvent, QThread, QTimer
 from qtpy.QtGui import QIcon
 import logging
 import os
+import traceback
 import napari
 
 from behav3d.napari._background_runner import (
@@ -14,9 +15,10 @@ from behav3d.napari._background_runner import (
     background_work_descriptions,
     busy_notifier,
     informational_work_descriptions,
-    install_busy_guard,
 )
 from behav3d.napari._queue import ProcessingQueuePanel, StepType
+from behav3d.core.qt_help import set_scroll_content_enabled
+from behav3d.napari._queue_job import CONTACT_REPORTS, offer_queue, set_queue_offer
 from behav3d.napari._global_workers import GlobalWorkersController
 from behav3d.napari._dock_fit import fit_dock_title_bar
 from behav3d.napari._preview_dims import close_backprojection_legend_docks
@@ -258,7 +260,6 @@ class BEHAV3DWidget(QWidget):
         layout.addWidget(self.tabs, stretch=1)
         # Refuse user-initiated tab switches (click / wheel / arrow keys) while
         # background work runs; programmatic switches are unaffected.
-        self._tab_switch_guard = install_busy_guard(self.tabs, owner=self, what="switching tabs")
 
         # --- Tab 1: Data Preparation (metadata + dim order + zarr) --------
         from behav3d.napari._data_preparation import DataPreparationTab
@@ -338,6 +339,23 @@ class BEHAV3DWidget(QWidget):
             lambda: self.queue_panel.add_step(StepType.FILTER)
         )
 
+        # One cell type at a time, plus death re-run and killing GIFs
+        for tab, step_type in (
+            (self.tracking_tab, StepType.TRACK),
+            (self.feature_extraction_tab, StepType.FEATURE_EXTRACT),
+            (self.filtering_tab, StepType.FILTER),
+        ):
+            tab.queue_cell_type_requested.connect(
+                lambda ct, s=step_type: self.queue_panel.add_step(s, params={"cell_type": ct}))
+        self.feature_extraction_tab.queue_death_requested.connect(
+            lambda ct: self.queue_panel.add_step(StepType.DEATH_RERUN, params={"cell_type": ct}))
+        self.feature_extraction_tab.queue_gifs_requested.connect(
+            lambda: self.queue_panel.add_step(StepType.KILLING_GIFS))
+
+        self._offer_queue_on_run_buttons()
+        self.queue_panel.queue_changed.connect(self._lock_data_preparation)
+        self.data_prep_tab.before_metadata_refresh = self._save_open_settings
+
         # Population Dynamics tab +🛒 buttons (Death Dynamics + Interaction)
         dd = self.analysis_tab.population_dynamics_tab
         dd.btn_queue_dd_single.clicked.connect(self._add_death_dynamics_to_queue)
@@ -352,15 +370,34 @@ class BEHAV3DWidget(QWidget):
         sc.state_tab.btn_queue_state_cluster.clicked.connect(
             lambda: self._add_sc_step_to_queue(StepType.SC_STATE_CLUSTER)
         )
-        sc.state_tab.btn_queue_train_state.clicked.connect(
-            lambda: self._add_sc_step_to_queue(StepType.SC_TRAIN_STATE)
-        )
-        sc.state_tab.btn_queue_apply_state.clicked.connect(
-            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_STATE)
-        )
         sc.track_tab.btn_queue_track_cluster.clicked.connect(
             lambda: self._add_sc_step_to_queue(StepType.SC_TRACK_CLUSTER)
         )
+        sc.state_tab.btn_queue_apply_hmm.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_HMM)
+        )
+        sc.track_tab.btn_queue_train_track.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_TRAIN_TRACK)
+        )
+        sc.track_tab.btn_queue_apply_track.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_TRACK, source="apply")
+        )
+        sc.track_tab.btn_queue_apply_pretrained.clicked.connect(
+            lambda: self._add_sc_step_to_queue(StepType.SC_APPLY_TRACK, source="pretrained")
+        )
+
+        for tab in (sc.state_tab, sc.track_tab):
+            for report, cart in tab.report_cart_buttons.items():
+                cart.clicked.connect(
+                    lambda _=False, r=report: self._add_sc_step_to_queue(
+                        StepType.SC_REPORT, report=r)
+                )
+        sc.track_tab.btn_queue_all_contact.clicked.connect(self._add_contact_reports_to_queue)
+
+        # Let the tabs offer steps whose input an earlier queued step creates.
+        for tab in (sc.state_tab, sc.track_tab, dd):
+            tab.set_queue_lookup(self.queue_panel.will_produce)
+        self.queue_panel.queue_changed.connect(self._on_queue_changed, Qt.QueuedConnection)
 
         # Cellpose +🛒 button
         cp = self.segmentation_tab.cellpose_page
@@ -784,8 +821,8 @@ class BEHAV3DWidget(QWidget):
     def _add_invasiveness_to_queue(self):
         dd = self.analysis_tab.population_dynamics_tab
         immune_list = dd._selected_invasiveness_immune()
-        targets = dd._selected_invasiveness_targets()
-        if not immune_list or not targets:
+        targets = dd.invasiveness_queue_targets()  # [] = all, decided at run time
+        if not immune_list or targets is None:
             from qtpy.QtWidgets import QMessageBox
             QMessageBox.warning(
                 self, "Cannot Add to Queue",
@@ -884,8 +921,8 @@ class BEHAV3DWidget(QWidget):
         # Invasiveness (immune-cell perspective) uses its own selectors,
         # independent of the target/interaction pickers above.
         inv_immune = dd._selected_invasiveness_immune()
-        inv_targets = dd._selected_invasiveness_targets()
-        if inv_immune and inv_targets:
+        inv_targets = dd.invasiveness_queue_targets()
+        if inv_immune and inv_targets is not None:
             self.queue_panel.add_step(
                 StepType.INVASIVENESS,
                 params={
@@ -912,8 +949,99 @@ class BEHAV3DWidget(QWidget):
                 "one interaction cell type."
             )
 
+    def _lock_data_preparation(self):
+        """Project files and folders must not change while the queue has work."""
+        running = self.queue_panel.engine.running
+        set_scroll_content_enabled(self.data_prep_tab, not running)
+        self.data_prep_tab.setToolTip(
+            "Locked while the processing queue runs." if running else "")
+
+    def _save_open_settings(self):
+        """A metadata refresh rebuilds the panels: keep what is typed in them."""
+        try:
+            tracking = self.tracking_tab
+            for panel in (*tracking.panels.values(), *tracking._multicolor_panels.values()):
+                panel._persist()
+            self.feature_extraction_tab.collect_run_params()
+            for panel in self.filtering_tab.panels.values():
+                panel._persist()
+        except Exception:
+            traceback.print_exc()
+
+    def _offer_queue_on_run_buttons(self):
+        """While something runs, Run buttons offer to queue their step."""
+        set_queue_offer(self.queue_panel.add_from_notice)
+        seg = self.segmentation_tab
+        dd = self.analysis_tab.population_dynamics_tab
+        sc = self.analysis_tab.single_cell_tab
+        pairs = (
+            (seg.pixel_classifier_page, "btn_run_segmentation", "btn_queue_segment"),
+            (seg.cellpose_page, "btn_run_cellpose", "btn_queue_cellpose"),
+            (seg.cellpose_page, "btn_run_otsu", "btn_queue_otsu"),
+            (seg.cellpose_sam_page, "btn_run", "btn_queue_cellpose_sam"),
+            (seg.apoc_page, "btn_run_segmentation", "btn_queue_apoc_segment"),
+            (seg.convpaint_page, "btn_run_segmentation", "btn_queue_segment"),
+            (self.tracking_tab, "btn_run_batch", "btn_queue_track"),
+            (self.feature_extraction_tab, "btn_run_batch", "btn_queue_feature"),
+            (self.filtering_tab, "btn_run_batch", "btn_queue_filter"),
+            (dd, "btn_run_dd_single", "btn_queue_dd_single"),
+            (dd, "btn_run_dd_combined", "btn_queue_dd_combined"),
+            (dd, "btn_run_ia_single", "btn_queue_ia_single"),
+            (dd, "btn_run_ia_combined", "btn_queue_ia_combined"),
+            (dd, "btn_run_inv", "btn_queue_inv"),
+            (dd, "btn_run_all", "btn_queue_all"),
+            (sc.state_tab, "btn_run_state", "btn_queue_state_cluster"),
+            (sc.state_tab, "btn_apply_hmm", "btn_queue_apply_hmm"),
+            (sc.track_tab, "btn_run_track", "btn_queue_track_cluster"),
+            (sc.track_tab, "btn_train_track", "btn_queue_train_track"),
+            (sc.track_tab, "btn_apply_track", "btn_queue_apply_track"),
+            (sc.track_tab, "btn_run_apply_pretrained", "btn_queue_apply_pretrained"),
+            (sc.track_tab, "btn_run_all_contact", "btn_queue_all_contact"),
+        )
+        for owner, run, cart in pairs:
+            if hasattr(owner, run) and hasattr(owner, cart):
+                offer_queue(getattr(owner, run), getattr(owner, cart))
+            else:
+                print(f"[BEHAV3D] No queue offer for {type(owner).__name__}.{run}")
+
     # ── Single Cell queue helpers ───────────────────────────────────────
-    def _add_sc_step_to_queue(self, step_type):
+    def _add_contact_reports_to_queue(self):
+        """One queue row per contact report; those lacking a choice are skipped."""
+        sc = self.analysis_tab.single_cell_tab
+        ct = sc.cell_type_combo.currentText()
+        if not ct:
+            return
+        jobs = {}
+        for report in CONTACT_REPORTS:
+            # With chain_next the handler logs why it cannot run instead of asking.
+            job = sc.track_tab.collect_report(report, chain_next=lambda: None)
+            if job is not None:
+                jobs[report] = job
+        if not jobs:
+            self.queue_panel._inform(
+                "Nothing to Queue", "No contact report can run with these settings (see the log).")
+        for report, job in jobs.items():
+            if not self.queue_panel.add_step(
+                    StepType.SC_REPORT, params={"cell_type": ct, "report": report, "job": job}):
+                break
+
+    def _on_queue_changed(self):
+        """Refresh what can be queued; a running queue is left alone."""
+        if self.queue_panel.engine.running:
+            return
+        sc = self.analysis_tab.single_cell_tab
+        for refresh in (
+            sc.state_tab._check_prerequisites,
+            sc.track_tab._check_prerequisites,
+            self.analysis_tab.population_dynamics_tab.refresh_queue_availability,
+            self.feature_extraction_tab.refresh_queue_availability,
+        ):
+            try:
+                refresh()
+            except Exception:
+                traceback.print_exc()
+
+    def _add_sc_step_to_queue(self, step_type, **extra):
         """Add a single-cell analysis step to the queue, tagging the
         currently selected cell type in the SingleCellTab."""
         try:
@@ -922,7 +1050,7 @@ class BEHAV3DWidget(QWidget):
         except Exception:
             ct = ""
         params = {"cell_type": ct} if ct else {}
-        self.queue_panel.add_step(step_type, params=params)
+        self.queue_panel.add_step(step_type, params={**params, **extra})
 
     def _on_tab_changed(self, index):
         """Intercept tab switches to handle exit warnings and missing output dir."""

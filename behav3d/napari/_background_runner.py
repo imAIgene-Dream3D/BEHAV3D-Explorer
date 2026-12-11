@@ -87,6 +87,21 @@ __all__ = [
 ]
 
 
+def guarded(on_done, on_failed):
+    """Report an exception in a completion handler instead of losing it.
+
+    A queued step waits for a callback, so a handler that raises would leave the
+    queue running for ever.
+    """
+    def _run(result):
+        try:
+            on_done(result)
+        except Exception as exc:
+            traceback.print_exc()
+            on_failed(str(exc))
+    return _run
+
+
 def fire_extra_callback(extra_callbacks, key: str, *args) -> None:
     """Best-effort fire of ``extra_callbacks[key](*args)``.
 
@@ -175,6 +190,14 @@ def _emit_busy_changed() -> None:
         busy_notifier().changed.emit()
     except Exception:
         pass
+
+
+_failure_count = 0
+
+
+def failure_count() -> int:
+    """How many operations have failed so far (silent ones not counted)."""
+    return _failure_count
 
 
 def set_queue_active(active: bool) -> None:
@@ -1353,9 +1376,12 @@ class BackgroundOperation(QObject):
 
     # ------------------------------------------------------------------
     def _on_failed(self, error: str) -> None:
+        global _failure_count
         st = self._state
         if st is None:
             return
+        if not self.silent:
+            _failure_count += 1
         self._cleanup_ui()
         st.pending_result = (False, error)
 

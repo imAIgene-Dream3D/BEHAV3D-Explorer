@@ -36,6 +36,7 @@ from behav3d.napari._results_panel import (
     ResultsPanel,
     notify_results_changed,
 )
+from behav3d.napari._queue_job import make_cart_button, offer_queue
 from behav3d.napari._background_runner import (
     BackgroundOperation,
     ProgressBarRow,
@@ -462,7 +463,12 @@ class CellTypeFilterPanel(QWidget):
         # ``interactive=True`` default of ``_on_run_clicked``; wrap in a lambda
         # so the overwrite prompt is not silently skipped on button presses.
         self.btn_run.clicked.connect(lambda: self._on_run_clicked(interactive=True))
-        layout.addWidget(self.btn_run)
+        self.btn_queue_run = make_cart_button()
+        run_row = QHBoxLayout()
+        run_row.addWidget(self.btn_run, 1)
+        run_row.addWidget(self.btn_queue_run)
+        offer_queue(self.btn_run, self.btn_queue_run)
+        layout.addLayout(run_row)
 
         layout.addStretch()
 
@@ -814,6 +820,7 @@ class FilteringTab(QWidget):
     # route every log message through this queue-connected signal so the
     # actual ``QTextEdit.append`` always runs on the GUI thread.
     _log_message = Signal(str)
+    queue_cell_type_requested = Signal(str)
 
     def __init__(self, viewer=None, metadata_loader=None, parent=None):
         super().__init__(parent)
@@ -948,27 +955,7 @@ class FilteringTab(QWidget):
         self._rebuild_tabs()
 
     def request_tab_exit(self) -> bool:
-        """Block tab switching while a background filtering run is in flight."""
-        from qtpy.QtWidgets import QMessageBox
-
-        if self._bg.is_running():
-            QMessageBox.information(
-                self,
-                "Operation in progress",
-                "A filtering run is still in progress. Please wait for "
-                "it to finish before switching tabs.",
-            )
-            return False
-        for panel in self.panels.values():
-            bg = getattr(panel, "_bg", None)
-            if bg is not None and bg.is_running():
-                QMessageBox.information(
-                    self,
-                    "Operation in progress",
-                    "A filtering run is still in progress. Please wait "
-                    "for it to finish before switching tabs.",
-                )
-                return False
+        """Leaving is allowed: running jobs carry on in the background."""
         return True
 
     def _detect_cell_types(self):
@@ -1081,6 +1068,8 @@ class FilteringTab(QWidget):
         )
         self.panels[ct] = panel
         panel.filtering_tab = self
+        panel.btn_queue_run.clicked.connect(
+            lambda _=False, c=ct: self.queue_cell_type_requested.emit(c))
 
         # Keep the global window in lockstep across tabs. Wired here rather
         # than in the panel because _rebuild_tabs tears down and recreates
@@ -1106,8 +1095,24 @@ class FilteringTab(QWidget):
         """User-triggered batch run — asynchronous."""
         self.run_batch_filtering(interactive=True, block=False)
 
+    def collect_run_params(self):
+        """Save and snapshot every panel's settings (GUI thread only).
+
+        Returns ``None`` when the timepoint window is invalid.
+        """
+        if not self.panels:
+            return {"panel_params": {}}
+        # The window is global, so one panel's copy speaks for all of them.
+        if not next(iter(self.panels.values()))._validate_time_range():
+            return None
+        panel_params = {}
+        for ct, panel in self.panels.items():
+            panel._persist()
+            panel_params[ct] = panel.collect_runtime_params()
+        return {"panel_params": panel_params}
+
     def run_batch_filtering(self, interactive=True, skip_existing=False, block=False,
-                            extra_callbacks=None, plan=None):
+                            extra_callbacks=None, plan=None, run_params=None):
         """Run filtering for all cell types sequentially.
 
         ``block=False`` (default) runs in a background worker thread with a
@@ -1135,13 +1140,18 @@ class FilteringTab(QWidget):
         ):
             return
 
-        # The window is global, so one panel's copy speaks for all of them.
-        first_panel = next(iter(self.panels.values()))
-        if not first_panel._validate_time_range():
-            fire_extra_callback(extra_callbacks, "on_failed", "invalid timepoint range")
-            return
+        if run_params is None:
+            run_params = self.collect_run_params()
+            if run_params is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "invalid timepoint range")
+                return
 
-        total = len(self.panels)
+        only = run_params.get("only")  # a queued run for one cell type
+        if only and only not in self.panels:
+            self._log(f"⚠️ There is no {only} panel any more.")
+            fire_extra_callback(extra_callbacks, "on_failed", f"There is no {only} panel any more.")
+            return
+        total = len(run_params["panel_params"])
         self._log(f"Starting batch filtering for {total} cell types…")
 
         print(f"\n{'='*60}", file=sys.stderr)
@@ -1173,13 +1183,10 @@ class FilteringTab(QWidget):
                         fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                         return
 
-        # Persist + snapshot every panel's Qt widget state on the Qt
-        # thread — the worker must not read widgets.
-        panel_params: dict[str, dict] = {}
-        panels_snapshot = list(self.panels.items())
-        for ct, panel in panels_snapshot:
-            panel._persist()
-            panel_params[ct] = panel.collect_runtime_params()
+        panel_params: dict[str, dict] = run_params["panel_params"]
+        panels_snapshot = [
+            (ct, panel) for ct, panel in self.panels.items() if ct in panel_params
+        ]
 
         def _do_batch(progress_cb=None):
             for i, (ct, panel) in enumerate(panels_snapshot):

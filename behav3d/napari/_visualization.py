@@ -1045,7 +1045,8 @@ class VisualizationTab(QWidget):
 
     def _on_edit_toggle(self, checked: bool) -> None:
         if checked:
-            if not self._open_editor():
+            from behav3d.napari._background_runner import warn_if_busy
+            if warn_if_busy(self, "editing segments") or not self._open_editor():
                 # Failed to open — revert.
                 self.edit_toggle_btn.blockSignals(True)
                 self.edit_toggle_btn.setChecked(False)

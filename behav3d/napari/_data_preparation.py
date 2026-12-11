@@ -13,6 +13,7 @@ functions — no logic duplication.
 """
 from __future__ import annotations
 
+import re
 import os
 import shutil
 import threading
@@ -157,6 +158,24 @@ def _compute_dim_order_data(metadata: pd.DataFrame, progress_callback=None):
                         pass
         data.append((sample, shape_str, detected_order))
     return data
+
+
+class _WrappingLabel(QLabel):
+    """A message label that also wraps inside long file paths and names.
+
+    Word wrap only breaks at spaces, so one long path would widen the whole
+    plugin. The tooltip keeps the text unchanged.
+    """
+
+    _BREAK_AFTER = re.compile(r"([\\/_\-.])")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWordWrap(True)
+
+    def setText(self, text: str) -> None:  # noqa: N802 (Qt API)
+        super().setText(self._BREAK_AFTER.sub("\\1\u200b", text))
+        self.setToolTip(text)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -480,13 +499,19 @@ class DataPreparationTab(QWidget):
         self._layout.addWidget(grp)
 
     def _browse_output_dir(self):
+        if warn_if_busy(self, "changing the output folder"):
+            return
         d = QFileDialog.getExistingDirectory(self, "Select Output Directory")
         if d:
             self.output_dir_edit.setText(d)
             self.output_dir = d
 
     def _on_output_dir_edited(self):
-        self.output_dir = self.output_dir_edit.text().strip()
+        new = self.output_dir_edit.text().strip()
+        if new != (self.output_dir or "") and warn_if_busy(self, "changing the output folder"):
+            self.output_dir_edit.setText(self.output_dir or "")
+            return
+        self.output_dir = new
 
     # ══════════════════════════════════════════════════════════════════════
     # Section 2 – Metadata Builder
@@ -1321,6 +1346,8 @@ class DataPreparationTab(QWidget):
         return order, n_channels_per_base
 
     def _on_save_metadata(self):
+        if warn_if_busy(self, "saving metadata"):
+            return
         # If button is in "Edit" state, prompt the user just like toggling the groupbox
         if self.btn_save_metadata.text() == "Edit Metadata CSV":
             msg = QMessageBox(self)
@@ -1491,8 +1518,7 @@ class DataPreparationTab(QWidget):
         self.btn_load_metadata.clicked.connect(self._on_load_metadata)
         lay.addWidget(self.btn_load_metadata)
 
-        self.metadata_info_label = QLabel("")
-        self.metadata_info_label.setWordWrap(True)
+        self.metadata_info_label = _WrappingLabel()
         lay.addWidget(self.metadata_info_label)
 
         self._layout.addWidget(grp)
@@ -1579,6 +1605,9 @@ class DataPreparationTab(QWidget):
         # Emit signal for other tabs
         self.metadata_loaded.emit(self.metadata)
 
+    #: Set by the main widget; saves unsaved panel settings before a refresh.
+    before_metadata_refresh = None
+
     def refresh_metadata_after_processing(self, context: str = "processing") -> bool:
         """Reload metadata.csv from disk and re-broadcast it to every tab.
 
@@ -1598,6 +1627,8 @@ class DataPreparationTab(QWidget):
             self._log(f"⚠️ Metadata file not found after {context} — cannot refresh.")
             return False
 
+        if self.before_metadata_refresh is not None:
+            self.before_metadata_refresh()
         try:
             # Reload metadata from disk
             self.metadata = load_behav3d_metadata(csv_path)
@@ -1781,6 +1812,8 @@ class DataPreparationTab(QWidget):
         self._recompute_sample_t_counts_from_table()
 
     def _save_dim_order(self):
+        if warn_if_busy(self, "saving the dimension order"):
+            return
         if self.metadata is None:
             return
 

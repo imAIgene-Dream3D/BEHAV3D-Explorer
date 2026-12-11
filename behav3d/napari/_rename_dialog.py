@@ -10,7 +10,6 @@ classification steps.  Three modes share a single implementation:
 - ``"full"``       — rename clusters produced by crossing the intrinsic
                      state with binary group values, e.g. organoid contact
                      (obs column ``full_behavioral_state``).
-                     Adds checkbox selection + combine-to-one-label feature.
 - ``"track"``      — rename DTW trajectory clusters
                      (obs column ``behavioral_trajectory_cluster`` or
                      ``dtaidistance_cluster``, whichever is present)
@@ -22,7 +21,9 @@ fallback (see ``_read_state_col()``); saving upgrades them to the
 canonical column name.
 
 All modes:
-  • Save   → applies ``relabel_cluster_ids()`` in-place on the adata,
+  • Tick rows and "Combine" to give them one name and one color. Rows with the
+    same new name always share a color.
+  • Save  → applies ``relabel_cluster_ids()`` in-place on the adata,
              writes the adata to disk, emits ``clusters_renamed`` signal.
   • Discard → ``reject()`` — no side effects.
 """
@@ -32,6 +33,7 @@ import traceback
 from pathlib import Path
 from typing import Dict, Optional
 
+import numpy as np
 import pandas as pd
 from qtpy.QtCore import Qt, QMimeData, Signal
 from qtpy.QtGui import QColor, QDrag
@@ -63,6 +65,7 @@ from behav3d.core.state_columns import (
     resolve_full_state_col,
     resolve_intrinsic_state_col,
 )
+from behav3d.napari._rename_combine_bar import CombineBar, set_swatch_color, swatch_color
 from behav3d.analysis.behavior.state.utils import (
     _apply_state_order,
     _get_classification_state_order,
@@ -197,15 +200,17 @@ class RenameClusterDialog(QDialog):
         ),
         "full": (
             "Rename clusters that combine the primary state with binary "
-            "context labels (e.g. organoid contact = 0 or 1).  "
-            "Use <b>Combine selected →</b> to merge multiple clusters into "
-            "one label before saving."
+            "context labels (e.g. organoid contact = 0 or 1)."
         ),
         "track": (
             "Assign meaningful names to each trajectory cluster "
             "(derived from each track's state or feature sequence)."
         ),
     }
+    _COMBINE_HINT = (
+        "  Tick clusters and use <b>Combine selected →</b> to merge them into "
+        "one label before saving."
+    )
     _OBS_COLS = {
         "intrinsic": INTRINSIC_STATE_COL,
         "full":      FULL_STATE_COL,
@@ -233,8 +238,11 @@ class RenameClusterDialog(QDialog):
         self.persist_pending = False
 
         self._name_edits: Dict[str, QLineEdit] = {}
-        self._select_checks: Dict[str, QCheckBox] = {}  # full mode only
+        self._select_checks: Dict[str, QCheckBox] = {}
+        self._tick_order: list = []  # ticked rows, first ticked first
         self._color_buttons: Dict[str, QPushButton] = {}
+        self._settled_names: Dict[str, str] = {}  # last new name seen per row
+        self._colors_before_group: Dict[str, str] = {}
         self._row_order: list = []
         self._row_widgets: Dict[str, QWidget] = {}
 
@@ -262,7 +270,7 @@ class RenameClusterDialog(QDialog):
         title_lbl.setWordWrap(True)
         outer.addWidget(title_lbl)
 
-        sub_lbl = QLabel(self._SUBTITLES[self._mode])
+        sub_lbl = QLabel(self._SUBTITLES[self._mode] + self._COMBINE_HINT)
         sub_lbl.setStyleSheet("font-size: 11px; color: #999;")
         sub_lbl.setWordWrap(True)
         outer.addWidget(sub_lbl)
@@ -282,11 +290,10 @@ class RenameClusterDialog(QDialog):
         # Column header
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
-        if self._mode == "full":
-            sel_hdr = QLabel("Sel")
-            sel_hdr.setFixedWidth(30)
-            sel_hdr.setStyleSheet("color:#888; font-size:10px;")
-            hdr.addWidget(sel_hdr)
+        sel_hdr = QLabel("Sel")
+        sel_hdr.setFixedWidth(30)
+        sel_hdr.setStyleSheet("color:#888; font-size:10px;")
+        hdr.addWidget(sel_hdr)
         old_hdr = QLabel("Current name")
         old_hdr.setStyleSheet("color:#888; font-size:10px; font-weight:bold;")
         hdr.addWidget(old_hdr, stretch=2)
@@ -314,37 +321,10 @@ class RenameClusterDialog(QDialog):
         scroll.setWidget(self._rows_widget)
         outer.addWidget(scroll, stretch=1)
 
-        # Combine row (full mode only)
-        if self._mode == "full":
-            combine_frame = QFrame()
-            combine_frame.setFrameShape(QFrame.StyledPanel)
-            combine_frame.setStyleSheet(
-                "QFrame { background: #2a2a3a; border: 1px solid #444; "
-                "border-radius: 3px; }"
-            )
-            combine_lay = QHBoxLayout(combine_frame)
-            combine_lay.setContentsMargins(8, 4, 8, 4)
-            combine_lay.setSpacing(6)
-            combine_lbl = QLabel("Combine selected →")
-            combine_lbl.setStyleSheet("color: #aaa; font-size: 11px;")
-            combine_lay.addWidget(combine_lbl)
-            self._combine_edit = QLineEdit()
-            self._combine_edit.setPlaceholderText("New combined name…")
-            self._combine_edit.setStyleSheet(
-                "background: #1a1a2e; color: #ddd; border: 1px solid #555; "
-                "border-radius: 2px; padding: 2px 4px;"
-            )
-            combine_lay.addWidget(self._combine_edit, stretch=1)
-            self._btn_combine = QPushButton("Combine")
-            self._btn_combine.setFixedHeight(26)
-            self._btn_combine.setStyleSheet(
-                "QPushButton { background: #2d5a8e; color: #ddd; "
-                "border-radius: 3px; padding: 2px 10px; font-size: 11px; }"
-                "QPushButton:hover { background: #3a72b3; }"
-            )
-            self._btn_combine.clicked.connect(self._on_combine_clicked)
-            combine_lay.addWidget(self._btn_combine)
-            outer.addWidget(combine_frame)
+        self._combine_bar = CombineBar()
+        self._combine_bar.combine_button.clicked.connect(self._on_combine_clicked)
+        self._combine_bar.deselect_button.clicked.connect(self._deselect_all)
+        outer.addWidget(self._combine_bar)
 
         # Standard Save / Discard buttons
         btn_box = QDialogButtonBox()
@@ -394,11 +374,11 @@ class RenameClusterDialog(QDialog):
 
         row.addWidget(_DragHandle(old_name, lambda n=old_name: self._row_widgets.get(n)))
 
-        if self._mode == "full":
-            chk = QCheckBox()
-            chk.setFixedWidth(30)
-            self._select_checks[old_name] = chk
-            row.addWidget(chk)
+        chk = QCheckBox()
+        chk.setFixedWidth(30)
+        chk.toggled.connect(lambda checked, n=old_name: self._on_row_ticked(n, checked))
+        self._select_checks[old_name] = chk
+        row.addWidget(chk)
 
         lbl = QLabel(old_name)
         lbl.setStyleSheet("color: #bbb; font-size: 11px;")
@@ -410,40 +390,61 @@ class RenameClusterDialog(QDialog):
             "background: #1a1a2e; color: #ddd; border: 1px solid #555; "
             "border-radius: 2px; padding: 2px 4px; font-size: 11px;"
         )
+        edit.editingFinished.connect(lambda n=old_name: self._on_name_edited(n))
         self._name_edits[old_name] = edit
+        self._settled_names[old_name] = old_name
         row.addWidget(edit, stretch=3)
 
         color_btn = QPushButton()
         color_btn.setFixedSize(36, 22)
         color_btn.setToolTip("Click to pick a color for this cluster")
-        self._set_button_color(color_btn, "#808080")
+        set_swatch_color(color_btn, "#808080")
         color_btn.clicked.connect(lambda _checked, n=old_name: self._on_color_btn_clicked(n))
         self._color_buttons[old_name] = color_btn
         row.addWidget(color_btn)
 
         return row
 
-    # ── Color helpers ───────────────────────────────────────────────────
+    # ── Colors of rows that share a name ────────────────────────────────
 
-    def _set_button_color(self, btn: QPushButton, hex_color: str):
-        btn.setStyleSheet(
-            f"QPushButton {{ background: {hex_color}; border: 1px solid #555; "
-            f"border-radius: 2px; }}"
-            f"QPushButton:hover {{ border: 1px solid #aaa; }}"
-        )
-        btn.setProperty("hex_color", hex_color)
+    def _new_name(self, old_name: str) -> str:
+        return self._name_edits[old_name].text().strip() or old_name
 
-    def _get_button_color(self, btn: QPushButton) -> str:
-        return btn.property("hex_color") or "#808080"
+    def _rows_named(self, name: str) -> list:
+        return [row for row in self._name_edits if self._new_name(row) == name]
+
+    def _row_color(self, old_name: str) -> str:
+        return swatch_color(self._color_buttons[old_name])
+
+    def _paint_rows(self, rows: list, hex_color: str):
+        for row in rows:
+            set_swatch_color(self._color_buttons[row], hex_color)
+        self._update_combine_color()
+
+    def _remember_colors(self, rows: list):
+        """Keep each row's color from before it first joined a group."""
+        for row in rows:
+            self._colors_before_group.setdefault(row, self._row_color(row))
 
     def _on_color_btn_clicked(self, old_name: str):
-        btn = self._color_buttons.get(old_name)
-        if btn is None:
-            return
-        current = QColor(self._get_button_color(btn))
+        current = QColor(self._row_color(old_name))
         chosen = QColorDialog.getColor(current, self, f"Color for '{old_name}'")
         if chosen.isValid():
-            self._set_button_color(btn, chosen.name())
+            self._paint_rows(self._rows_named(self._new_name(old_name)), chosen.name())
+
+    def _on_name_edited(self, old_name: str):
+        """Join the color of a group, or take the old color back on leaving one."""
+        previous = self._settled_names[old_name]
+        name = self._new_name(old_name)
+        if name == previous:
+            return
+        self._settled_names[old_name] = name
+        others = [row for row in self._rows_named(name) if row != old_name]
+        if others:
+            self._remember_colors([old_name, *others])
+            self._paint_rows([old_name], self._row_color(others[0]))
+        elif self._rows_named(previous) and old_name in self._colors_before_group:
+            self._paint_rows([old_name], self._colors_before_group.pop(old_name))
 
     # ── Population ──────────────────────────────────────────────────────
 
@@ -451,7 +452,10 @@ class RenameClusterDialog(QDialog):
         """Read cluster names from the adata and build the rename rows."""
         self._name_edits.clear()
         self._select_checks.clear()
+        self._tick_order.clear()
         self._color_buttons.clear()
+        self._settled_names.clear()
+        self._colors_before_group.clear()
         self._row_widgets.clear()
 
         # Clear existing rows (keep the trailing stretch)
@@ -575,7 +579,7 @@ class RenameClusterDialog(QDialog):
         colors = _normalize_label_color_map(clusters, colors=saved)
         for name, btn in self._color_buttons.items():
             if name in colors:
-                self._set_button_color(btn, colors[name])
+                set_swatch_color(btn, colors[name])
 
     def _get_cluster_names(self) -> list:
         if self._adata is None:
@@ -589,36 +593,48 @@ class RenameClusterDialog(QDialog):
         )
         return _apply_state_order(base_order, _get_classification_state_order(self._adata, col))
 
-    # ── Combine (full mode) ─────────────────────────────────────────────
+    # ── Combine ─────────────────────────────────────────────────────────
+
+    def _on_row_ticked(self, old_name: str, checked: bool):
+        if checked:
+            self._tick_order.append(old_name)
+        elif old_name in self._tick_order:
+            self._tick_order.remove(old_name)
+        self._update_combine_color()
+
+    def _update_combine_color(self):
+        first = self._tick_order[0] if self._tick_order else None
+        self._combine_bar.set_default_color(self._row_color(first) if first else None)
+
+    def _deselect_all(self):
+        for chk in self._select_checks.values():
+            chk.setChecked(False)
 
     def _on_combine_clicked(self):
-        target = self._combine_edit.text().strip()
+        target = self._combine_bar.name_edit.text().strip()
         if not target:
             QMessageBox.warning(
                 self, "Combine", "Enter a combined name first."
             )
             return
-        selected = [
-            name for name, chk in self._select_checks.items()
-            if chk.isChecked()
-        ]
+        selected = list(self._tick_order)
         if not selected:
             QMessageBox.warning(
                 self, "Combine", "Select at least one cluster to combine."
             )
             return
-        # Use the color of the first selected cluster for all combined rows
-        first_color = None
+        color = self._combine_bar.color()
+        # Rows already carrying the target name are part of the group too.
+        group = list(dict.fromkeys(selected + self._rows_named(target)))
+        if len(group) > 1:
+            self._remember_colors(group)
         for name in selected:
-            if name in self._color_buttons:
-                first_color = self._get_button_color(self._color_buttons[name])
-                break
-        for name in selected:
-            if name in self._name_edits:
-                self._name_edits[name].setText(target)
-            if first_color is not None and name in self._color_buttons:
-                self._set_button_color(self._color_buttons[name], first_color)
-        self._combine_edit.clear()
+            self._name_edits[name].setText(target)
+        for name in group:
+            self._settled_names[name] = target
+        self._deselect_all()
+        self._paint_rows(group, color)
+        self._combine_bar.name_edit.clear()
 
     # ── Save ────────────────────────────────────────────────────────────
 
@@ -668,7 +684,7 @@ class RenameClusterDialog(QDialog):
         new_colors = {}
         for old_name, btn in self._color_buttons.items():
             new_label = mapping.get(old_name, old_name)
-            new_colors[new_label] = _coerce_hex_color(self._get_button_color(btn))
+            new_colors[new_label] = _coerce_hex_color(swatch_color(btn))
         if new_colors:
             _set_classification_state_colors(self._adata, write_col, new_colors)
 
@@ -693,6 +709,7 @@ class RenameClusterDialog(QDialog):
                 keep_unmapped=True,
                 categories=new_order,
             )
+            self._refresh_track_medoids()
 
         # Rebuild the full state column so its prefix reflects the renamed intrinsic labels
         if self._mode == "intrinsic" and resolve_full_state_col(self._adata) is not None:
@@ -715,6 +732,28 @@ class RenameClusterDialog(QDialog):
 
         # Persist to disk
         self._persist_adata()
+
+    def _refresh_track_medoids(self):
+        """Recompute the medoid (most representative track) of each cluster.
+
+        Merged trajectory clusters would otherwise keep one medoid per original
+        cluster. Only for models whose ``X`` is the track distance matrix; for
+        bouts clustering it is a per-track feature matrix.
+        """
+        if self._mode != "track":
+            return
+        col = self._state_col()
+        adata = self._adata
+        if f"{col}_medoid" not in adata.obs.columns:
+            return
+        meta = adata.uns.get("dtai_trajectory_clustering", {}) or {}
+        if meta.get("method") == "bouts_feature_clustering":
+            return
+        if adata.X is None or adata.X.shape != (adata.n_obs, adata.n_obs):
+            return
+        from behav3d.analysis.behavior.track.dtw import _add_cluster_medoids
+
+        _add_cluster_medoids(adata, np.asarray(adata.X), cluster_key=col)
 
     def _persist_adata(self):
         if self._adata_path is None:
@@ -888,5 +927,6 @@ class RenameClusterDialog(QDialog):
                 "(re-run track clustering to enable reset)."
             )
         self._adata.obs[col] = self._adata.obs[raw_col].astype(str).astype("category")
+        self._refresh_track_medoids()
         _set_classification_state_order(self._adata, col, [])
         _set_classification_state_colors(self._adata, col, {})

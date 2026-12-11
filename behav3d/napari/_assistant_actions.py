@@ -1850,8 +1850,7 @@ def _apply_add_queue_step(main_widget, action: ProposedAction) -> bool:
     try:
         from behav3d.napari._queue import StepType
         st = StepType(action.data["step_type"])
-        qp.add_step(st, params=action.data.get("params", {}))
-        return True
+        return qp.add_step(st, params=action.data.get("params", {})) is not False
     except Exception:
         return False
 
