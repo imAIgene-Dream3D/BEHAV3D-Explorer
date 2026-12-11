@@ -217,13 +217,20 @@ class RenameClusterDialog(QDialog):
         model_adata,
         adata_path: Optional[Path] = None,
         parent=None,
+        defer_persist: bool = False,
     ):
+        """``defer_persist=True`` relabels the adata in memory but leaves writing
+        it to disk to the caller: after ``exec_()`` call :meth:`persist` (typically
+        from a background job) whenever ``persist_pending`` is True. The default
+        keeps the older behaviour of writing before the dialog closes."""
         super().__init__(parent)
         if mode not in ("intrinsic", "full", "track"):
             raise ValueError(f"Unknown mode: {mode!r}")
         self._mode = mode
         self._adata = model_adata
         self._adata_path = Path(adata_path) if adata_path else None
+        self._defer_persist = bool(defer_persist)
+        self.persist_pending = False
 
         self._name_edits: Dict[str, QLineEdit] = {}
         self._select_checks: Dict[str, QCheckBox] = {}  # full mode only
@@ -710,16 +717,34 @@ class RenameClusterDialog(QDialog):
         self._persist_adata()
 
     def _persist_adata(self):
-        if self._adata_path is not None:
-            from behav3d.analysis.behavior.utils import _save_adata_obs_csv
+        if self._adata_path is None:
+            return
+        if self._defer_persist:
+            self.persist_pending = True
+            return
+        self._write_adata()
 
-            self._adata_path.parent.mkdir(parents=True, exist_ok=True)
-            from behav3d.core.h5_access import h5_access, prepare_adata_for_write
+    def persist(self):
+        """Write the renamed adata (and its obs CSV) to disk if a write is pending.
 
-            # Wait for any worker still reading/writing this file (modal dialog, rare).
-            with h5_access(write=True):
-                prepare_adata_for_write(self._adata).write_h5ad(str(self._adata_path), compression="lzf")
-            _save_adata_obs_csv(self._adata, self._adata_path)
+        Safe to call from a worker thread: it only touches the adata and the
+        file, and waits for the HDF5 write lock there instead of on the GUI thread.
+        """
+        if not self.persist_pending:
+            return
+        self._write_adata()
+        self.persist_pending = False
+
+    def _write_adata(self):
+        from behav3d.analysis.behavior.utils import _save_adata_obs_csv
+
+        self._adata_path.parent.mkdir(parents=True, exist_ok=True)
+        from behav3d.core.h5_access import h5_access, prepare_adata_for_write
+
+        # Wait for any worker still reading/writing this file.
+        with h5_access(write=True):
+            prepare_adata_for_write(self._adata).write_h5ad(str(self._adata_path), compression="lzf")
+        _save_adata_obs_csv(self._adata, self._adata_path)
 
     # ── Reset to original ───────────────────────────────────────────────
 

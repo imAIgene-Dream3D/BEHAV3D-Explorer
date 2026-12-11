@@ -65,7 +65,7 @@ from behav3d.napari._background_runner import (
     refuse_if_busy,
     warn_if_busy,
 )
-from behav3d.napari._pdf_view import open_pdf_in_napari
+from behav3d.napari._pdf_view import open_pdf_in_napari_async
 from behav3d.napari._rename_dialog import RenameClusterDialog
 from behav3d.napari._preview_dims import (
     clear_viewer_layers,
@@ -309,6 +309,68 @@ def _wire_view_btn(btn: QPushButton, handler, kind: str) -> None:
     and a never-shown menu's ``pos()`` is (0, 0), i.e. the screen corner.
     """
     btn.clicked.connect(lambda: handler(kind, btn))
+
+
+def _link_spinboxes(first, second) -> None:
+    """Keep two spin boxes at the same value, whichever one the user changes.
+
+    Setting a spin box to the value it already has does not re-emit, so the two
+    connections cannot loop.
+    """
+    first.valueChanged.connect(second.setValue)
+    second.valueChanged.connect(first.setValue)
+
+
+def _save_renamed_in_background(owner, dlg, path, *, desc, buttons, on_saved, key_attr):
+    """Write a renamed model to disk in a background job, then call ``on_saved``.
+
+    ``dlg`` is a ``RenameClusterDialog(defer_persist=True)``. When it has nothing
+    to write, ``on_saved`` runs at once. After the write the owner's cached file
+    key (``key_attr``) is refreshed so the next reload recognises the file as the
+    copy already in memory instead of reading it again.
+    """
+    if not getattr(dlg, "persist_pending", False):
+        on_saved()
+        return
+
+    def _restore_buttons():
+        # The job re-enables every button it was given; put each back to the
+        # state the tab itself wants (e.g. "Rename full" needs a full model).
+        refresh = getattr(owner, "_refresh_buttons", None)
+        if callable(refresh):
+            refresh()
+
+    def _saved(_result):
+        setattr(owner, key_attr, _file_key(path))
+        _restore_buttons()
+        on_saved()
+
+    def _failed(err):
+        _restore_buttons()
+        owner._log(
+            f"❌ Could not save the renamed clusters (the new names only exist in this session): {err}"
+        )
+
+    owner._bg.run(
+        fn=dlg.persist,
+        desc=desc,
+        progress_row=owner.progress_row,
+        buttons=buttons,
+        viewer=owner.viewer,
+        inject_progress=False,
+        on_done=_saved,
+        on_failed=_failed,
+    )
+
+
+_UMAP_ONLY_TIP = (
+    "Redraws only the UMAP plots with the settings above (quick). "
+    "Create Diagnostics refreshes everything: cluster counts, distance heatmap, group plots, "
+    "example and medoid overviews, and saves the model. "
+    "Available once trajectory clustering has been run."
+)
+# The PDF written by "Calculate UMAP only" (and by Create Diagnostics' UMAP pages).
+_UMAP_PDF_GLOB = "*umap_plots*.pdf"
 
 
 def _make_timepoint_time_label() -> QLabel:
@@ -607,6 +669,43 @@ class _LatestOnlyLoader:
         pending, self._pending = self._pending, None
         if pending is not None and pending[0] == self._want:
             self._start(*pending)
+
+
+def _read_state_labels_quietly(full_path, state_col) -> list:
+    """State labels of ``state_col`` in a behavioral-states h5ad, [] when unreadable."""
+    try:
+        from behav3d.analysis.behavior.state.killing_by_state import read_state_labels
+        return read_state_labels(full_path, state_col)
+    except Exception:
+        traceback.print_exc()
+        return []
+
+
+def _read_state_killing_source(out, ct, full_path, features_csv, active_killing_cfg, state_col) -> dict:
+    """Everything the Killing by State controls need from disk. Worker thread: no Qt here.
+
+    Returns the Active Killing baseline settings (None with ``error`` set when the
+    killing features are missing or stale) and the labels of the chosen state column.
+    """
+    import pandas as pd
+    baseline = error = None
+    try:
+        from behav3d.analysis.behavior.state.killing_by_state import (
+            resolve_killing_features_csv,
+            resolve_killing_settings,
+        )
+        table = resolve_killing_features_csv(out, ct, features_csv)
+        baseline = resolve_killing_settings(
+            active_killing_cfg, out, ct, pd.read_csv(table, nrows=0).columns,
+        )
+    except Exception as exc:
+        error = str(exc)
+    return {
+        "baseline": baseline,
+        "error": error,
+        "labels": _read_state_labels_quietly(full_path, state_col),
+        "state_col": state_col,
+    }
 
 
 def _check_data_consistency(csv_path, h5ad_sources, groupby_cols) -> list:
@@ -1346,6 +1445,14 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         # (used for the h5ad preload later in `_reload()`) so the two don't
         # collide on `BackgroundOperation`'s one-job-at-a-time guard.
         self._colscan_bg = BackgroundOperation(self, silent=True, notify=True)
+        # Killing by State: the Active Killing settings and state labels are read from
+        # disk in the background (the per-timepoint tables can be large). Two loaders,
+        # because a labels-only refresh must not cancel the settings read.
+        self._killing_bg = BackgroundOperation(self, silent=True)
+        self._killing_loader = _LatestOnlyLoader(self._killing_bg)
+        self._killing_labels_bg = BackgroundOperation(self, silent=True)
+        self._killing_labels_loader = _LatestOnlyLoader(self._killing_labels_bg)
+        self._state_killing_loading = False
         self._last_features_key: tuple = ()
         # Current-timepoint-only state backprojection preview (see
         # `_refresh_state_bp_layer`): recomputed on every dims scrub instead
@@ -2944,51 +3051,85 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.btn_state_contact_shift.setEnabled(len(contact_cols) > 0 and has_full_states)
         self._refresh_state_killing_source()
 
+    def _state_killing_state_col(self) -> str:
+        from behav3d.core.state_columns import HMM_INTRINSIC_RAW_STATE_COL
+        choice = self.combo_state_killing_state_col.currentText()
+        return HMM_INTRINSIC_RAW_STATE_COL if choice == "raw_hmm_state" else choice
+
     def _refresh_state_killing_source(self):
         """Re-read what the Killing by State report depends on: the extracted killing features,
-        the Active Killing settings, the group columns and the state names."""
-        import pandas as pd
+        the Active Killing settings, the group columns and the state names.
+
+        The disk reads run in the background; until they arrive the report button stays
+        disabled, and the controls are filled in by ``_on_state_killing_source_read``."""
         ct = self._cell_type()
         out = self._out_dir()
         self._state_killing_baseline = None
         self._state_killing_error = None
         full_path = self._full_adata_path(ct) if ct else None
-        if full_path and full_path.exists():
-            try:
-                from behav3d.analysis.behavior.state.killing_by_state import (
-                    resolve_killing_features_csv,
-                    resolve_killing_settings,
-                )
-                params = getattr(self.metadata_loader, "behav3d_parameters", None) or {}
-                table = resolve_killing_features_csv(out, ct, self._state_track_features_csv_path(ct))
-                self._state_killing_baseline = resolve_killing_settings(
-                    params.get("active_killing"), out, ct, pd.read_csv(table, nrows=0).columns,
-                )
-            except Exception as exc:
-                self._state_killing_error = str(exc)
         _refill_list_keep_selection(
             self.list_state_killing_group_cols, self._composition_candidate_columns()
         )
         _fit_list_widget_height(self.list_state_killing_group_cols)
-        self._refresh_state_killing_states()
         self._update_state_killing_controls()
+        if not (full_path and full_path.exists()):
+            self._state_killing_loading = False
+            self._killing_loader.invalidate()
+            self._apply_state_killing_labels([])
+            return
+        params = getattr(self.metadata_loader, "behav3d_parameters", None) or {}
+        active_killing_cfg = params.get("active_killing")
+        features_csv = self._state_track_features_csv_path(ct)
+        state_col = self._state_killing_state_col()
+        self._state_killing_loading = True
+        self._killing_loader.request(
+            ("killing-source", ct, str(full_path)),
+            lambda: _read_state_killing_source(
+                out, ct, full_path, features_csv, active_killing_cfg, state_col
+            ),
+            self._on_state_killing_source_read,
+            self._on_state_killing_source_failed,
+            desc="Reading the Killing by State settings…",
+        )
+
+    def _on_state_killing_source_read(self, result):
+        self._state_killing_loading = False
+        self._state_killing_baseline = result["baseline"]
+        self._state_killing_error = result["error"]
+        # The state column may have been changed while this was reading; its own
+        # labels-only refresh then supplies the right labels.
+        if result["state_col"] == self._state_killing_state_col():
+            self._apply_state_killing_labels(result["labels"])
+        self._update_state_killing_controls()
+        self._apply_pending_report_settings()
+
+    def _on_state_killing_source_failed(self, err):
+        print(f"[BEHAV3D] Could not read the Killing by State settings: {err}")
+        self._state_killing_loading = False
+        self._state_killing_error = str(err)
+        self._update_state_killing_controls()
+
+    def _apply_state_killing_labels(self, labels):
+        _refill_list_keep_selection(self.list_state_killing_states, labels)
+        _fit_list_widget_height(self.list_state_killing_states, max_rows=8)
+        self._apply_pending_report_settings()
 
     def _refresh_state_killing_states(self):
         """Offer the labels of the chosen state column under 'States to include'."""
-        from behav3d.core.state_columns import HMM_INTRINSIC_RAW_STATE_COL
         ct = self._cell_type()
         full_path = self._full_adata_path(ct) if ct else None
-        labels = []
-        if full_path and full_path.exists():
-            choice = self.combo_state_killing_state_col.currentText()
-            state_col = HMM_INTRINSIC_RAW_STATE_COL if choice == "raw_hmm_state" else choice
-            try:
-                from behav3d.analysis.behavior.state.killing_by_state import read_state_labels
-                labels = read_state_labels(full_path, state_col)
-            except Exception:
-                traceback.print_exc()
-        _refill_list_keep_selection(self.list_state_killing_states, labels)
-        _fit_list_widget_height(self.list_state_killing_states, max_rows=8)
+        if not (full_path and full_path.exists()):
+            self._killing_labels_loader.invalidate()
+            self._apply_state_killing_labels([])
+            return
+        state_col = self._state_killing_state_col()
+        self._killing_labels_loader.request(
+            ("killing-labels", ct, str(full_path), state_col),
+            lambda: _read_state_labels_quietly(full_path, state_col),
+            self._apply_state_killing_labels,
+            lambda err: print(f"[BEHAV3D] Could not read the state labels: {err}"),
+            desc="Reading state labels…",
+        )
 
     def _update_state_killing_controls(self):
         """Keep the override fields, the warning box and the run button in line with the settings."""
@@ -4296,11 +4437,13 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         if self._model_adata is None:
             QMessageBox.warning(self, "No model", "Run state classification first.")
             return
+        path = self._model_adata_path(ct)
         dlg = RenameClusterDialog(
             mode="intrinsic",
             model_adata=self._model_adata,
-            adata_path=self._model_adata_path(ct),
+            adata_path=path,
             parent=self,
+            defer_persist=True,
         )
         dlg.clusters_renamed.connect(
             lambda mapping: self._log(f"✅ Intrinsic clusters renamed: {mapping}")
@@ -4308,7 +4451,13 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         if dlg.exec_() == QDialog.Accepted:
             self._refresh_buttons()
             self._update_view_buttons()
-            self._apply_to_full_dataset_after_rename(ct)
+            _save_renamed_in_background(
+                self, dlg, path,
+                desc=f"Saving renamed intrinsic clusters ({ct})…",
+                buttons=[self.btn_rename_intrinsic, self.btn_rename_full],
+                on_saved=lambda: self._apply_to_full_dataset_after_rename(ct),
+                key_attr="_model_adata_key",
+            )
 
     def _on_rename_full(self):
         ct = self._cell_type()
@@ -4324,11 +4473,13 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
                 "intrinsic states are combined with binary groups)."
             )
             return
+        path = self._model_adata_path(ct)
         dlg = RenameClusterDialog(
             mode="full",
             model_adata=self._model_adata,
-            adata_path=self._model_adata_path(ct),
+            adata_path=path,
             parent=self,
+            defer_persist=True,
         )
         dlg.clusters_renamed.connect(
             lambda mapping: self._log(f"✅ Full behavioral clusters renamed: {mapping}")
@@ -4336,7 +4487,13 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         if dlg.exec_() == QDialog.Accepted:
             self._refresh_buttons()
             self._update_view_buttons()
-            self._apply_to_full_dataset_after_rename(ct)
+            _save_renamed_in_background(
+                self, dlg, path,
+                desc=f"Saving renamed full clusters ({ct})…",
+                buttons=[self.btn_rename_intrinsic, self.btn_rename_full],
+                on_saved=lambda: self._apply_to_full_dataset_after_rename(ct),
+                key_attr="_model_adata_key",
+            )
 
     def _apply_to_full_dataset_after_rename(self, ct: str):
         """Rebuild the pkl artifact with renamed labels and apply it to the full dataset."""
@@ -5130,81 +5287,140 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             QMessageBox.warning(self, "No state adata", err_hint)
             return
         opacity = self.spin_state_opacity.value() / 100.0
+        if refuse_if_busy(self, "loading the state backprojection", bg=self._bg):
+            return
+        include_traj = self.chk_show_state_trajectories.isChecked()
         self._log(f"▶ Loading state backprojection for '{ct}' / sample '{sample}'…")
+
+        def _load():
+            return self._load_state_bp_data(ct, sample, color_by, state_path, include_traj)
+
+        self._bg.run(
+            fn=_load,
+            desc=f"Loading state backprojection ({ct})…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_show_state_bp],
+            viewer=self.viewer,
+            inject_progress=False,
+            indeterminate=True,
+            on_done=lambda data: self._apply_state_bp(data, color_by, opacity),
+            on_failed=lambda err: self._log(f"❌ Backprojection failed: {err}"),
+        )
+
+    def _load_state_bp_data(self, ct, sample, color_by, state_path, include_traj):
+        """Worker side of the state backprojection: reads files, no napari objects."""
+        import scanpy as sc
+        from behav3d.analysis.behavior.state.visualization.backprojection import (
+            _resolve_raw_image_path,
+            _resolve_tracked_image_path,
+            _build_code_map,
+            _build_state_code_color_map,
+            _add_mapping_dock_widget,
+            _build_state_mapping_text,
+            _align_labels_to_raw_shape_for_view,
+            _validate_required_obs_columns,
+            prepare_state_code_lookup,
+        )
+        from behav3d.analysis.behavior.state.utils import (
+            _get_classification_state_colors,
+            _get_classification_state_order,
+            _normalize_label_color_map,
+        )
+        from behav3d.analysis.backprojection import filter_track_image_to_ids
+        from behav3d.io.images import load_image
+        out_dir = self._out_dir()
+        if not out_dir:
+            raise ValueError("No output directory set.")
+        adata = _read_h5ad_shared(str(state_path))
+        if include_traj:
+            try:
+                from behav3d.analysis.behavior.track.visualization.plots.exemplar_coordinate_utils import (
+                    ensure_exemplar_coordinate_columns,
+                )
+                ensure_exemplar_coordinate_columns(
+                    adata, output_dir=out_dir, cell_type=ct, require_pixel_for_video=True,
+                )
+            except Exception as exc:
+                self._log(f"⚠️ Could not prepare trajectory positions: {exc}")
+        state_col = _resolve_ui_state_col(adata, color_by)
+        obs_samples = adata.obs["sample_name"].astype(str)
+        sample_name = sample if sample else obs_samples.iloc[0]
+        sample_adata = adata[obs_samples == str(sample_name)]
+        if sample_adata.n_obs == 0:
+            raise ValueError(f"No rows found for sample '{sample_name}' in state adata.")
+        _validate_required_obs_columns(sample_adata.obs, required_cols=["TrackID", "position_t", state_col])
+
+        state_order = _get_classification_state_order(sample_adata, state_col)
+        code_map = _build_code_map(sample_adata.obs, state_col=state_col, state_order=state_order)
+        if len(code_map) == 0:
+            raise ValueError(f"'{state_col}' has no non-empty labels for sample '{sample_name}'.")
+        state_colors = _normalize_label_color_map(
+            code_map.keys(), colors=_get_classification_state_colors(sample_adata, state_col)
+        )
+        code_colors = _build_state_code_color_map(code_map, state_colors=state_colors)
+        label_map = {str(code): str(label) for label, code in code_map.items()}
+        state_code_lookup = prepare_state_code_lookup(
+            sample_adata.obs, state_col=state_col, code_map=code_map,
+        )
+
+        gui_metadata_csv_path = resolve_metadata_csv_path(self.metadata_loader)
+        raw_path = _resolve_raw_image_path(
+            out_dir, sample_name, verbose=False, metadata_csv_path=gui_metadata_csv_path
+        )
+        if raw_path is None or not Path(raw_path).exists():
+            raise FileNotFoundError(f"Raw image not found for sample '{sample_name}'.")
+        tracked_path = _resolve_tracked_image_path(
+            out_dir, sample_name, ct, verbose=False, metadata_csv_path=gui_metadata_csv_path
+        )
+        if tracked_path is None or not Path(tracked_path).exists():
+            raise FileNotFoundError(
+                f"Tracked image not found for sample '{sample_name}', cell_type '{ct}'."
+            )
+        raw_img = load_image(raw_path)
+        tracked_img = load_image(tracked_path)
+        tracked_view = _align_labels_to_raw_shape_for_view(tracked_img, raw_img, "TrackID", verbose=False)
+        keep_ids = state_code_lookup["TrackID"].unique()
+        tracked_view = filter_track_image_to_ids(tracked_view, keep_ids)
+
+        trajectory_data = None
+        if include_traj:
+            try:
+                from behav3d.analysis.behavior.state.visualization.backprojection import (
+                    prepare_state_trajectory_data,
+                )
+                trajectory_data = prepare_state_trajectory_data(
+                    sample_adata.obs, state_col=state_col,
+                )
+            except Exception as exc:
+                self._log(f"⚠️ Could not prepare state trajectories: {exc}")
+        return {
+            "sample_name": sample_name,
+            "raw_img": raw_img,
+            "tracked_n_frames": int(tracked_img.shape[0]),
+            "tracked_view": tracked_view,
+            "tracked_path": Path(tracked_path),
+            "state_code_lookup": state_code_lookup,
+            "state_col": state_col,
+            "code_colors": code_colors,
+            "label_map": label_map,
+            "trajectory_data": trajectory_data,
+        }
+
+    def _apply_state_bp(self, data, color_by, opacity):
+        """GUI-thread side: builds the napari layers and docks from ``data``."""
         try:
-            import scanpy as sc
             from behav3d.analysis.behavior.state.visualization.backprojection import (
-                _resolve_raw_image_path,
-                _resolve_tracked_image_path,
-                _build_code_map,
-                _build_state_code_color_map,
                 _add_mapping_dock_widget,
                 _build_state_mapping_text,
-                _align_labels_to_raw_shape_for_view,
-                _validate_required_obs_columns,
-                prepare_state_code_lookup,
             )
-            from behav3d.analysis.behavior.state.utils import (
-                _get_classification_state_colors,
-                _get_classification_state_order,
-                _normalize_label_color_map,
-            )
-            from behav3d.analysis.backprojection import filter_track_image_to_ids
-            from behav3d.io.images import load_image
-            out_dir = self._out_dir()
-            if not out_dir:
-                raise ValueError("No output directory set.")
-            adata = _read_h5ad_shared(str(state_path))
-            if self.chk_show_state_trajectories.isChecked():
-                try:
-                    from behav3d.analysis.behavior.track.visualization.plots.exemplar_coordinate_utils import (
-                        ensure_exemplar_coordinate_columns,
-                    )
-                    ensure_exemplar_coordinate_columns(
-                        adata, output_dir=out_dir, cell_type=ct, require_pixel_for_video=True,
-                    )
-                except Exception as exc:
-                    self._log(f"⚠️ Could not prepare trajectory positions: {exc}")
-            state_col = _resolve_ui_state_col(adata, color_by)
-            obs_samples = adata.obs["sample_name"].astype(str)
-            sample_name = sample if sample else obs_samples.iloc[0]
-            sample_adata = adata[obs_samples == str(sample_name)]
-            if sample_adata.n_obs == 0:
-                raise ValueError(f"No rows found for sample '{sample_name}' in state adata.")
-            _validate_required_obs_columns(sample_adata.obs, required_cols=["TrackID", "position_t", state_col])
-
-            state_order = _get_classification_state_order(sample_adata, state_col)
-            code_map = _build_code_map(sample_adata.obs, state_col=state_col, state_order=state_order)
-            if len(code_map) == 0:
-                raise ValueError(f"'{state_col}' has no non-empty labels for sample '{sample_name}'.")
-            state_colors = _normalize_label_color_map(
-                code_map.keys(), colors=_get_classification_state_colors(sample_adata, state_col)
-            )
-            code_colors = _build_state_code_color_map(code_map, state_colors=state_colors)
-            label_map = {str(code): str(label) for label, code in code_map.items()}
-            state_code_lookup = prepare_state_code_lookup(
-                sample_adata.obs, state_col=state_col, code_map=code_map,
-            )
-
-            gui_metadata_csv_path = resolve_metadata_csv_path(self.metadata_loader)
-            raw_path = _resolve_raw_image_path(
-                out_dir, sample_name, verbose=False, metadata_csv_path=gui_metadata_csv_path
-            )
-            if raw_path is None or not Path(raw_path).exists():
-                raise FileNotFoundError(f"Raw image not found for sample '{sample_name}'.")
-            tracked_path = _resolve_tracked_image_path(
-                out_dir, sample_name, ct, verbose=False, metadata_csv_path=gui_metadata_csv_path
-            )
-            if tracked_path is None or not Path(tracked_path).exists():
-                raise FileNotFoundError(
-                    f"Tracked image not found for sample '{sample_name}', cell_type '{ct}'."
-                )
-            raw_img = load_image(raw_path)
-            tracked_img = load_image(tracked_path)
-            tracked_view = _align_labels_to_raw_shape_for_view(tracked_img, raw_img, "TrackID", verbose=False)
-            keep_ids = state_code_lookup["TrackID"].unique()
-            tracked_view = filter_track_image_to_ids(tracked_view, keep_ids)
-
+            sample_name = data["sample_name"]
+            raw_img = data["raw_img"]
+            tracked_view = data["tracked_view"]
+            tracked_path = data["tracked_path"]
+            state_code_lookup = data["state_code_lookup"]
+            state_col = data["state_col"]
+            code_colors = data["code_colors"]
+            label_map = data["label_map"]
             # Full viewer reset — not just the specific layer names this
             # preview itself uses. Whatever the Visualization tab (raw
             # channels, Segments, Tracked Segments, Tracks) or another
@@ -5248,24 +5464,18 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             self._refresh_state_bp_layer()
             self._connect_state_bp_dims_listener()
 
-            if self.chk_show_state_trajectories.isChecked():
+            if data.get("trajectory_data") is not None:
                 try:
                     from behav3d.analysis.behavior.track.visualization.backprojection import (
                         add_track_cluster_trajectory_layers,
                     )
-                    from behav3d.analysis.behavior.state.visualization.backprojection import (
-                        prepare_state_trajectory_data,
-                    )
-                    trajectory_data = prepare_state_trajectory_data(
-                        sample_adata.obs, state_col=state_col,
-                    )
                     add_track_cluster_trajectory_layers(
                         self.viewer,
-                        trajectory_data=trajectory_data,
+                        trajectory_data=data["trajectory_data"],
                         code_colors=code_colors,
                         label_map=label_map,
                         output_col=state_col,
-                        tail_length=int(tracked_img.shape[0]),
+                        tail_length=data["tracked_n_frames"],
                         blending="opaque",
                         single_layer=True,
                     )
@@ -5290,16 +5500,8 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
 
     # ── Find a Behavior ──────────────────────────────────────────────────
 
-    def _on_bp_sequence_load_states(self):
-        """Load the state adata for the current `combo_state_color_by`
-        choice and populate `combo_bp_sequence_state`. Also warms the cache
-        `_on_find_behavior_sequence` reuses, so searching never re-reads the
-        h5ad unless the color-by choice has changed since."""
-        ct = self._cell_type()
-        if not ct:
-            QMessageBox.warning(self, "No cell type", "Select a cell type first.")
-            return
-        color_by = self.combo_state_color_by.currentText()
+    def _sequence_state_path(self, ct, color_by):
+        """The state file the Find a Behavior search reads, or ``None`` (after a warning)."""
         if color_by == "raw_hmm_state":
             state_path = self._model_adata_path(ct)
             err_hint = "Model adata not found. Run State Clustering first."
@@ -5308,29 +5510,67 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             err_hint = f"State adata not found:\n{state_path}\n\nRun State Clustering first."
         if not state_path or not state_path.exists():
             QMessageBox.warning(self, "No state adata", err_hint)
+            return None
+        return state_path
+
+    @staticmethod
+    def _read_sequence_source(state_path, color_by):
+        """Worker side: read the state file and list its state labels."""
+        import scanpy as sc  # noqa: F401  (preload; slow first import)
+        from behav3d.analysis.behavior.state.visualization.backprojection import (
+            _build_code_map,
+        )
+        from behav3d.analysis.behavior.state.utils import (
+            _get_classification_state_order,
+        )
+        adata = _read_h5ad_shared(str(state_path))
+        state_col = _resolve_ui_state_col(adata, color_by)
+        state_order = _get_classification_state_order(adata, state_col)
+        code_map = _build_code_map(adata.obs, state_col=state_col, state_order=state_order)
+        return adata, state_col, list(code_map.keys())
+
+    def _store_sequence_source(self, adata, state_col, color_by, labels):
+        """GUI side: keep the loaded file and fill the state picker."""
+        self._bp_sequence_adata = adata
+        self._bp_sequence_state_col = state_col
+        self._bp_sequence_color_by = color_by
+        self.combo_bp_sequence_state.clear()
+        self.combo_bp_sequence_state.addItems(list(labels))
+        self.combo_bp_sequence_state.setEnabled(len(labels) > 0)
+
+    def _on_bp_sequence_load_states(self):
+        """Load the state adata for the current `combo_state_color_by`
+        choice and populate `combo_bp_sequence_state`. Also warms the cache
+        `_on_find_behavior_sequence` reuses, so searching never re-reads the
+        h5ad unless the color-by choice has changed since. The read runs in
+        the background."""
+        ct = self._cell_type()
+        if not ct:
+            QMessageBox.warning(self, "No cell type", "Select a cell type first.")
             return
-        try:
-            import scanpy as sc
-            from behav3d.analysis.behavior.state.visualization.backprojection import (
-                _build_code_map,
-            )
-            from behav3d.analysis.behavior.state.utils import (
-                _get_classification_state_order,
-            )
-            adata = _read_h5ad_shared(str(state_path))
-            state_col = _resolve_ui_state_col(adata, color_by)
-            state_order = _get_classification_state_order(adata, state_col)
-            code_map = _build_code_map(adata.obs, state_col=state_col, state_order=state_order)
-            self._bp_sequence_adata = adata
-            self._bp_sequence_state_col = state_col
-            self._bp_sequence_color_by = color_by
-            self.combo_bp_sequence_state.clear()
-            self.combo_bp_sequence_state.addItems(list(code_map.keys()))
-            self.combo_bp_sequence_state.setEnabled(len(code_map) > 0)
-            self._log(f"✅ Loaded {len(code_map)} state label(s) for '{state_col}'.")
-        except Exception as e:
-            traceback.print_exc()
-            self._log(f"❌ Could not load states: {e}")
+        color_by = self.combo_state_color_by.currentText()
+        state_path = self._sequence_state_path(ct, color_by)
+        if state_path is None:
+            return
+        if refuse_if_busy(self, "loading the states", bg=self._bg):
+            return
+
+        def _done(result):
+            adata, state_col, labels = result
+            self._store_sequence_source(adata, state_col, color_by, labels)
+            self._log(f"✅ Loaded {len(labels)} state label(s) for '{state_col}'.")
+
+        self._bg.run(
+            fn=lambda: self._read_sequence_source(state_path, color_by),
+            desc="Loading states…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_bp_sequence_load_states],
+            viewer=self.viewer,
+            inject_progress=False,
+            indeterminate=True,
+            on_done=_done,
+            on_failed=lambda err: self._log(f"❌ Could not load states: {err}"),
+        )
 
     def _on_bp_sequence_add_state(self):
         label = self.combo_bp_sequence_state.currentText()
@@ -5388,79 +5628,144 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             QMessageBox.warning(self, "No sequence", "Add at least one state to the sequence.")
             return
         color_by = self.combo_state_color_by.currentText()
-        try:
-            if self._bp_sequence_adata is None or self._bp_sequence_color_by != color_by:
-                self._on_bp_sequence_load_states()
-                if self._bp_sequence_adata is None:
-                    return
-            adata = self._bp_sequence_adata
-            state_col = self._bp_sequence_state_col
-            match_mode = "contiguous" if self.chk_bp_sequence_strict.isChecked() else "subsequence"
+        cached = (
+            self._bp_sequence_adata if self._bp_sequence_color_by == color_by else None
+        )
+        state_path = None
+        if cached is None:
+            state_path = self._sequence_state_path(ct, color_by)
+            if state_path is None:
+                return
+        if refuse_if_busy(self, "searching for a behavior", bg=self._bg):
+            return
+        match_mode = "contiguous" if self.chk_bp_sequence_strict.isChecked() else "subsequence"
+        require_start = self.chk_bp_sequence_start.isChecked()
+        require_end = self.chk_bp_sequence_end.isChecked()
+        state_col_cached = self._bp_sequence_state_col
+        self._log(f"🔎 Searching for sequence {target_states!r} ({match_mode})…")
+
+        def _search():
             from behav3d.analysis.behavior.state.sequence_search import (
                 find_tracks_matching_state_sequence,
             )
-            self._log(f"🔎 Searching for sequence {target_states!r} ({match_mode})…")
+            loaded = None
+            if cached is None:
+                loaded = self._read_sequence_source(state_path, color_by)
+                adata, state_col = loaded[0], loaded[1]
+            else:
+                adata, state_col = cached, state_col_cached
             results = find_tracks_matching_state_sequence(
                 adata,
                 target_states=target_states,
                 state_col=state_col,
                 match_mode=match_mode,
-                require_track_start=self.chk_bp_sequence_start.isChecked(),
-                require_track_end=self.chk_bp_sequence_end.isChecked(),
+                require_track_start=require_start,
+                require_track_end=require_end,
             )
-            self._bp_sequence_results = results
-            self._populate_bp_sequence_results_table(results)
-            self._log(f"✅ Found {len(results)} matching track(s).")
-        except Exception as e:
-            traceback.print_exc()
-            self._log(f"❌ Behavior sequence search failed: {e}")
+            return {
+                "loaded": loaded,
+                "adata": adata,
+                "state_col": state_col,
+                "results": results,
+                "bars": self._prepare_sequence_bar_data(adata, state_col, results),
+            }
 
-    def _populate_bp_sequence_results_table(self, results):
+        def _done(out):
+            if out["loaded"] is not None:
+                adata, state_col, labels = out["loaded"]
+                self._store_sequence_source(adata, state_col, color_by, labels)
+            self._bp_sequence_results = out["results"]
+            self._populate_bp_sequence_results_table(out["results"], prepared=out["bars"])
+            self._log(f"✅ Found {len(out['results'])} matching track(s).")
+
+        self._bg.run(
+            fn=_search,
+            desc="Searching for behavior…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_bp_sequence_find],
+            viewer=self.viewer,
+            inject_progress=False,
+            indeterminate=True,
+            on_done=_done,
+            on_failed=lambda err: self._log(f"❌ Behavior sequence search failed: {err}"),
+        )
+
+    def _prepare_sequence_bar_data(self, adata, state_col, results):
+        """Worker side: the colour map and per-track histories for the result rows."""
+        if adata is None or state_col is None or len(results) == 0:
+            return {}, {}
+        from behav3d.analysis.behavior.track.visualization.plots.exemplar_track_per_cluster import (
+            _build_state_color_map,
+        )
+        from behav3d.analysis.behavior.track.visualization.backprojection import (
+            build_track_state_sequence_lookup,
+        )
+        try:
+            _, state_color_map = _build_state_color_map(adata, state_col)
+            track_lookup = build_track_state_sequence_lookup(adata, state_col=state_col)
+        except Exception as exc:
+            self._log(f"⚠️ Could not prepare state bars: {exc}")
+            return {}, {}
+        return state_color_map, track_lookup
+
+    _SEQUENCE_ROWS_PER_SLICE = 8
+
+    def _populate_bp_sequence_results_table(self, results, prepared=None):
+        """Fill the match table. Rows are built a few at a time so a long list
+        never freezes the window (each row renders a small matplotlib bar)."""
         table = self.tbl_bp_sequence_matches
         table.setRowCount(0)
         table.setRowCount(len(results))
-        adata = self._bp_sequence_adata
-        state_col = self._bp_sequence_state_col
-        state_color_map, track_lookup = {}, {}
-        if adata is not None and state_col is not None and len(results) > 0:
-            from behav3d.analysis.behavior.track.visualization.plots.exemplar_track_per_cluster import (
-                _build_state_color_map,
-            )
-            from behav3d.analysis.behavior.track.visualization.backprojection import (
-                build_track_state_sequence_lookup,
-            )
-            try:
-                _, state_color_map = _build_state_color_map(adata, state_col)
-                track_lookup = build_track_state_sequence_lookup(adata, state_col=state_col)
-            except Exception as exc:
-                self._log(f"⚠️ Could not prepare state bars: {exc}")
-        for row_idx, (_, row) in enumerate(results.iterrows()):
-            sample_name = str(row["sample_name"])
-            track_id = int(row["TrackID"])
-            start_t, end_t = int(row["start_time"]), int(row["end_time"])
-            # start_t/end_t are the matched sequence's own span, not the whole
-            # track's — show the track's full length alongside it so it's
-            # clear how much of the track the match covers.
-            details_text = f"Sample {sample_name} · TrackID {track_id} · match t {start_t}–{end_t}"
-            track_df = track_lookup.get((sample_name, str(track_id)))
-            if track_df is not None and len(track_df) > 0:
-                import pandas as pd
-                track_times = pd.to_numeric(track_df["position_t"], errors="coerce").dropna()
-                if len(track_times) > 0:
-                    track_length = int(track_times.max()) - int(track_times.min()) + 1
-                    details_text += f" · track length {track_length}"
-            pixmap = None
-            if track_df is not None and len(state_color_map) > 0:
-                try:
-                    pixmap, _xlim = _render_compact_statebar_pixmap(track_df, state_color_map, state_col=state_col)
-                except Exception:
-                    pixmap = None
-            table.setCellWidget(
-                row_idx, 0,
-                _BehaviorMatchRowWidget(table, row_idx, details_text, pixmap),
-            )
-            table.resizeRowToContents(row_idx)
         self.btn_bp_sequence_visualize.setEnabled(False)
+        if prepared is None:
+            prepared = self._prepare_sequence_bar_data(
+                self._bp_sequence_adata, self._bp_sequence_state_col, results,
+            )
+        state_color_map, track_lookup = prepared
+        state_col = self._bp_sequence_state_col
+        generation = getattr(self, "_bp_sequence_fill_generation", 0) + 1
+        self._bp_sequence_fill_generation = generation
+        rows = list(results.iterrows())
+
+        def _fill(start):
+            if generation != self._bp_sequence_fill_generation:
+                return  # a newer search replaced this table
+            stop = min(start + self._SEQUENCE_ROWS_PER_SLICE, len(rows))
+            for row_idx in range(start, stop):
+                self._fill_sequence_row(
+                    table, row_idx, rows[row_idx][1], state_color_map, track_lookup, state_col,
+                )
+            if stop < len(rows):
+                QTimer.singleShot(0, lambda: _fill(stop))
+
+        _fill(0)
+
+    def _fill_sequence_row(self, table, row_idx, row, state_color_map, track_lookup, state_col):
+        sample_name = str(row["sample_name"])
+        track_id = int(row["TrackID"])
+        start_t, end_t = int(row["start_time"]), int(row["end_time"])
+        # start_t/end_t are the matched sequence's own span, not the whole
+        # track's — show the track's full length alongside it so it's
+        # clear how much of the track the match covers.
+        details_text = f"Sample {sample_name} · TrackID {track_id} · match t {start_t}–{end_t}"
+        track_df = track_lookup.get((sample_name, str(track_id)))
+        if track_df is not None and len(track_df) > 0:
+            import pandas as pd
+            track_times = pd.to_numeric(track_df["position_t"], errors="coerce").dropna()
+            if len(track_times) > 0:
+                track_length = int(track_times.max()) - int(track_times.min()) + 1
+                details_text += f" · track length {track_length}"
+        pixmap = None
+        if track_df is not None and len(state_color_map) > 0:
+            try:
+                pixmap, _xlim = _render_compact_statebar_pixmap(track_df, state_color_map, state_col=state_col)
+            except Exception:
+                pixmap = None
+        table.setCellWidget(
+            row_idx, 0,
+            _BehaviorMatchRowWidget(table, row_idx, details_text, pixmap),
+        )
+        table.resizeRowToContents(row_idx)
 
     def _on_visualize_matched_track(self):
         row_idx = self.tbl_bp_sequence_matches.currentRow()
@@ -5480,90 +5785,157 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
         color_by = self.combo_state_color_by.currentText()
         adata = self._bp_sequence_adata
         state_col = self._bp_sequence_state_col
+        if refuse_if_busy(self, "visualizing the matched track", bg=self._bg):
+            return
         self._log(f"▶ Visualizing TrackID {track_id} in sample '{sample_name}'…")
+
+        def _load():
+            return self._load_matched_track_data(
+                adata, state_col, ct, out_dir, sample_name, track_id,
+            )
+
+        self._bg.run(
+            fn=_load,
+            desc=f"Loading TrackID {track_id}…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_bp_sequence_visualize],
+            viewer=self.viewer,
+            inject_progress=False,
+            indeterminate=True,
+            on_done=lambda data: self._apply_matched_track(
+                data, color_by, opacity, sample_name, track_id, start_time, end_time,
+            ),
+            on_failed=lambda err: self._log(f"❌ Could not visualize matched track: {err}"),
+        )
+
+    def _load_matched_track_data(self, adata, state_col, ct, out_dir, sample_name, track_id):
+        """Worker side of "visualize matched track": reads files, no napari objects."""
+        import pandas as pd
+        from behav3d.analysis.behavior.state.visualization.backprojection import (
+            _resolve_raw_image_path,
+            _resolve_tracked_image_path,
+            _build_code_map,
+            _build_state_code_color_map,
+            _add_mapping_dock_widget,
+            _build_state_mapping_text,
+            _align_labels_to_raw_shape_for_view,
+            _validate_required_obs_columns,
+            prepare_state_code_lookup,
+            prepare_state_trajectory_data,
+        )
+        # Work on a table-only copy (obs and uns, no measurements): the shared
+        # search adata is read by the GUI thread (match table) while this runs,
+        # and the coordinate step below adds obs columns.
+        adata = adata[:, :0].copy()
+        from behav3d.analysis.behavior.state.utils import (
+            _get_classification_state_colors,
+            _get_classification_state_order,
+            _normalize_label_color_map,
+        )
+        from behav3d.analysis.backprojection import filter_track_image_to_ids
+        from behav3d.analysis.behavior.track.visualization.backprojection import (
+            add_track_cluster_trajectory_layers,
+        )
+        from behav3d.io.images import load_image
+
         try:
-            import pandas as pd
+            from behav3d.analysis.behavior.track.visualization.plots.exemplar_coordinate_utils import (
+                ensure_exemplar_coordinate_columns,
+            )
+            ensure_exemplar_coordinate_columns(
+                adata, output_dir=out_dir, cell_type=ct, require_pixel_for_video=True,
+            )
+        except Exception as exc:
+            self._log(f"⚠️ Could not prepare trajectory positions: {exc}")
+
+        obs_samples = adata.obs["sample_name"].astype(str)
+        sample_adata = adata[obs_samples == sample_name]
+        if sample_adata.n_obs == 0:
+            raise ValueError(f"No rows found for sample '{sample_name}' in state adata.")
+        _validate_required_obs_columns(
+            sample_adata.obs, required_cols=["TrackID", "position_t", state_col]
+        )
+
+        # Legend/colors are built from the whole sample's obs (not the
+        # single-track subset below) so they stay consistent with the
+        # rest of the UI rather than being whatever states this one
+        # track happens to visit.
+        state_order = _get_classification_state_order(sample_adata, state_col)
+        code_map = _build_code_map(sample_adata.obs, state_col=state_col, state_order=state_order)
+        if len(code_map) == 0:
+            raise ValueError(f"'{state_col}' has no non-empty labels for sample '{sample_name}'.")
+        state_colors = _normalize_label_color_map(
+            code_map.keys(), colors=_get_classification_state_colors(sample_adata, state_col)
+        )
+        code_colors = _build_state_code_color_map(code_map, state_colors=state_colors)
+        label_map = {str(code): str(label) for label, code in code_map.items()}
+
+        track_numeric = pd.to_numeric(sample_adata.obs["TrackID"], errors="coerce")
+        track_obs = sample_adata.obs[track_numeric == track_id].copy()
+        if len(track_obs) == 0:
+            raise ValueError(f"TrackID {track_id} not found in sample '{sample_name}'.")
+        state_code_lookup = prepare_state_code_lookup(
+            track_obs, state_col=state_col, code_map=code_map,
+        )
+
+        gui_metadata_csv_path = resolve_metadata_csv_path(self.metadata_loader)
+        raw_path = _resolve_raw_image_path(
+            out_dir, sample_name, verbose=False, metadata_csv_path=gui_metadata_csv_path
+        )
+        if raw_path is None or not Path(raw_path).exists():
+            raise FileNotFoundError(f"Raw image not found for sample '{sample_name}'.")
+        tracked_path = _resolve_tracked_image_path(
+            out_dir, sample_name, ct, verbose=False, metadata_csv_path=gui_metadata_csv_path
+        )
+        if tracked_path is None or not Path(tracked_path).exists():
+            raise FileNotFoundError(
+                f"Tracked image not found for sample '{sample_name}', cell_type '{ct}'."
+            )
+        raw_img = load_image(raw_path)
+        tracked_img = load_image(tracked_path)
+        tracked_view = _align_labels_to_raw_shape_for_view(tracked_img, raw_img, "TrackID", verbose=False)
+        tracked_view = filter_track_image_to_ids(tracked_view, [track_id])
+
+        trajectory_data = None
+        try:
+            trajectory_data = prepare_state_trajectory_data(track_obs, state_col=state_col)
+        except Exception as exc:
+            self._log(f"⚠️ Could not prepare trajectory: {exc}")
+        return {
+            "raw_img": raw_img,
+            "tracked_n_frames": int(tracked_img.shape[0]),
+            "tracked_view": tracked_view,
+            "tracked_path": Path(tracked_path),
+            "state_code_lookup": state_code_lookup,
+            "state_col": state_col,
+            "state_colors": state_colors,
+            "code_colors": code_colors,
+            "label_map": label_map,
+            "track_obs": track_obs,
+            "trajectory_data": trajectory_data,
+        }
+
+    def _apply_matched_track(
+        self, data, color_by, opacity, sample_name, track_id, start_time, end_time,
+    ):
+        """GUI-thread side: builds the napari layers and docks from ``data``."""
+        try:
             from behav3d.analysis.behavior.state.visualization.backprojection import (
-                _resolve_raw_image_path,
-                _resolve_tracked_image_path,
-                _build_code_map,
-                _build_state_code_color_map,
                 _add_mapping_dock_widget,
                 _build_state_mapping_text,
-                _align_labels_to_raw_shape_for_view,
-                _validate_required_obs_columns,
-                prepare_state_code_lookup,
-                prepare_state_trajectory_data,
             )
-            from behav3d.analysis.behavior.state.utils import (
-                _get_classification_state_colors,
-                _get_classification_state_order,
-                _normalize_label_color_map,
-            )
-            from behav3d.analysis.backprojection import filter_track_image_to_ids
             from behav3d.analysis.behavior.track.visualization.backprojection import (
                 add_track_cluster_trajectory_layers,
             )
-            from behav3d.io.images import load_image
-
-            try:
-                from behav3d.analysis.behavior.track.visualization.plots.exemplar_coordinate_utils import (
-                    ensure_exemplar_coordinate_columns,
-                )
-                ensure_exemplar_coordinate_columns(
-                    adata, output_dir=out_dir, cell_type=ct, require_pixel_for_video=True,
-                )
-            except Exception as exc:
-                self._log(f"⚠️ Could not prepare trajectory positions: {exc}")
-
-            obs_samples = adata.obs["sample_name"].astype(str)
-            sample_adata = adata[obs_samples == sample_name]
-            if sample_adata.n_obs == 0:
-                raise ValueError(f"No rows found for sample '{sample_name}' in state adata.")
-            _validate_required_obs_columns(
-                sample_adata.obs, required_cols=["TrackID", "position_t", state_col]
-            )
-
-            # Legend/colors are built from the whole sample's obs (not the
-            # single-track subset below) so they stay consistent with the
-            # rest of the UI rather than being whatever states this one
-            # track happens to visit.
-            state_order = _get_classification_state_order(sample_adata, state_col)
-            code_map = _build_code_map(sample_adata.obs, state_col=state_col, state_order=state_order)
-            if len(code_map) == 0:
-                raise ValueError(f"'{state_col}' has no non-empty labels for sample '{sample_name}'.")
-            state_colors = _normalize_label_color_map(
-                code_map.keys(), colors=_get_classification_state_colors(sample_adata, state_col)
-            )
-            code_colors = _build_state_code_color_map(code_map, state_colors=state_colors)
-            label_map = {str(code): str(label) for label, code in code_map.items()}
-
-            track_numeric = pd.to_numeric(sample_adata.obs["TrackID"], errors="coerce")
-            track_obs = sample_adata.obs[track_numeric == track_id].copy()
-            if len(track_obs) == 0:
-                raise ValueError(f"TrackID {track_id} not found in sample '{sample_name}'.")
-            state_code_lookup = prepare_state_code_lookup(
-                track_obs, state_col=state_col, code_map=code_map,
-            )
-
-            gui_metadata_csv_path = resolve_metadata_csv_path(self.metadata_loader)
-            raw_path = _resolve_raw_image_path(
-                out_dir, sample_name, verbose=False, metadata_csv_path=gui_metadata_csv_path
-            )
-            if raw_path is None or not Path(raw_path).exists():
-                raise FileNotFoundError(f"Raw image not found for sample '{sample_name}'.")
-            tracked_path = _resolve_tracked_image_path(
-                out_dir, sample_name, ct, verbose=False, metadata_csv_path=gui_metadata_csv_path
-            )
-            if tracked_path is None or not Path(tracked_path).exists():
-                raise FileNotFoundError(
-                    f"Tracked image not found for sample '{sample_name}', cell_type '{ct}'."
-                )
-            raw_img = load_image(raw_path)
-            tracked_img = load_image(tracked_path)
-            tracked_view = _align_labels_to_raw_shape_for_view(tracked_img, raw_img, "TrackID", verbose=False)
-            tracked_view = filter_track_image_to_ids(tracked_view, [track_id])
-
+            raw_img = data["raw_img"]
+            tracked_view = data["tracked_view"]
+            tracked_path = data["tracked_path"]
+            state_code_lookup = data["state_code_lookup"]
+            state_col = data["state_col"]
+            state_colors = data["state_colors"]
+            code_colors = data["code_colors"]
+            label_map = data["label_map"]
+            track_obs = data["track_obs"]
             # Full viewer reset — identical pattern to _on_show_state_bp, so
             # this preview never coexists with a previous whole-sample or
             # feature backprojection preview.
@@ -5602,14 +5974,14 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             self._refresh_state_bp_layer()
             self._connect_state_bp_dims_listener()
 
-            trajectory_data = prepare_state_trajectory_data(track_obs, state_col=state_col)
+            trajectory_data = data["trajectory_data"]
             add_track_cluster_trajectory_layers(
                 self.viewer,
                 trajectory_data=trajectory_data,
                 code_colors=code_colors,
                 label_map=label_map,
                 output_col=state_col,
-                tail_length=int(tracked_img.shape[0]),
+                tail_length=data["tracked_n_frames"],
                 blending="opaque",
                 single_layer=True,
             )
@@ -5848,7 +6220,11 @@ class StateClassificationSubTab(_ReportSettingsMixin, QWidget):
             dpi = int(panel.spin_dpi.value()) if panel else 150
             reuse = getattr(panel, "chk_reuse", None)
             reuse = reuse.isChecked() if reuse else True
-            open_pdf_in_napari(path, dpi=dpi, reuse=reuse)
+            # Pages are rendered in the background; the layer is added when ready.
+            open_pdf_in_napari_async(
+                path, dpi=dpi, reuse=reuse,
+                on_error=lambda e: self._log(f"Could not open in napari: {e}"),
+            )
         except Exception as e:
             traceback.print_exc()
             self._log(f"Could not open in napari: {e}")
@@ -7205,6 +7581,68 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             "Runs quality-control diagnostics on the trajectory clustering "
             "(UMAP, cluster-size and distance plots)."
         ))
+        # The same three UMAP settings as in Advanced Configuration, shown next to
+        # the buttons that use them. Each pair is kept in step (see _link_spinboxes).
+        self._diag_umap_frame = QFrame()
+        diag_umap_form = QFormLayout(self._diag_umap_frame)
+        diag_umap_form.setSpacing(3)
+        diag_umap_form.setContentsMargins(0, 0, 0, 0)
+        self.spin_diag_umap_neighbors = QSpinBox()
+        self.spin_diag_umap_neighbors.setRange(2, 200)
+        self.spin_diag_umap_neighbors.setValue(self.spin_dtw_umap_neighbors.value())
+        self.spin_diag_umap_neighbors.setMaximumWidth(90)
+        diag_umap_form.addRow("UMAP n_neighbors:", make_help_row(
+            self.spin_diag_umap_neighbors, "UMAP n_neighbors",
+            "How many nearby tracks each point looks at. Lower shows small groups, "
+            "higher shows the big picture."
+        ))
+        self.spin_diag_umap_min_dist = QDoubleSpinBox()
+        self.spin_diag_umap_min_dist.setRange(0.0, 3.0)
+        self.spin_diag_umap_min_dist.setSingleStep(0.05)
+        self.spin_diag_umap_min_dist.setDecimals(3)
+        self.spin_diag_umap_min_dist.setValue(self.spin_dtw_umap_min_dist.value())
+        self.spin_diag_umap_min_dist.setMaximumWidth(90)
+        diag_umap_form.addRow("UMAP min_dist:", make_help_row(
+            self.spin_diag_umap_min_dist, "UMAP min_dist",
+            "How close points may sit. Higher spreads them out. Cannot be above spread."
+        ))
+        self.spin_diag_umap_spread = QDoubleSpinBox()
+        self.spin_diag_umap_spread.setRange(0.1, 5.0)
+        self.spin_diag_umap_spread.setSingleStep(0.25)
+        self.spin_diag_umap_spread.setDecimals(2)
+        self.spin_diag_umap_spread.setValue(self.spin_dtw_umap_spread.value())
+        self.spin_diag_umap_spread.setMaximumWidth(90)
+        diag_umap_form.addRow("UMAP spread:", make_help_row(
+            self.spin_diag_umap_spread, "UMAP spread",
+            "How far apart the dots are overall."
+        ))
+        self.spin_diag_umap_spread.valueChanged.connect(self.spin_diag_umap_min_dist.setMaximum)
+        self.spin_diag_umap_min_dist.setMaximum(self.spin_diag_umap_spread.value())
+        for canonical, mirror in (
+            (self.spin_dtw_umap_neighbors, self.spin_diag_umap_neighbors),
+            (self.spin_dtw_umap_spread, self.spin_diag_umap_spread),
+            (self.spin_dtw_umap_min_dist, self.spin_diag_umap_min_dist),
+        ):
+            _link_spinboxes(canonical, mirror)
+        g_diag.addWidget(self._diag_umap_frame)
+        # The original method uses UMAP to form its clusters, so it cannot be
+        # redrawn here without re-running; say where to change it instead.
+        self._diag_umap_legacy_note = _make_info_label(
+            "In this method UMAP also decides the clusters. Change the UMAP settings in "
+            "Advanced Configuration and run again; the saved distances make the re-run quick."
+        )
+        self._diag_umap_legacy_note.hide()
+        g_diag.addWidget(self._diag_umap_legacy_note)
+        self.btn_umap_only = QPushButton("▶ Calculate UMAP only")
+        _style_secondary(self.btn_umap_only)
+        self.btn_umap_only.setEnabled(False)
+        self.btn_umap_only.setToolTip(_UMAP_ONLY_TIP)
+        umap_row = QHBoxLayout()
+        umap_row.addWidget(self.btn_umap_only, stretch=1)
+        self.btn_view_umap = _make_view_btn()
+        self.btn_view_umap.setToolTip("View the latest UMAP plots (enabled once they exist)")
+        umap_row.addWidget(self.btn_view_umap)
+        g_diag.addLayout(umap_row)
         diag_row = QHBoxLayout()
         self.btn_diagnostics = QPushButton("▶ Create Diagnostics")
         _style_secondary(self.btn_diagnostics)
@@ -7972,7 +8410,9 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.btn_exemplars.clicked.connect(self._on_exemplars)
         _wire_view_btn(self.btn_view_exemplars, self._on_view, "track_exemplars")
         self.btn_diagnostics.clicked.connect(self._on_diagnostics)
+        self.btn_umap_only.clicked.connect(self._on_umap_only)
         _wire_view_btn(self.btn_view_diagnostics, self._on_view, "track_diagnostics")
+        _wire_view_btn(self.btn_view_umap, self._on_view, "track_umap")
         self.btn_track_proportions.clicked.connect(self._on_track_proportions)
         _wire_view_btn(self.btn_view_track_proportions, self._on_view, "track_proportions")
         self.btn_feature_heatmap.clicked.connect(self._on_feature_heatmap)
@@ -8434,6 +8874,24 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         self.btn_run_track.setText(
             "▶ Run Bout/Proportion Clustering" if is_bouts else "▶ Run Track Clustering"
         )
+        self._update_diag_umap_mode()
+
+    def _update_diag_umap_mode(self):
+        """Show the Diagnostic UMAP settings and button where UMAP is display only.
+
+        Hidden for bouts (no UMAP of distances). For the original method UMAP
+        decides the clusters, so a note replaces the controls.
+        """
+        if not hasattr(self, "_diag_umap_frame"):
+            return
+        is_feature_based = self.combo_clustering_family.currentData() == "feature_based"
+        is_legacy = is_feature_based and self.chk_run_legacy_behav3d.isChecked()
+        is_bouts = (not is_feature_based) and self._basis() == "bouts"
+        show_controls = not (is_legacy or is_bouts)
+        self._diag_umap_frame.setVisible(show_controls)
+        self.btn_umap_only.setVisible(show_controls)
+        self.btn_view_umap.setVisible(show_controls)
+        self._diag_umap_legacy_note.setVisible(is_legacy)
 
     def _shows_feature_selector(self, family: Optional[str] = None) -> bool:
         """Whether the Trajectory Features selector is the active input for
@@ -8555,6 +9013,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         else:
             self._apply_track_input_mode()
 
+        self._update_diag_umap_mode()
         self._update_track_config_summary()
 
     def _basis(self) -> str:
@@ -9153,6 +9612,11 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         # unlocks as soon as a clustering result is on disk.
         track_path = self._track_adata_path(ct_now) if ct_now else None
         has_trajectory = bool(track_path and track_path.exists())
+        self.btn_umap_only.setEnabled(has_trajectory)
+        self.btn_umap_only.setToolTip(
+            _UMAP_ONLY_TIP if has_trajectory
+            else "Run State Trajectory clustering first; this needs the saved clustering result."
+        )
         self._plots_entry_btn.setEnabled(has_trajectory)
         self._plots_entry_btn.setToolTip(
             "" if has_trajectory
@@ -9630,7 +10094,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         if not ct:
             for btn in (
                 self.btn_view_exemplars,
-                self.btn_view_diagnostics, self.btn_view_track_proportions,
+                self.btn_view_diagnostics, self.btn_view_umap, self.btn_view_track_proportions,
                 self.btn_view_feature_heatmap, self.btn_view_window_transitions,
                 self.btn_view_transition_analysis, self.btn_view_track_condition_comparison,
                 self.btn_view_contact_rate, self.btn_view_contact_composition,
@@ -9649,6 +10113,9 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
         qc_dirs = self._track_diagnostics_qc_dirs(traj_dir)
         self.btn_view_diagnostics.setEnabled(
             any(any(qc_dir.glob("*.pdf")) for qc_dir in qc_dirs)
+        )
+        self.btn_view_umap.setEnabled(
+            any(any(qc_dir.glob(_UMAP_PDF_GLOB)) for qc_dir in qc_dirs)
         )
         proportions_dir = traj_dir / "behavior_proportions" if traj_dir else None
         self.btn_view_track_proportions.setEnabled(
@@ -10237,11 +10704,14 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             QMessageBox.warning(self, "No data", "Run track clustering first.")
             return
         path = self._track_adata_path(ct)
+        # The relabel happens here, in memory; the (slow) write of the model file
+        # runs in a background job so the window never freezes on it.
         dlg = RenameClusterDialog(
             mode="track",
             model_adata=self._track_adata,
             adata_path=path,
             parent=self,
+            defer_persist=True,
         )
         dlg.clusters_renamed.connect(
             lambda mapping: self._log(f"✅ Track clusters renamed: {mapping}")
@@ -10251,14 +10721,25 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             self._update_view_buttons()
             if self._track_adata is not None:
                 self._sync_track_cluster_combo(self._track_adata)
-                self._regenerate_track_reports_after_rename(ct)
+                _save_renamed_in_background(
+                    self, dlg, path,
+                    desc=f"Saving renamed track clusters ({ct})…",
+                    buttons=[self.btn_rename_track],
+                    on_saved=lambda: self._after_track_rename_saved(ct, path),
+                    key_attr="_track_adata_key",
+                )
 
-    def _regenerate_track_reports_after_rename(self, ct: str):
+    def _after_track_rename_saved(self, ct: str, path):
+        self._update_view_buttons()
+        self._regenerate_track_reports_after_rename(ct, chained=True)
+
+    def _regenerate_track_reports_after_rename(self, ct: str, chained: bool = False):
         """Re-run diagnostics plus a lightweight exemplar/medoid overview grid so plots
         reflect the just-renamed labels/colors. Deliberately does NOT regenerate the
         behavior-proportions plot or the full per-cluster/per-example exemplar PDFs
         (example_tracks/) - those are expensive and remain manual-only, via their
-        dedicated buttons."""
+        dedicated buttons. The model file itself was already saved by the rename,
+        so it is not written a second time here."""
         if self._track_adata is None or self._bg.is_running():
             return
         out = self._out_dir()
@@ -10270,10 +10751,8 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
 
         def _run(**kw):
             from behav3d.analysis.behavior.track.state_dtw import (
-                FEATURE_ONLY_METHODS,
                 save_dtaidistance_diagnostics,
-                save_dtaidistance_exemplar_overview,
-                save_dtaidistance_medoid_overview,
+                save_dtaidistance_overviews,
             )
             from behav3d.analysis.behavior.track.visualization.plots.reports import (
                 generate_track_clustering_report_pdfs,
@@ -10297,10 +10776,13 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                     verbose=True,
                 )
             else:
+                # The rename already saved the model, so do not write it again;
+                # the seed is left to the model's own so its stored UMAP is reused.
                 diag = save_dtaidistance_diagnostics(
                     adata_tracks=track_adata,
                     output_dir=str(out) if out else "",
                     cell_type=ct,
+                    save_outputs=False,
                     verbose=True,
                 )
             result = {"diagnostics": diag}
@@ -10315,6 +10797,15 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             # reflects the just-renamed cluster labels/colors rather than staying
             # stale - caught locally so a failure here doesn't take down the
             # reports above, which already succeeded by this point.
+            # Overviews draw state bars, so a model built without behavioral states
+            # skips them instead of opening the big per-timepoint file just to fail.
+            has_states = bool(
+                (track_adata.uns.get("dtai_trajectory_clustering", {}) or {}).get(
+                    "has_behavioral_states", True
+                )
+            )
+            if not has_states:
+                return result
             try:
                 if method == "bouts_feature_clustering":
                     # Reuse the same plotting/saving logic bouts.py runs right
@@ -10331,24 +10822,18 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                         verbose=True,
                     )
                 else:
-                    result["exemplar_overview"] = save_dtaidistance_exemplar_overview(
-                        track_adata,
-                        output_dir=str(out) if out else "",
-                        cell_type=ct,
-                        verbose=True,
+                    # Example and medoid overviews share one read of the big
+                    # per-timepoint file (a medoid failure keeps the example PDF).
+                    result.update(
+                        save_dtaidistance_overviews(
+                            track_adata,
+                            output_dir=str(out) if out else "",
+                            cell_type=ct,
+                            verbose=True,
+                        )
                     )
             except Exception as exc:
                 result["exemplar_overview_error"] = str(exc)
-            if method not in FEATURE_ONLY_METHODS:
-                try:
-                    result["medoid_overview"] = save_dtaidistance_medoid_overview(
-                        track_adata,
-                        output_dir=str(out) if out else "",
-                        cell_type=ct,
-                        verbose=True,
-                    )
-                except Exception as exc:
-                    result["medoid_overview_error"] = str(exc)
             return result
 
         self._bg.run(
@@ -10358,6 +10843,7 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             buttons=[self.btn_rename_track],
             viewer=self.viewer,
             inject_progress=False,
+            chained=chained,
             on_done=lambda r: (
                 self._log("✅ Track reports refreshed after rename."),
                 self._update_view_buttons(),
@@ -10856,10 +11342,8 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
 
         def _run(**kw):
             from behav3d.analysis.behavior.track.state_dtw import (
-                FEATURE_ONLY_METHODS,
                 save_dtaidistance_diagnostics,
-                save_dtaidistance_exemplar_overview,
-                save_dtaidistance_medoid_overview,
+                save_dtaidistance_overviews,
             )
             method = (track_adata.uns.get("dtai_trajectory_clustering", {}) or {}).get("method")
             if method == "original_behav3d_feature_dtw":
@@ -10931,29 +11415,18 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                             verbose=True,
                         )
                     else:
-                        save_dtaidistance_exemplar_overview(
+                        # Example and medoid overviews share one read of the big
+                        # per-timepoint file. The medoid overview needs a pairwise
+                        # DTW distance matrix, which bouts and Original BEHAV3D
+                        # do not have, so they never reach this branch.
+                        save_dtaidistance_overviews(
                             track_adata,
                             output_dir=str(out) if out else "",
                             cell_type=ct,
                             verbose=True,
                         )
                 except Exception as _exc:
-                    print(f"[BEHAV3D] Could not generate exemplar overview: {_exc}")
-            # Medoid overview requires a precomputed pairwise DTW distance
-            # matrix to pick a per-cluster medoid - structurally unavailable
-            # for feature-based clustering methods (bouts and Original
-            # BEHAV3D), so re-running clustering can never produce it for
-            # these; skip instead of always failing with a misleading message.
-            if method not in FEATURE_ONLY_METHODS and has_states:
-                try:
-                    save_dtaidistance_medoid_overview(
-                        track_adata,
-                        output_dir=str(out) if out else "",
-                        cell_type=ct,
-                        verbose=True,
-                    )
-                except Exception as _exc:
-                    print(f"[BEHAV3D] Could not generate medoid overview: {_exc}")
+                    print(f"[BEHAV3D] Could not generate example/medoid overviews: {_exc}")
             return result
 
         self._bg.run(
@@ -10973,6 +11446,56 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             self._log(f"⚠ Diagnostics done for '{ct}', but UMAP was skipped: {umap_error}")
         else:
             self._log(f"✅ Diagnostics done for '{ct}'.")
+        self._update_view_buttons()
+        self._notify_results()
+
+    def _on_umap_only(self):
+        """Redraw only the UMAP pages with the current UMAP settings.
+
+        Quick alternative to Create Diagnostics: no model rewrite and no example
+        or medoid overviews. Works on the loaded model, so the finished embedding
+        is reused if Create Diagnostics follows with the same settings.
+        """
+        ct = self._cell_type()
+        if not ct:
+            return
+        if self._track_adata is None:
+            QMessageBox.warning(
+                self, "No data",
+                "The saved trajectory clustering is not loaded yet. Run track clustering "
+                "first, or wait for the result to finish loading.",
+            )
+            return
+        if refuse_if_busy(self, "calculating the UMAP"):
+            return
+        out = self._out_dir()
+        track_adata = self._track_adata
+        umap_params = {**self._dtw_umap_params(), "random_state": int(self.spin_seed.value())}
+        self._log(f"▶ Calculating UMAP for '{ct}'…")
+
+        def _run(**kw):
+            from behav3d.analysis.behavior.track.state_dtw import save_dtaidistance_umap_only
+            return save_dtaidistance_umap_only(
+                track_adata,
+                output_dir=str(out) if out else "",
+                cell_type=ct,
+                **umap_params,
+                verbose=True,
+            )
+
+        self._bg.run(
+            fn=_run,
+            desc=f"UMAP ({ct})…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_umap_only, self.btn_diagnostics],
+            viewer=self.viewer,
+            inject_progress=False,
+            on_done=lambda r: self._on_umap_only_done(r, ct),
+            on_failed=lambda e: self._log(f"❌ UMAP failed: {e}"),
+        )
+
+    def _on_umap_only_done(self, result, ct):
+        self._log(f"✅ UMAP plots saved for '{ct}': {(result or {}).get('umap_pdf', '')}")
         self._update_view_buttons()
         self._notify_results()
 
@@ -12257,83 +12780,186 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 "Run State Classification or Track Clustering first."
             )
             return
+        if refuse_if_busy(self, "loading the track backprojection", bg=self._bg):
+            return
+        include_traj = self.chk_show_track_trajectories.isChecked()
+        color_by_text = self.combo_track_color_by.currentText()
         self._log(f"▶ Loading track backprojection for '{ct}' / sample '{sample}'…")
+
+        def _load():
+            return self._load_track_bp_data(
+                ct, sample, color_by_text, track_path, state_adata_path, include_traj,
+            )
+
+        self._bg.run(
+            fn=_load,
+            desc=f"Loading track backprojection ({ct})…",
+            progress_row=self.progress_row,
+            buttons=[self.btn_show_track_bp],
+            viewer=self.viewer,
+            inject_progress=False,
+            indeterminate=True,
+            on_done=lambda data: self._apply_track_bp(data, opacity),
+            on_failed=lambda err: self._log(f"❌ Backprojection failed: {err}"),
+        )
+
+    def _load_track_bp_data(
+        self, ct, sample, color_by_text, track_path, state_adata_path, include_traj,
+    ):
+        """Worker side of the track backprojection: reads files, no napari objects."""
+        import scanpy as sc
+        from behav3d.analysis.behavior.state.visualization.backprojection import (
+            _resolve_raw_image_path,
+            _resolve_tracked_image_path,
+            _build_code_map,
+            _build_state_code_color_map,
+            _add_mapping_dock_widget,
+            _build_state_mapping_text,
+            _align_labels_to_raw_shape_for_view,
+        )
+        from behav3d.analysis.behavior.state.utils import (
+            _get_classification_state_colors,
+            _get_classification_state_order,
+            _normalize_label_color_map,
+        )
+        from behav3d.analysis.behavior.track.visualization.backprojection import (
+            build_track_cluster_frame_assignments,
+            prepare_track_cluster_code_lookup,
+            _add_track_statebar_click_dock,
+        )
+        from behav3d.analysis.backprojection import filter_track_image_to_ids
+        from behav3d.io.images import load_image
+        out_dir = self._out_dir()
+        if not out_dir:
+            raise ValueError("No output directory set.")
+        adata_tracks = _read_h5ad_shared(str(track_path))
+        # Same choice the GUI thread makes in ``_sync_track_cluster_combo``,
+        # worked out without touching any widget.
+        from behav3d.napari._rename_dialog import _track_cluster_col
+        primary = _track_cluster_col(adata_tracks)
+        color_by = color_by_text
+        if primary is not None:
+            options = [primary]
+            if f"{primary}_original" in adata_tracks.obs.columns:
+                options.append(f"{primary}_original")
+            if color_by not in options:
+                color_by = options[0]
+        state_adata_path = self._per_timepoint_adata_path(ct, adata_tracks) or state_adata_path
+        adata_full = _read_h5ad_shared(str(state_adata_path))
+        cluster_col = color_by if color_by else "ClusterID"
+        output_col = "track_behavioral_cluster"
+        obs_samples = adata_tracks.obs["sample_name"].astype(str)
+        sample_name = sample if sample else obs_samples.iloc[0]
+
+        backproj_obs, _missing_windows = build_track_cluster_frame_assignments(
+            adata_full=adata_full,
+            adata_tracks=adata_tracks,
+            cluster_col=cluster_col,
+            output_col=output_col,
+            sample_name=sample_name,
+            verbose=False,
+        )
+        state_order = _get_classification_state_order(adata_tracks, cluster_col)
+        code_map = _build_code_map(backproj_obs, state_col=output_col, state_order=state_order)
+        if len(code_map) == 0:
+            raise ValueError(f"'{cluster_col}' has no non-empty labels for sample '{sample_name}'.")
+        state_colors = _normalize_label_color_map(
+            code_map.keys(), colors=_get_classification_state_colors(adata_tracks, cluster_col)
+        )
+        code_colors = _build_state_code_color_map(code_map, state_colors=state_colors)
+        label_map = {str(code): str(label) for label, code in code_map.items()}
+        cluster_code_lookup = prepare_track_cluster_code_lookup(
+            backproj_obs, code_map, output_col=output_col,
+        )
+
+        gui_metadata_csv_path = resolve_metadata_csv_path(self.metadata_loader)
+        raw_path = _resolve_raw_image_path(
+            out_dir, sample_name, verbose=False, metadata_csv_path=gui_metadata_csv_path
+        )
+        if raw_path is None or not Path(raw_path).exists():
+            raise FileNotFoundError(f"Raw image not found for sample '{sample_name}'.")
+        tracked_path = _resolve_tracked_image_path(
+            out_dir, sample_name, ct, verbose=False, metadata_csv_path=gui_metadata_csv_path
+        )
+        if tracked_path is None or not Path(tracked_path).exists():
+            raise FileNotFoundError(
+                f"Tracked image not found for sample '{sample_name}', cell_type '{ct}'."
+            )
+        raw_img = load_image(raw_path)
+        tracked_img = load_image(tracked_path)
+        tracked_view = _align_labels_to_raw_shape_for_view(tracked_img, raw_img, "TrackID", verbose=False)
+        keep_ids = cluster_code_lookup["TrackID"].unique()
+        tracked_view = filter_track_image_to_ids(tracked_view, keep_ids)
+
+        trajectory_data = None
+        if include_traj:
+            try:
+                from behav3d.analysis.behavior.track.visualization.plots.exemplar_coordinate_utils import (
+                    ensure_exemplar_coordinate_columns,
+                )
+                from behav3d.analysis.behavior.track.visualization.backprojection import (
+                    prepare_track_cluster_trajectory_data,
+                )
+                ensure_exemplar_coordinate_columns(
+                    adata_full, output_dir=out_dir, cell_type=ct, require_pixel_for_video=True,
+                )
+                trajectory_data = prepare_track_cluster_trajectory_data(
+                    adata_full=adata_full,
+                    backproj_obs=backproj_obs,
+                    output_col=output_col,
+                    sample_name=sample_name,
+                )
+            except Exception as exc:
+                self._log(f"⚠️ Could not prepare trajectory data: {exc}")
+
+        from behav3d.core.state_columns import resolve_full_state_col
+        statebar_full = adata_full
+        resolved_full_state_col = resolve_full_state_col(statebar_full)
+        if resolved_full_state_col is None:
+            # Features-only per-frame files (e.g. original BEHAV3D) carry no
+            # states; use the State Classification output when it exists.
+            states_path = self._state_adata_path(ct)
+            if states_path and states_path.exists() and Path(states_path) != Path(state_adata_path):
+                statebar_full = _read_h5ad_shared(str(states_path))
+                resolved_full_state_col = resolve_full_state_col(statebar_full)
+        return {
+            "sample_name": sample_name,
+            "adata_tracks": adata_tracks,
+            "cluster_col": cluster_col,
+            "output_col": output_col,
+            "raw_img": raw_img,
+            "tracked_n_frames": int(tracked_img.shape[0]),
+            "tracked_view": tracked_view,
+            "tracked_path": Path(tracked_path),
+            "cluster_code_lookup": cluster_code_lookup,
+            "code_colors": code_colors,
+            "label_map": label_map,
+            "trajectory_data": trajectory_data,
+            "statebar_full": statebar_full,
+            "resolved_full_state_col": resolved_full_state_col,
+        }
+
+    def _apply_track_bp(self, data, opacity):
+        """GUI-thread side: builds the napari layers and docks from ``data``."""
         try:
-            import scanpy as sc
             from behav3d.analysis.behavior.state.visualization.backprojection import (
-                _resolve_raw_image_path,
-                _resolve_tracked_image_path,
-                _build_code_map,
-                _build_state_code_color_map,
                 _add_mapping_dock_widget,
                 _build_state_mapping_text,
-                _align_labels_to_raw_shape_for_view,
-            )
-            from behav3d.analysis.behavior.state.utils import (
-                _get_classification_state_colors,
-                _get_classification_state_order,
-                _normalize_label_color_map,
             )
             from behav3d.analysis.behavior.track.visualization.backprojection import (
-                build_track_cluster_frame_assignments,
-                prepare_track_cluster_code_lookup,
                 _add_track_statebar_click_dock,
             )
-            from behav3d.analysis.backprojection import filter_track_image_to_ids
-            from behav3d.io.images import load_image
-            out_dir = self._out_dir()
-            if not out_dir:
-                raise ValueError("No output directory set.")
-            adata_tracks = _read_h5ad_shared(str(track_path))
+            sample_name = data["sample_name"]
+            adata_tracks = data["adata_tracks"]
+            cluster_col = data["cluster_col"]
+            output_col = data["output_col"]
+            raw_img = data["raw_img"]
+            tracked_view = data["tracked_view"]
+            tracked_path = data["tracked_path"]
+            cluster_code_lookup = data["cluster_code_lookup"]
+            code_colors = data["code_colors"]
+            label_map = data["label_map"]
             self._sync_track_cluster_combo(adata_tracks)
-            color_by = self.combo_track_color_by.currentText()
-            state_adata_path = self._per_timepoint_adata_path(ct, adata_tracks) or state_adata_path
-            adata_full = _read_h5ad_shared(str(state_adata_path))
-            cluster_col = color_by if color_by else "ClusterID"
-            output_col = "track_behavioral_cluster"
-            obs_samples = adata_tracks.obs["sample_name"].astype(str)
-            sample_name = sample if sample else obs_samples.iloc[0]
-
-            backproj_obs, _missing_windows = build_track_cluster_frame_assignments(
-                adata_full=adata_full,
-                adata_tracks=adata_tracks,
-                cluster_col=cluster_col,
-                output_col=output_col,
-                sample_name=sample_name,
-                verbose=False,
-            )
-            state_order = _get_classification_state_order(adata_tracks, cluster_col)
-            code_map = _build_code_map(backproj_obs, state_col=output_col, state_order=state_order)
-            if len(code_map) == 0:
-                raise ValueError(f"'{cluster_col}' has no non-empty labels for sample '{sample_name}'.")
-            state_colors = _normalize_label_color_map(
-                code_map.keys(), colors=_get_classification_state_colors(adata_tracks, cluster_col)
-            )
-            code_colors = _build_state_code_color_map(code_map, state_colors=state_colors)
-            label_map = {str(code): str(label) for label, code in code_map.items()}
-            cluster_code_lookup = prepare_track_cluster_code_lookup(
-                backproj_obs, code_map, output_col=output_col,
-            )
-
-            gui_metadata_csv_path = resolve_metadata_csv_path(self.metadata_loader)
-            raw_path = _resolve_raw_image_path(
-                out_dir, sample_name, verbose=False, metadata_csv_path=gui_metadata_csv_path
-            )
-            if raw_path is None or not Path(raw_path).exists():
-                raise FileNotFoundError(f"Raw image not found for sample '{sample_name}'.")
-            tracked_path = _resolve_tracked_image_path(
-                out_dir, sample_name, ct, verbose=False, metadata_csv_path=gui_metadata_csv_path
-            )
-            if tracked_path is None or not Path(tracked_path).exists():
-                raise FileNotFoundError(
-                    f"Tracked image not found for sample '{sample_name}', cell_type '{ct}'."
-                )
-            raw_img = load_image(raw_path)
-            tracked_img = load_image(tracked_path)
-            tracked_view = _align_labels_to_raw_shape_for_view(tracked_img, raw_img, "TrackID", verbose=False)
-            keep_ids = cluster_code_lookup["TrackID"].unique()
-            tracked_view = filter_track_image_to_ids(tracked_view, keep_ids)
-
             # Full viewer reset — see the matching comment in
             # ``_on_show_state_bp`` above.
             self._teardown_track_bp_preview()
@@ -12373,31 +12999,18 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             self._refresh_track_bp_layer()
             self._connect_track_bp_dims_listener()
 
-            if self.chk_show_track_trajectories.isChecked():
+            if data.get("trajectory_data") is not None:
                 try:
-                    from behav3d.analysis.behavior.track.visualization.plots.exemplar_coordinate_utils import (
-                        ensure_exemplar_coordinate_columns,
-                    )
                     from behav3d.analysis.behavior.track.visualization.backprojection import (
-                        prepare_track_cluster_trajectory_data,
                         add_track_cluster_trajectory_layers,
-                    )
-                    ensure_exemplar_coordinate_columns(
-                        adata_full, output_dir=out_dir, cell_type=ct, require_pixel_for_video=True,
-                    )
-                    trajectory_data = prepare_track_cluster_trajectory_data(
-                        adata_full=adata_full,
-                        backproj_obs=backproj_obs,
-                        output_col=output_col,
-                        sample_name=sample_name,
                     )
                     add_track_cluster_trajectory_layers(
                         self.viewer,
-                        trajectory_data=trajectory_data,
+                        trajectory_data=data["trajectory_data"],
                         code_colors=code_colors,
                         label_map=label_map,
                         output_col=output_col,
-                        tail_length=int(tracked_img.shape[0]),
+                        tail_length=data["tracked_n_frames"],
                     )
                 except Exception as exc:
                     self._log(f"⚠️ Could not add trajectory layers: {exc}")
@@ -12413,16 +13026,8 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             )
             if track_mapping_dock is not None:
                 track_mapping_dock.widget()._behav3d_backprojection_legend_dock = True
-            from behav3d.core.state_columns import resolve_full_state_col
-            statebar_full = adata_full
-            resolved_full_state_col = resolve_full_state_col(statebar_full)
-            if resolved_full_state_col is None:
-                # Features-only per-frame files (e.g. original BEHAV3D) carry no
-                # states; use the State Classification output when it exists.
-                states_path = self._state_adata_path(ct)
-                if states_path and states_path.exists() and Path(states_path) != Path(state_adata_path):
-                    statebar_full = _read_h5ad_shared(str(states_path))
-                    resolved_full_state_col = resolve_full_state_col(statebar_full)
+            statebar_full = data["statebar_full"]
+            resolved_full_state_col = data["resolved_full_state_col"]
             if resolved_full_state_col is not None:
                 statebar_widget = _add_track_statebar_click_dock(
                     self.viewer,
@@ -12545,6 +13150,12 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
                 for qc_dir in self._track_diagnostics_qc_dirs(traj_dir)
                 for f in sorted(qc_dir.glob("*.pdf"))
             ]
+        elif kind == "track_umap" and traj_dir:
+            candidates = [
+                (f.stem, f)
+                for qc_dir in self._track_diagnostics_qc_dirs(traj_dir)
+                for f in sorted(qc_dir.glob(_UMAP_PDF_GLOB))
+            ]
         elif kind == "track_proportions" and traj_dir:
             proportions_dir = traj_dir / "behavior_proportions"
             candidates = [
@@ -12640,7 +13251,11 @@ class TrackClassificationSubTab(_ReportSettingsMixin, QWidget):
             dpi = int(panel.spin_dpi.value()) if panel else 150
             reuse = getattr(panel, "chk_reuse", None)
             reuse = reuse.isChecked() if reuse else True
-            open_pdf_in_napari(path, dpi=dpi, reuse=reuse)
+            # Pages are rendered in the background; the layer is added when ready.
+            open_pdf_in_napari_async(
+                path, dpi=dpi, reuse=reuse,
+                on_error=lambda e: self._log(f"Could not open in napari: {e}"),
+            )
         except Exception as e:
             traceback.print_exc()
             self._log(f"Could not open in napari: {e}")

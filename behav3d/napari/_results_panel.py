@@ -47,7 +47,7 @@ from behav3d.napari._background_runner import BackgroundOperation
 from behav3d.napari._pdf_view import (
     open_externally,
     open_image_in_napari,
-    open_pdf_in_napari,
+    open_pdf_in_napari_async,
     reveal_in_folder,
 )
 from behav3d.napari._results_catalog import (
@@ -751,8 +751,13 @@ class ResultsPanel(QWidget):
     def _open_in_napari(self, f: ResultFile):
         try:
             if f.kind == "pdf":
-                open_pdf_in_napari(
-                    f.path, dpi=int(self.spin_dpi.value())
+                # Pages are rendered in the background; the layer is added when ready.
+                open_pdf_in_napari_async(
+                    f.path,
+                    dpi=int(self.spin_dpi.value()),
+                    on_error=lambda e, _f=f: QMessageBox.warning(
+                        self, "Could not open file", f"Failed to open {_f.label}:\n{e}"
+                    ),
                 )
             elif f.kind == "image":
                 open_image_in_napari(f.path)

@@ -43,7 +43,7 @@ from behav3d.napari._background_runner import (
     fire_extra_callback,
     refuse_if_busy,
 )
-from behav3d.napari._pdf_view import open_pdf_in_napari
+from behav3d.napari._pdf_view import open_pdf_in_napari_async
 from behav3d.napari._preview_dims import close_backprojection_legend_docks
 from behav3d.napari._results_panel import ResultsPanel
 from behav3d.core.qt_help import make_help_row, HelpButton, reset_scroll_on_page_change
@@ -1743,7 +1743,11 @@ class PopulationDynamicsTab(QWidget):
             dpi = int(panel.spin_dpi.value()) if panel else 150
             chk_reuse = getattr(panel, "chk_reuse", None) if panel else None
             reuse = chk_reuse.isChecked() if chk_reuse is not None else True
-            open_pdf_in_napari(path, dpi=dpi, reuse=reuse)
+            # Pages are rendered in the background; the layer is added when ready.
+            open_pdf_in_napari_async(
+                path, dpi=dpi, reuse=reuse,
+                on_error=lambda e: self._log(f"Could not open PDF in napari: {e}"),
+            )
         except Exception as e:
             traceback.print_exc()
             self._log(f"Could not open PDF in napari: {e}")

@@ -509,25 +509,45 @@ class CellTypeFilterPanel(QWidget):
             )
             return
 
-        try:
-            from behav3d.widgets.utils import build_track_length_distribution_figure
-            from behav3d.napari._pdf_view import show_matplotlib_figure
+        if refuse_if_busy(self, "previewing track lengths", bg=self._bg):
+            return
 
-            fig = build_track_length_distribution_figure(
+        # The CSV read and the histogram grid run in the background (a Figure
+        # object is not tied to the GUI thread); only the dialog is shown here.
+        def _build():
+            from behav3d.widgets.utils import build_track_length_distribution_figure
+
+            return build_track_length_distribution_figure(
                 csv_path, title=f"Track length distribution — {ct}"
             )
+
+        def _show(fig):
             if fig is None:
                 self.log(
                     f"⚠️ Could not build a track-length distribution for '{ct}' "
                     f"(missing sample_name/TrackID columns or empty CSV: {csv_path})."
                 )
                 return
-            show_matplotlib_figure(fig, title=f"Track lengths — {ct}", parent=self)
-            self.log("📊 Track length distribution generated.")
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            self.log(f"❌ Error generating plot: {e}")
+            try:
+                from behav3d.napari._pdf_view import show_matplotlib_figure
+
+                show_matplotlib_figure(fig, title=f"Track lengths — {ct}", parent=self)
+                self.log("📊 Track length distribution generated.")
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self.log(f"❌ Error generating plot: {e}")
+
+        self._bg.run(
+            fn=_build,
+            desc=f"Track length distribution ({ct})…",
+            progress_row=self.tab_progress_row,
+            buttons=[self.btn_preview_lengths],
+            inject_progress=False,
+            indeterminate=True,
+            on_done=_show,
+            on_failed=lambda err: self.log(f"❌ Error generating plot: {err}"),
+        )
 
     def _collect_params(self) -> dict:
         # The timepoint range itself is global and lives in its own
