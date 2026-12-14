@@ -7231,7 +7231,6 @@ class TrackClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
         # Advanced Configuration's _legacy_settings_frame below, since this
         # widget must exist before that frame is built)
         self._umap_frame = QFrame()
-        self._umap_frame.setVisible(False)
         umap_form = QFormLayout(self._umap_frame)
         umap_form.setSpacing(3)
         self.spin_umap_neighbors = QSpinBox()

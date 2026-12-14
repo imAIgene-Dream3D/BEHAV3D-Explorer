@@ -294,3 +294,44 @@ def test_seeded_umap_does_not_warn_about_n_jobs():
         fit_umap(matrix, umap_n_neighbors=5, umap_minimal_distance=0.1, random_state=7)
 
     assert not [w for w in caught if "n_jobs" in str(w.message)]
+
+
+def _cluster_on(output_dir, plot_feature_cols):
+    """Run the real clustering step on four tracks, plots mocked out."""
+    tracks = pd.DataFrame(
+        {"sample_name": ["s1", "s1", "s2", "s2"], "TrackID": [1, 2, 1, 3]}
+    )
+    summarized = tracks.assign(
+        track_length=_N_CLUSTERED_FRAMES,
+        mean_speed=[1.0, 0.2, 0.3, 1.1],
+        mean_volume=[10.0, 50.0, 55.0, 12.0],
+    )
+    embedding = tracks.assign(UMAP1=[0.0, 1.0, 1.1, 0.1], UMAP2=[0.0, 1.0, 0.9, 0.2])
+    raw_dir = feature_dtw._feature_dtw_raw_outdir(output_dir, _CT)
+    subdir = raw_dir.relative_to(Path(output_dir, "analysis", _CT))
+    with mock.patch.object(feature_dtw, "plot_feature_umap"), \
+            mock.patch.object(feature_dtw, "plot_clustering_feature_heatmap"), \
+            mock.patch.object(feature_dtw, "plot_cluster_percentage_bars"):
+        feature_dtw.cluster_umap(
+            umap_embedding=embedding, output_dir=str(output_dir), nr_of_clusters=2,
+            df_tracks=tracks.assign(position_t=0), df_tracks_summarized=summarized,
+            random_state=0, output_subdir_name=str(subdir), plot_results=False,
+            plot_feature_cols=plot_feature_cols,
+        )
+
+
+def test_diagnostics_plot_the_features_that_were_clustered_on(tmp_path):
+    _cluster_on(tmp_path, ["mean_volume"])
+
+    calls = _run_qc_with_mocked_plots(tmp_path)
+
+    assert calls["umap"][1]["info_cols"] == ["sample_name", "mean_volume"]
+    assert calls["heatmap"][0][1] == ["sample_name", "mean_volume"]
+
+
+def test_diagnostics_of_runs_without_a_feature_record_use_the_original_set(tmp_path):
+    _write_fake_raw_run(tmp_path)
+
+    calls = _run_qc_with_mocked_plots(tmp_path)
+
+    assert calls["umap"][1]["info_cols"] == ["sample_name", "mean_speed"]

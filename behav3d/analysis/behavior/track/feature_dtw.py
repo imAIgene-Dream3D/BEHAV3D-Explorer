@@ -1,3 +1,4 @@
+import json
 import re
 import time
 from pathlib import Path
@@ -76,6 +77,9 @@ def _original_behav3d_quantile_scale(values):
 
     return q_values
 
+
+# Written to raw/ by the clustering run, read back by "Create diagnostics".
+_PLOT_FEATURES_FILENAME = "BEHAV3D_{cell_type}_clustering_features.json"
 
 # The three kinematic features every original-BEHAV3D feature set starts with;
 # the contact features that complete it are detected per frame.
@@ -553,6 +557,8 @@ def cluster_umap(
                 "Output PDFs will show metadata/context columns only."
             )
         info_cols = list(dict.fromkeys(metadata_cols + selected_plot_cols))
+        features_path = Path(results_outdir, _PLOT_FEATURES_FILENAME.format(cell_type=cell_type))
+        features_path.write_text(json.dumps(selected_plot_cols, indent=2), encoding="utf-8")
 
     raw_cluster_order, raw_cluster_colors = _resolve_feature_dtw_cluster_display(df_umap["ClusterID"])
 
@@ -898,6 +904,24 @@ def _feature_dtw_plot_info_cols(df, cell_type=None):
             preferred.append(f"mean_{feature}")
     preferred += _detect_contact_feature_cols(df.columns)
     return [col for col in preferred if col and col in df.columns]
+
+
+def _recorded_plot_info_cols(df, output_dir, cell_type):
+    """Columns to plot for the features the saved run was clustered on.
+
+    Runs saved without a feature record fall back to the original BEHAV3D set.
+    """
+    path = _feature_dtw_raw_outdir(output_dir, cell_type) / _PLOT_FEATURES_FILENAME.format(
+        cell_type=cell_type
+    )
+    if not path.exists():
+        print(
+            "  Note: this run did not record its features; plotting the original BEHAV3D set. "
+            "Re-run the clustering to plot your own selection."
+        )
+        return _feature_dtw_plot_info_cols(df, cell_type=cell_type)
+    features = json.loads(path.read_text(encoding="utf-8"))
+    return [col for col in dict.fromkeys(["sample_name"] + features) if col in df.columns]
 
 
 def _feature_dtw_sample_cols(df):
@@ -1283,7 +1307,7 @@ def _save_feature_dtw_quality_control(
         pd.read_csv(umap_csv, low_memory=False), output_dir, cell_type, adata_tracks,
     )
     sample_cols = _feature_dtw_sample_cols(df_plot)
-    info_cols = _feature_dtw_plot_info_cols(df_plot, cell_type=cell_type)
+    info_cols = _recorded_plot_info_cols(df_plot, output_dir, cell_type)
     cluster_umap_path = qc_outdir / f"BEHAV3D_{cell_type}_UMAP_clusters.pdf"
     heatmap_path = qc_outdir / f"BEHAV3D_{cell_type}_UMAP_cluster_feature_heatmap.pdf"
     perc_prefix = prop_outdir / f"BEHAV3D_{cell_type}_UMAP_cluster_percentages"
