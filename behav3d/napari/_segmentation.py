@@ -1,5 +1,6 @@
 
 import napari
+from behav3d.core.metadata import row_image_series
 from behav3d.core.run_plan import (
     RunPlan,
     scan_pixelclassifier_items,
@@ -3238,7 +3239,7 @@ class SAMChannelSelector(QGroupBox):
             if "C" not in dim_order:
                 continue
             try:
-                shape = get_image_shape(raw_path)
+                shape = get_image_shape(raw_path, series=row_image_series(row))
             except Exception:
                 continue
             if len(shape) != len(dim_order):
@@ -8021,9 +8022,12 @@ class ConvPaintWidget(QWidget):
         self.log(f"🖥️ ConvPaint training device: {device}")
         self.log(f"▶ Starting ConvPaint training for: {cell_types_to_train}")
 
-    def _on_training_finished(self, cell_types_to_train, _result):
+    def _on_training_finished(self, cell_types_to_train, success):
         self._reorder_training_layers()
-        self.log("✅ ConvPaint training process completed.")
+        if success:
+            self.log("✅ ConvPaint training process completed.")
+        else:
+            self.log("❌ ConvPaint training failed. See the messages above.")
 
     def _on_instance_preview_started(self, ct):
         tw = self._training_widget

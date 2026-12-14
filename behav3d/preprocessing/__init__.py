@@ -14,6 +14,7 @@ from skimage.morphology import (
 )
 from behav3d.io.images import convert_raw_file_to_zarr, get_image_shape
 from behav3d.core.utils import rel_elsize
+from behav3d.core.metadata import row_image_series
 
 def calculate_edt(image, use_dims=3, elsize=None):
     """
@@ -358,6 +359,7 @@ def convert_input_files_to_zarr(
             t_start=t_start,
             t_end=t_end,
             n_workers=n_workers,
+            series=row_image_series(sample),
         )
 
         metadata.at[idx, "raw_image_path"] = str(raw_image_zarr)
@@ -373,7 +375,7 @@ def get_all_image_shapes(metadata):
     for _, row in metadata.iterrows():
         path = Path(row['raw_image_path'])
         if path.exists():
-            shape = get_image_shape(path)
+            shape = get_image_shape(path, series=row_image_series(row))
             shapes.append((row['sample_name'], shape))
         else:
             shapes.append((row['sample_name'], "File not found"))

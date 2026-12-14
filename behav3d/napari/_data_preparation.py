@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 import yaml
-from qtpy.QtCore import Qt, Signal, QThread
+from qtpy.QtCore import Qt, Signal, QThread, QTimer
 from qtpy.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -58,9 +58,27 @@ from behav3d.core.metadata import (
     detect_organoid_types_from_metadata,
     detect_immune_cell_types_from_metadata,
     detect_other_cell_types_from_metadata,
+    row_image_series,
 )
 from behav3d.core.qt_help import HelpButton
 from behav3d.napari._background_runner import begin_busy, end_busy, warn_if_busy
+from behav3d.napari._series_selector import (
+    SeriesPicker,
+    merge_shared_originals,
+    pick_forms_to_delete,
+    pick_series_dialog,
+    read_form_state,
+    set_widget_value,
+    write_form_state,
+)
+from behav3d.napari._sample_forms import (
+    carry_over,
+    find_duplicates,
+    is_empty_state,
+    place_series,
+    shrink_plan,
+    used_images,
+)
 
 # These are imported lazily by the conversion worker to keep startup fast.
 # from behav3d.preprocessing import convert_input_files_to_zarr
@@ -133,7 +151,9 @@ def _compute_dim_order_data(metadata: pd.DataFrame, progress_callback=None):
         if progress_callback is not None:
             progress_callback(f"Reading image info {idx + 1}/{len(samples)}: {sample}")
 
-        raw_path = metadata.loc[metadata["sample_name"] == sample, "raw_image_path"]
+        sample_rows = metadata.loc[metadata["sample_name"] == sample]
+        raw_path = sample_rows["raw_image_path"]
+        series = row_image_series(sample_rows.iloc[0]) if len(sample_rows) else None
         shape_str = ""
         detected_order = "TCZYX"
         if not raw_path.empty:
@@ -148,7 +168,7 @@ def _compute_dim_order_data(metadata: pd.DataFrame, progress_callback=None):
                         shape_str = "?"
                 else:
                     try:
-                        raw_shape = get_image_shape(p)
+                        raw_shape = get_image_shape(p, series=series)
                         shape_str = str(raw_shape)
                     except Exception:
                         shape_str = "?"
@@ -158,6 +178,19 @@ def _compute_dim_order_data(metadata: pd.DataFrame, progress_callback=None):
                         pass
         data.append((sample, shape_str, detected_order))
     return data
+
+
+def _fit_table_height(table, max_height: int) -> None:
+    """Keep a small table's rows visible; a crowded panel otherwise squeezes it."""
+    needed = 0
+    if table.rowCount():
+        needed = (
+            table.horizontalHeader().sizeHint().height()
+            + sum(table.rowHeight(i) for i in range(table.rowCount()))
+            + table.horizontalScrollBar().sizeHint().height()
+            + 2 * table.frameWidth()
+        )
+    table.setMinimumHeight(min(needed, max_height))
 
 
 class _WrappingLabel(QLabel):
@@ -264,6 +297,7 @@ class _ZarrWorker(QThread):
                 {
                     "sample": str(row.get("sample_name", "")),
                     "original": str(row.get("raw_image_path", "")),
+                    "series": row_image_series(row),
                 }
                 for _, row in self.metadata.iterrows()
             ]
@@ -288,6 +322,7 @@ class _ZarrWorker(QThread):
                 originals_map.append({
                     "sample": entry["sample"],
                     "original": entry["original"],
+                    "series": entry["series"],
                     "new_zarr": new_zarr,
                 })
 
@@ -531,6 +566,13 @@ class DataPreparationTab(QWidget):
         self.n_samples_spin.setMaximum(999)
         self.n_samples_spin.setValue(1)
         row.addWidget(self.n_samples_spin)
+        row.addWidget(HelpButton(
+            "Number of samples",
+            "Choose one sample per image file.\n"
+            "\n"
+            "If a file holds several images, count it only once. Then pick the "
+            "file in that sample and click Add series as samples."
+        ))
         lay.addLayout(row)
 
         # --- Population counts ---
@@ -581,7 +623,9 @@ class DataPreparationTab(QWidget):
         btns = QHBoxLayout()
         self.btn_fill = QPushButton("Fill All from Sample 1")
         self.btn_fill.clicked.connect(self._on_fill_down)
-        
+        # Outside the group box, so greying out the builder does not reach it.
+        self.btn_fill.setEnabled(False)
+
         self.btn_save_metadata = QPushButton("Save Metadata CSV")
         self.btn_save_metadata.setStyleSheet("background-color: #4CAF50; color: white; font-weight: bold;")
         self.btn_save_metadata.clicked.connect(self._on_save_metadata)
@@ -600,6 +644,7 @@ class DataPreparationTab(QWidget):
         self._immune_name_edits: list[QLineEdit] = []
         self._other_name_edits: list[QLineEdit] = []
         self._sample_forms: list[dict] = []
+        self._btn_create_forms = None
 
     def _mark_metadata_builder_dirty(self, *_args):
         """Record unsaved form edits for the assistant's metadata context."""
@@ -687,8 +732,13 @@ class DataPreparationTab(QWidget):
 
         # After naming is set, build sample forms
         btn = QPushButton("Create Sample Forms")
-        btn.clicked.connect(lambda: self._build_sample_forms(force=True))
+        btn.clicked.connect(self._on_create_sample_forms)
+        for edit in (self._organoid_name_edits + self._immune_name_edits
+                     + self._other_name_edits):
+            edit.textChanged.connect(lambda *_: self._refresh_sample_forms())
         self.cell_type_naming_container.addWidget(btn)
+        self._btn_create_forms = btn
+        self._refresh_sample_forms()
 
     def _sample_forms_match_current(self) -> bool:
         """True if the existing sample forms already match the configured sample
@@ -713,7 +763,7 @@ class DataPreparationTab(QWidget):
         # Idempotent: skip the destructive rebuild when the forms already match the
         # configured structure, so entered values survive structural re-triggers
         # from the assistant. User button clicks pass force=True to always rebuild.
-        if not force and self._sample_forms_match_current():
+        if not force and (not self._has_cell_types() or self._sample_forms_match_current()):
             return
         self._clear_layout(self.sample_form_container)
         self._sample_forms = []
@@ -723,10 +773,137 @@ class DataPreparationTab(QWidget):
         oth_names = [e.text().strip() for e in self._other_name_edits]
         include_dead = self.include_dead_cb.isChecked()
 
-        for idx in range(self.n_samples_spin.value()):
-            form = self._create_sample_form(idx, org_names, imm_names, oth_names, include_dead)
-            self._sample_forms.append(form)
-            self.sample_form_container.addWidget(form["group"])
+        for _ in range(self.n_samples_spin.value()):
+            self._append_sample_form(org_names, imm_names, oth_names, include_dead)
+        self._refresh_sample_forms()
+
+    # --- Adding and removing single forms ---------------------------------
+    def _form_structure(self) -> tuple:
+        """Population names and dead-channel flag the forms should show."""
+        return (
+            [e.text().strip() for e in self._organoid_name_edits],
+            self._expanded_immune_names(),
+            [e.text().strip() for e in self._other_name_edits],
+            self.include_dead_cb.isChecked(),
+        )
+
+    def _append_sample_form(self, *structure) -> None:
+        form = self._create_sample_form(
+            len(self._sample_forms), *(structure or self._form_structure())
+        )
+        self._sample_forms.append(form)
+        self.sample_form_container.addWidget(form["group"])
+
+    def _remove_sample_form(self, index: int) -> None:
+        group = self._sample_forms.pop(index)["group"]
+        self.sample_form_container.removeWidget(group)
+        group.hide()
+        group.deleteLater()
+
+    def _set_sample_count(self, count: int) -> None:
+        self.n_samples_spin.blockSignals(True)
+        self.n_samples_spin.setValue(count)
+        self.n_samples_spin.blockSignals(False)
+
+    def _refresh_sample_forms(self) -> None:
+        """Renumber the forms and update the buttons that depend on them."""
+        forms = self._sample_forms
+        states = [read_form_state(form) for form in forms]
+        for index, form in enumerate(forms):
+            form["group"].setTitle(f"Sample {index + 1}")
+            form["trash"].setEnabled(len(forms) > 1)
+            picker = form["basic"]["image_series"]
+            picker.set_used_images(
+                used_images(states, index, states[index]["basic"]["raw_image_path"])
+            )
+        if self._btn_create_forms is not None:
+            self._btn_create_forms.setText(
+                "Update Sample Forms" if forms else "Create Sample Forms"
+            )
+            ready = self._has_cell_types()
+            self._btn_create_forms.setEnabled(ready)
+            self._btn_create_forms.setToolTip(
+                "" if ready else
+                "Set at least one organoid, immune or other type above, then "
+                "click Configure Cell Types."
+            )
+
+    @staticmethod
+    def _form_label(number: int, state: dict) -> str:
+        basic = state["basic"]
+        parts = [basic["sample_name"] or "(no name)"]
+        image = basic["image_series"] or Path(basic["raw_image_path"]).name
+        if image:
+            parts.append(image)
+        return f"Sample {number}: " + "  |  ".join(parts)
+
+    def _on_trash_clicked(self, group) -> None:
+        index = next(
+            (i for i, form in enumerate(self._sample_forms) if form["group"] is group), None
+        )
+        if index is None or len(self._sample_forms) < 2:
+            return
+        state = read_form_state(self._sample_forms[index])
+        if not is_empty_state(state):
+            answer = QMessageBox.question(
+                self, "Delete sample",
+                f"Delete this sample?\n\n{self._form_label(index + 1, state)}",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+        self._remove_sample_form(index)
+        self._set_sample_count(len(self._sample_forms))
+        self._refresh_sample_forms()
+        self._metadata_builder_dirty = True
+
+    def _has_cell_types(self) -> bool:
+        organoid, immune, other, _dead = self._form_structure()
+        return any(organoid + immune + other)
+
+    def _on_create_sample_forms(self) -> None:
+        if not self._has_cell_types():
+            return
+        if not self._sample_forms:
+            self._build_sample_forms(force=True)
+        else:
+            self._update_sample_forms()
+
+    def _update_sample_forms(self) -> None:
+        """Match the forms to the count and populations without losing values."""
+        target = self.n_samples_spin.value()
+        states = [read_form_state(form) for form in self._sample_forms]
+        remove, n_choose = shrink_plan(states, target)
+        if n_choose:
+            filled = [i for i in range(len(states)) if i not in remove]
+            picked = pick_forms_to_delete(
+                self, [self._form_label(i + 1, states[i]) for i in filled], n_choose
+            )
+            if picked is None:
+                self._set_sample_count(len(states))
+                return
+            remove = remove + [filled[i] for i in picked]
+        for index in sorted(remove, reverse=True):
+            self._remove_sample_form(index)
+
+        *names, include_dead = self._form_structure()
+        same_structure = all(
+            [form["org_names"], form["imm_names"], form["oth_names"]] == names
+            and bool(form["dead_channel"]) == include_dead
+            for form in self._sample_forms
+        )
+        if not same_structure:
+            kept = [read_form_state(form) for form in self._sample_forms]
+            while self._sample_forms:
+                self._remove_sample_form(0)
+            for old in kept:
+                self._append_sample_form()
+                form = self._sample_forms[-1]
+                write_form_state(form, carry_over(old, read_form_state(form)))
+        while len(self._sample_forms) < target:
+            self._append_sample_form()
+        self._refresh_sample_forms()
+        self._metadata_builder_dirty = True
 
     def _expanded_immune_names(self) -> list[str]:
         """Return immune cell type names with multicolor expansion applied.
@@ -828,6 +1005,15 @@ class DataPreparationTab(QWidget):
 
         fields: dict[str, QWidget] = {}
 
+        trash = QPushButton("🗑")
+        trash.setMaximumWidth(40)
+        trash.setToolTip("Delete this sample")
+        trash.clicked.connect(lambda *_: self._on_trash_clicked(grp))
+        header = QHBoxLayout()
+        header.addStretch()
+        header.addWidget(trash)
+        layout.addRow(header)
+
         # Basic fields
         fields["sample_name"] = QLineEdit()
         fields["sample_name"].setPlaceholderText("e.g. Sample001")
@@ -861,6 +1047,26 @@ class DataPreparationTab(QWidget):
         ))
         img_path_layout.addWidget(btn_browse_img)
         layout.addRow("Image path*:", img_path_layout)
+
+        # Shown only for .lif files (which can hold several images).
+        picker = SeriesPicker(
+            on_series_chosen=lambda info: self._apply_series_sizes(fields, info),
+            on_expand=self._expand_series_forms,
+            log=self._log,
+        )
+        fields["image_series"] = picker
+        layout.addRow("Series:", picker)
+
+        def _on_path_changed(text, row=picker, form_layout=layout):
+            row.set_path(text)
+            visible = bool(row.series())
+            row.setVisible(visible)
+            form_layout.labelForField(row).setVisible(visible)
+            self._refresh_sample_forms()
+
+        fields["raw_image_path"].textChanged.connect(_on_path_changed)
+        picker.setVisible(False)
+        layout.labelForField(picker).setVisible(False)
 
         fields["dimension_order"] = QLineEdit()
         fields["dimension_order"].setPlaceholderText("e.g. TCZYX")
@@ -1014,8 +1220,12 @@ class DataPreparationTab(QWidget):
             for widget in ct_fields.values():
                 widget.textChanged.connect(self._mark_metadata_builder_dirty)
 
+        fields["sample_name"].textChanged.connect(lambda *_: self._refresh_sample_forms())
+        picker.currentTextChanged.connect(lambda *_: self._refresh_sample_forms())
+
         return {
             "group": grp,
+            "trash": trash,
             "basic": fields,
             "dead_channel": dead_fields,
             "cell_types": cell_type_fields,
@@ -1024,7 +1234,57 @@ class DataPreparationTab(QWidget):
             "oth_names": oth_names,
         }
 
-    # --- Fill-down --------------------------------------------------------
+    # --- Images inside a .lif file -----------------------------------------
+    @staticmethod
+    def _apply_series_sizes(fields: dict, info: dict) -> None:
+        """Prefill the pixel sizes stored in the file (still editable)."""
+        for key, source in (("pixel_distance_xy", "elsize_x"), ("pixel_distance_z", "elsize_z")):
+            if info.get(source) and key in fields:
+                fields[key].setValue(float(info[source]))
+
+    def _expand_series_forms(self, picker) -> None:
+        """Replace the picker's sample form with one form per chosen image."""
+        index = next(
+            (i for i, form in enumerate(self._sample_forms)
+             if form["basic"]["image_series"] is picker),
+            None,
+        )
+        if index is None:
+            return
+        states = [read_form_state(form) for form in self._sample_forms]
+        path = states[index]["basic"]["raw_image_path"]
+        chosen = pick_series_dialog(
+            self, picker.series(), used_images(states, index, path)
+        )
+        if not chosen:
+            return
+
+        new_states = place_series(states, index, chosen)
+        changed = [
+            i for i, state in enumerate(new_states)
+            if i >= len(states) or state != states[i]
+        ]
+        if not changed:
+            return
+        while len(self._sample_forms) < len(new_states):
+            self._append_sample_form()
+        for i in changed:
+            write_form_state(self._sample_forms[i], new_states[i])
+        self._set_sample_count(len(self._sample_forms))
+        self._refresh_sample_forms()
+        self._metadata_builder_dirty = True
+        names = ", ".join(new_states[i]["basic"]["sample_name"] for i in changed)
+        self._log(f"✅ Added {len(changed)} of {len(picker.series())} images as samples: {names}")
+        self._scroll_to(self._sample_forms[changed[0]]["group"])
+
+    def _scroll_to(self, widget) -> None:
+        """Bring a sample form into view once it has been laid out."""
+        parent = widget.parentWidget()
+        while parent is not None and not isinstance(parent, QScrollArea):
+            parent = parent.parentWidget()
+        if parent is not None:
+            QTimer.singleShot(0, lambda: parent.ensureWidgetVisible(widget, 0, 0))
+
     # --- Browse helpers ---------------------------------------------------
     def _browse_file(self, title: str, filter_str: str = "All Files (*.*)") -> str:
         """Open file browser dialog and return selected path or empty string."""
@@ -1070,8 +1330,8 @@ class DataPreparationTab(QWidget):
             for k, w in src["basic"].items():
                 if k == "sample_name":
                     continue
-                if k == "raw_image_path":
-                    continue  # Don't fill down raw_image_path
+                if k in ("raw_image_path", "image_series"):
+                    continue  # Each sample keeps its own image
                 tw = tgt["basic"][k]
                 if isinstance(w, QLineEdit):
                     tw.setText(w.text())
@@ -1124,6 +1384,8 @@ class DataPreparationTab(QWidget):
             else: # Generate New
                 self._reset_builder()
 
+        self.btn_fill.setEnabled(True)  # the builder is open
+
     def _reset_builder(self):
         """Reset the builder UI and internal state to blank."""
         self._edit_mode = False
@@ -1153,6 +1415,7 @@ class DataPreparationTab(QWidget):
         self._immune_name_edits = []
         self._other_name_edits = []
         self._sample_forms = []
+        self._btn_create_forms = None
 
         # Reset button text/style based on current state
         is_checked = self.builder_grp.isChecked()
@@ -1261,14 +1524,7 @@ class DataPreparationTab(QWidget):
                 val = row.get(key)
                 if val is None or pd.isna(val):
                     continue
-                if isinstance(widget, QLineEdit):
-                    widget.setText(str(val))
-                elif isinstance(widget, QComboBox):
-                    widget.setCurrentText(str(val))
-                elif isinstance(widget, QSpinBox):
-                    widget.setValue(int(val))
-                elif isinstance(widget, QDoubleSpinBox):
-                    widget.setValue(float(val))
+                set_widget_value(widget, val)
 
             # Dead channel fields
             if include_dead:
@@ -1399,7 +1655,9 @@ class DataPreparationTab(QWidget):
         for form in self._sample_forms:
             row: dict = {}
             for k, w in form["basic"].items():
-                if isinstance(w, QLineEdit):
+                if isinstance(w, SeriesPicker):
+                    row[k] = w.value()
+                elif isinstance(w, QLineEdit):
                     val = w.text().strip().strip('"').strip("'")
                     if k == "sample_name":
                         prefixed = self._ensure_sample_prefix(val)
@@ -1444,6 +1702,17 @@ class DataPreparationTab(QWidget):
             rows.append(row)
 
         df = pd.DataFrame(rows)
+        # Only .lif projects carry the column.
+        if "image_series" in df.columns and not df["image_series"].astype(bool).any():
+            df = df.drop(columns="image_series")
+
+        duplicates = find_duplicates([
+            (r["sample_name"], r["raw_image_path"], r.get("image_series", "")) for r in rows
+        ])
+        if duplicates:
+            QMessageBox.warning(self, "Duplicate samples", "\n".join(duplicates))
+            self._log("❌ Duplicate samples; save cancelled.")
+            return False
 
         # Validate before persisting anything to disk.
         try:
@@ -1473,6 +1742,7 @@ class DataPreparationTab(QWidget):
         self._loaded_csv_path = str(csv_path)
         self._metadata_builder_dirty = False
         self._populate_metadata_overview()
+        self._populate_dim_order_table()
         self._log(f"✅ Metadata saved to {csv_path}  ({len(df)} samples, {len(df.columns)} columns)")
 
         # Update behav3d_parameters
@@ -1527,10 +1797,44 @@ class DataPreparationTab(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "Select metadata CSV", "", "CSV Files (*.csv)")
         if path:
             self.csv_path_edit.setText(path)
+            self._on_load_metadata()
+
+    def _offer_output_dir_metadata(self, out_dir: str) -> str:
+        """With no path typed, offer the output directory's metadata.csv.
+
+        Returns the path to load, or an empty string to stop.
+        """
+        candidate = Path(out_dir) / "metadata.csv" if out_dir else None
+        if candidate is None or not candidate.is_file():
+            QMessageBox.warning(
+                self, "No metadata",
+                "No metadata path provided, and there is no metadata.csv in the "
+                "output directory.",
+            )
+            return ""
+        box = QMessageBox(self)
+        box.setWindowTitle("No metadata path")
+        box.setText(
+            "No metadata path provided. Load the metadata.csv found in the "
+            "output directory?"
+        )
+        box.setInformativeText(str(candidate))
+        btn_load = box.addButton("Load", QMessageBox.AcceptRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.exec_()
+        if box.clickedButton() is not btn_load:
+            return ""
+        self.csv_path_edit.setText(str(candidate))
+        return str(candidate)
 
     def _on_load_metadata(self):
         csv_path = self.csv_path_edit.text().strip()
         out_dir = self.output_dir_edit.text().strip()
+
+        if not csv_path:
+            csv_path = self._offer_output_dir_metadata(out_dir)
+            if not csv_path:
+                return False
 
         if not csv_path or not csv_path.lower().endswith(".csv"):
             QMessageBox.warning(self, "Error", "Please select a valid .csv file.")
@@ -1671,6 +1975,7 @@ class DataPreparationTab(QWidget):
         if self.metadata is None or self.metadata.empty:
             self.metadata_table.setRowCount(0)
             self.metadata_table.setColumnCount(0)
+            _fit_table_height(self.metadata_table, 0)
             return
 
         # Show first 10 rows for overview
@@ -1685,6 +1990,7 @@ class DataPreparationTab(QWidget):
                 item = QTableWidgetItem(str(val) if pd.notna(val) else "")
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.metadata_table.setItem(i, j, item)
+        _fit_table_height(self.metadata_table, self.metadata_table.maximumHeight())
 
     # ══════════════════════════════════════════════════════════════════════
     # Section 5 – Dimension Order Table
@@ -1757,7 +2063,14 @@ class DataPreparationTab(QWidget):
             combo.currentTextChanged.connect(self._recompute_sample_t_counts_from_table)
             self.dim_table.setCellWidget(i, 2, combo)
 
+        _fit_table_height(self.dim_table, self.dim_table.maximumHeight())
         self._recompute_sample_t_counts_from_table()
+
+    def _ensure_dim_order_table(self) -> None:
+        """Rebuild the table if it does not list the current samples."""
+        listed = [self.dim_table.item(i, 0).text() for i in range(self.dim_table.rowCount())]
+        if listed != [str(name) for name in self.metadata["sample_name"]]:
+            self._populate_dim_order_table()
 
     def _recompute_sample_t_counts_from_table(self, *_args):
         """Re-derive each sample's T count from the dim_table's Shape/Dim Order
@@ -2016,6 +2329,7 @@ class DataPreparationTab(QWidget):
             return
 
         # Save dim orders first
+        self._ensure_dim_order_table()
         self._save_dim_order()
 
         # Snapshot the pre-conversion shapes while the table still
@@ -2262,7 +2576,7 @@ class DataPreparationTab(QWidget):
                 "path": orig_path,
                 "size_bytes": size_bytes,
             })
-        return candidates
+        return merge_shared_originals(originals_map, candidates, log=self._log)
 
     def _offer_delete_originals(self, originals_map: list) -> None:
         """Run the two-step pop-up flow to offer deletion of original raw files."""
@@ -2282,7 +2596,7 @@ class DataPreparationTab(QWidget):
         info.setTextFormat(Qt.RichText)
         info.setText(
             f"<b>Zarr conversion completed successfully.</b><br><br>"
-            f"All {n} image{'s' if n != 1 else ''} have been duplicated as Zarr "
+            f"All images have been duplicated as Zarr "
             f"and the metadata now points to the new <code>.zarr</code> files.<br><br>"
             f"The original raw files are still on disk and are now redundant. "
             f"Removing them would free approximately "

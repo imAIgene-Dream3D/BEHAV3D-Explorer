@@ -12,6 +12,7 @@ from .utils import (
 )
 from behav3d.preprocessing import convert_input_files_to_zarr
 from behav3d.io.images import load_image, get_image_shape, get_image_dimension_order
+from behav3d.core.metadata import row_image_series
 from behav3d.io.parameters import record_zarr_conversion, make_zarr_sample_record
 #from behav3d.preprocessing.unmixing import visualize_unmix
 #from behav3d.preprocessing.unmixing.signal_unmixing import signal_unmixing
@@ -111,7 +112,7 @@ def convert_zarr_button(metadata_loader, dim_order_widget):
                 shape = order = None
                 if raw_path.exists():
                     try:
-                        shape = get_image_shape(raw_path)
+                        shape = get_image_shape(raw_path, series=row_image_series(row))
                     except Exception:
                         shape = None
                     try:
@@ -289,7 +290,7 @@ class DimOrderTable:
 
     def refresh_shapes(self):
         for row in self._rows:
-            row['shape_label'].value = self._probe_image_shape(row['path'])
+            row['shape_label'].value = self._probe_image_shape(row['path'], row.get('series'))
 
     def to_dataframe(self):
         data = []
@@ -319,7 +320,7 @@ class DimOrderTable:
             sample = str(r[self.sample_col])
             path = r[self.path_col]
 
-            probed_shape = self._probe_image_shape(path)
+            probed_shape = self._probe_image_shape(path, row_image_series(r))
             sample_lbl = widgets.Label(sample, layout=widgets.Layout(width=self._width_sample, overflow="hidden"))
             shape_lbl  = widgets.Label(probed_shape, layout=widgets.Layout(width=self._width_shape, overflow="hidden"))
 
@@ -378,7 +379,10 @@ class DimOrderTable:
             self._selections[sample] = dd.value
             dd.observe(lambda ch, s=sample: self._on_dd_changed(s, ch), names='value')
 
-            self._rows.append({"sample": sample, "path": path, "shape_label": shape_lbl, "dd": dd})
+            self._rows.append({
+                "sample": sample, "path": path, "shape_label": shape_lbl, "dd": dd,
+                "series": row_image_series(r),
+            })
             row_boxes.append(widgets.HBox([sample_lbl, shape_lbl, dd, detected_lbl]))
 
         self._table_body.children = tuple(row_boxes)
@@ -412,12 +416,12 @@ class DimOrderTable:
                         except Exception:
                             pass
 
-    def _probe_image_shape(self, path):
+    def _probe_image_shape(self, path, series=None):
         path = Path(path)
         if not path.exists():
             return "⛔ missing"
         try:
-            shape = get_image_shape(path)
+            shape = get_image_shape(path, series=series)
             return "×".join(map(str, shape)) if shape else "unknown"
         except Exception as e:
             return f"⚠️ {type(e).__name__}"

@@ -33,6 +33,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
+import yaml
+
+from behav3d.core.metadata import row_image_series
+from behav3d.io.channel_display import read_channel_display, shared_channel_display
+from behav3d.napari._loaders import saved_channel_display
 
 # Same palette the pages used inline.
 APOC_CHANNEL_COLORS = [
@@ -236,6 +241,58 @@ def _percentile_clim(channel_data: np.ndarray, floor: float = 1e-3):
     return (0, floor)
 
 
+def file_channel_display(metadata, output_dir) -> list:
+    """Channel colors / limits that every sample's image file agrees on."""
+    per_sample = []
+    for _, row in metadata.iterrows():
+        sample = str(row.get("sample_name", ""))
+        converted = Path(output_dir, "images", sample, f"{sample}.zarr")
+        raw = str(row.get("raw_image_path", "")).strip()
+        series = row_image_series(row)
+        display = read_channel_display(raw, series=series) if raw else []
+        if not display and converted.exists():
+            display = read_channel_display(converted)
+        per_sample.append(display)
+    return shared_channel_display(per_sample)
+
+
+def training_channel_styles(metadata, output_dir, n_channels: int, standard_colors) -> List[Dict[str, Any]]:
+    """One ``{"colormap", "contrast_limits"}`` per channel for the training layers.
+
+    Visualizer settings win, then what all image files agree on, then the
+    standard palette. ``contrast_limits`` is ``None`` when the caller should
+    compute them from the data.
+    """
+    params_path = Path(output_dir, "behav3d_parameters.yml")
+    params = None
+    if params_path.is_file():
+        try:
+            params = yaml.safe_load(params_path.read_text(encoding="utf-8", errors="replace"))
+        except yaml.YAMLError:
+            params = None
+    from_files = file_channel_display(metadata, output_dir)
+
+    styles = []
+    for ch in range(n_channels):
+        saved = saved_channel_display(params, ch) or {}
+        stored = from_files[ch] if ch < len(from_files) else {}
+        styles.append({
+            "colormap": (saved.get("colormap") or stored.get("colormap")
+                         or standard_colors[ch % len(standard_colors)]),
+            "contrast_limits": saved.get("contrast_limits") or stored.get("contrast_limits"),
+        })
+    return styles
+
+
+def _channel_contrast(style, data: np.ndarray) -> Dict[str, Any]:
+    """``contrast_limits`` and a slider range that contains them."""
+    limits = tuple(style["contrast_limits"] or _percentile_clim(data))
+    return {
+        "contrast_limits": limits,
+        "contrast_limits_range": (min(0, limits[0]), max(float(data.max()), limits[1], 1e-3)),
+    }
+
+
 def _layer(kind: str, name: str, data: np.ndarray, tag: str = "plain",
            contrast_limits_range=None, **kwargs) -> Dict[str, Any]:
     return {
@@ -297,14 +354,16 @@ def build_apoc_training_payload(snap: Dict[str, Any], log: Callable[[str], None]
     label_shape = (T_total,) + stacked.shape[2:]
 
     layers: List[Dict[str, Any]] = []
+    styles = training_channel_styles(
+        snap["metadata"], snap["output_dir"], n_channels, APOC_CHANNEL_COLORS,
+    )
     for ch in range(n_channels):
         progress_cb(ch, n_channels, f"Preparing channel {ch}…")
         channel_data = stacked[:, ch, :, :, :]
         layers.append(_layer(
             "image", f"Channel {ch}", channel_data, tag="channel",
-            contrast_limits_range=(0, max(float(channel_data.max()), 1e-3)),
-            contrast_limits=_percentile_clim(channel_data),
-            colormap=APOC_CHANNEL_COLORS[ch % len(APOC_CHANNEL_COLORS)],
+            **_channel_contrast(styles[ch], channel_data),
+            colormap=styles[ch]["colormap"],
             blending="additive", opacity=0.8,
         ))
 
@@ -438,14 +497,14 @@ def build_convpaint_training_payload(snap: Dict[str, Any], log: Callable[[str], 
     label_shape = (T_total,) + stacked.shape[2:]
 
     layers: List[Dict[str, Any]] = []
+    styles = training_channel_styles(md, snap["output_dir"], n_channels, CHANNEL_COLORS)
     for ch in range(n_channels):
         progress_cb(ch, n_channels, f"Preparing channel {ch}…")
         ch_data = stacked[:, ch, :, :, :]
         layers.append(_layer(
             "image", f"Channel {ch}", ch_data, tag="channel",
-            contrast_limits_range=(0, float(ch_data.max())),
-            contrast_limits=_percentile_clim(ch_data),
-            colormap=CHANNEL_COLORS[ch % len(CHANNEL_COLORS)],
+            **_channel_contrast(styles[ch], ch_data),
+            colormap=styles[ch]["colormap"],
             blending="additive", opacity=0.8,
         ))
 
@@ -731,20 +790,15 @@ def build_rf_training_payload(snap: Dict[str, Any], log: Callable[[str], None],
 
     layers: List[Dict[str, Any]] = []
     n_channels = stacked_images.shape[1]
+    styles = training_channel_styles(metadata, output_dir, n_channels, RF_CHANNEL_COLORS)
     for ch in range(n_channels):
         progress_cb(ch, n_channels, f"Preparing channel {ch + 1}…")
         channel_data = stacked_images[:, ch, :, :, :]
-        kwargs = dict(
-            colormap=RF_CHANNEL_COLORS[ch % len(RF_CHANNEL_COLORS)],
-            blending="additive", visible=True,
-        )
-        try:
-            flat = channel_data[channel_data > 0]
-            if flat.size > 0:
-                kwargs["contrast_limits"] = (0, np.percentile(flat, 99.8))
-        except Exception:
-            pass
-        layers.append(_layer("image", f"Channel {ch + 1}", channel_data, tag="channel", **kwargs))
+        layers.append(_layer(
+            "image", f"Channel {ch + 1}", channel_data, tag="channel",
+            **_channel_contrast(styles[ch], channel_data),
+            colormap=styles[ch]["colormap"], blending="additive", visible=True,
+        ))
 
     def _load_or_zeros(path: Path, what: str):
         if path.exists():

@@ -23,6 +23,7 @@ from sklearn.ensemble import RandomForestClassifier
 from scipy import ndimage
 from scipy.ndimage import binary_fill_holes, find_objects
 
+from behav3d.core.metadata import row_image_series
 from behav3d.core.run_plan import ALL_CELL_TYPES, Action, resolve_action
 from behav3d.core.qt_events import pump_events
 from behav3d.preprocessing.segmentation import segment_size_filter, get_border_segments, remove_boundary_segments, segment_2d_filter
@@ -722,12 +723,12 @@ def train_pixel_classifier(
             channels = []
             for _, sample in metadata.iterrows():
                 raw_image_path = Path(sample['raw_image_path'])
-                raw_image_shape = get_image_shape(raw_image_path)
+                raw_image_shape = get_image_shape(raw_image_path, series=row_image_series(sample))
                 nr_channels = raw_image_shape[-4]
                 channels.append(nr_channels)
                 
             shapes_info = "\n".join(
-                [f"{sample['sample_name']}: {get_image_shape(Path(sample['raw_image_path']))}"
+                [f"{sample['sample_name']}: {get_image_shape(Path(sample['raw_image_path']), series=row_image_series(sample))}"
                 for _, sample in metadata.iterrows()]
             )
 
@@ -1853,7 +1854,7 @@ def run_pixel_classifier_segmentation(
                 _log_mem(f"after loading image zarr handle")
             else:
                 try:
-                    raw_shape = tuple(get_image_shape(raw_image_path))
+                    raw_shape = tuple(get_image_shape(raw_image_path, series=row_image_series(sample)))
                     print(f"  Raw image shape: {raw_shape}")
                     _log_mem(f"after reading raw image shape")
                 except Exception as exc:

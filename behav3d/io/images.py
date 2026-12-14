@@ -10,6 +10,7 @@ from .formats.h5 import load_h5
 from .formats.ims import load_ims, load_ims_metadata, load_ims_timepoint_czyx, get_ims_dimension_order, get_ims_shape
 from .formats.liff import load_liff, get_liff_shape, load_liff_metadata, load_elsizes_liff, load_liff_timepoint_czyx, get_liff_dimension_order
 from .formats.tiff import load_tiff, get_tiff_shape, get_tiff_dimension_order
+from .channel_display import read_channel_display, store_channel_display
 from .formats.zarr import load_zarr, load_zarr_timepoint, append_to_zarr, save_as_zarr, write_zarr_parallel
 
 _FORMATS_WITH_TP_LOADER = {".czi", ".lif", ".liff", ".ims", ".zarr"}
@@ -240,7 +241,7 @@ def reorder_axes(img, source_order, target_order):
     perm = [source_order.index(ax) for ax in target_order]
     return np.transpose(img, axes=perm)
 
-def load_image(path, group=None, mode="r", *, warn_if_not_zarr=True, **kwargs):
+def load_image(path, group=None, mode="r", *, warn_if_not_zarr=True, series=None, **kwargs):
     """
     Load an image from any supported format.
     Returns the array in its native/constructed axis order (no reordering).
@@ -252,6 +253,8 @@ def load_image(path, group=None, mode="r", *, warn_if_not_zarr=True, **kwargs):
         .zarr (intended for pipeline steps that expect converted data).
         Set False when loading a source file that is about to be converted
         (e.g. external segmentation/tracking import).
+    series : str or int, optional
+        Which image to read from a file holding several (.lif/.liff only).
     """
     path = Path(path)
     if warn_if_not_zarr:
@@ -267,7 +270,7 @@ def load_image(path, group=None, mode="r", *, warn_if_not_zarr=True, **kwargs):
     elif path.suffix==".tif" or path.suffix==".tiff":
         img = load_tiff(path)
     elif path.suffix==".lif" or path.suffix==".liff":
-        img = load_liff(path)
+        img = load_liff(path, series=series)
     else:
         raise ValueError(f"Unsupported file format: {path.suffix}")
     return(img)
@@ -306,7 +309,7 @@ def _has_tp_loader(path):
         return True
     return False
 
-def _load_czyx_for_timepoint(path, t, source_order):
+def _load_czyx_for_timepoint(path, t, source_order, series=None):
     """
     Load a single timepoint from a format that supports per-timepoint I/O.
     Returns a numpy array in the natural subset of CZYX axes present in the
@@ -326,7 +329,7 @@ def _load_czyx_for_timepoint(path, t, source_order):
         remaining = source_order.replace("T", "")
 
     elif path.suffix in (".lif", ".liff"):
-        data = load_liff_timepoint_czyx(path, t)
+        data = load_liff_timepoint_czyx(path, t, series=series)
         remaining = "CZYX"
 
     elif path.suffix == ".ims":
@@ -383,6 +386,7 @@ def convert_file_to_zarr(
     t_start=None,
     t_end=None,
     n_workers=1,
+    series=None,
     ):
     """
     Convert a single image file to .zarr in TCZYX axis order.
@@ -411,6 +415,8 @@ def convert_file_to_zarr(
         Inclusive timepoint range to convert. None means full range.
     n_workers : int
         Number of parallel workers for writing.
+    series : str or int, optional
+        Which image to read from a file holding several (.lif/.liff only).
     """
     path = Path(path)
     outpath = Path(outpath)
@@ -439,7 +445,7 @@ def convert_file_to_zarr(
         )
     source_order = _validate_axis_string(axis_order)
 
-    source_shape = get_image_shape(path)
+    source_shape = get_image_shape(path, series=series)
     print(f"  Source shape: {source_shape}, axis_order: {source_order}")
 
     if len(source_shape) != len(source_order):
@@ -493,7 +499,7 @@ def convert_file_to_zarr(
     if _has_tp_loader(path):
         _convert_with_tp_loader(
             path, outpath, source_order, target_order, out_shape,
-            chunks, t_s, t_e, n_t_out, n_workers_eff
+            chunks, t_s, t_e, n_t_out, n_workers_eff, series=series
         )
     else:
         _convert_full_load(
@@ -501,14 +507,16 @@ def convert_file_to_zarr(
             chunks, t_s, t_e, n_t_out, n_workers_eff
         )
 
+    store_channel_display(outpath, read_channel_display(path, series=series))
+
     print(f"  Done: {outpath.name}")
 
 
 def _convert_with_tp_loader(path, outpath, source_order, target_order, out_shape,
-                            chunks, t_s, t_e, n_t_out, n_workers):
+                            chunks, t_s, t_e, n_t_out, n_workers, series=None):
     """Formats that support per-timepoint loading from disk (CZI/LIF/IMS/Zarr)."""
     # Load first timepoint and normalize to CZYX (raw contract: C and/or Z may be missing => singleton)
-    first = _load_czyx_for_timepoint(path, t_s, source_order)
+    first = _load_czyx_for_timepoint(path, t_s, source_order, series=series)
     present_czyx = "".join(ax for ax in "CZYX" if ax in source_order)
     first, present_czyx = _expand_missing_axes(np.asarray(first), present_czyx, "CZYX")
     first = _reorder_to_target(first, present_czyx, "CZYX")
@@ -542,7 +550,7 @@ def _convert_with_tp_loader(path, outpath, source_order, target_order, out_shape
         if t_out in _first_cache:
             data = _first_cache.pop(t_out)
         else:
-            data = np.asarray(_load_czyx_for_timepoint(path, t_in, source_order))
+            data = np.asarray(_load_czyx_for_timepoint(path, t_in, source_order, series=series))
             # Normalize each timepoint to CZYX (insert missing C/Z as singletons in correct position)
             present = "".join(ax for ax in "CZYX" if ax in source_order)
             data, present = _expand_missing_axes(np.asarray(data), present, "CZYX")
@@ -712,6 +720,7 @@ def convert_raw_file_to_zarr(
     t_start=None,
     t_end=None,
     n_workers: int = 1,
+    series=None,
 ):
     """
     Convert a raw intensity image to Zarr enforcing the TCZYX contract.
@@ -726,6 +735,7 @@ def convert_raw_file_to_zarr(
         t_start=t_start,
         t_end=t_end,
         n_workers=n_workers,
+        series=series,
     )
 
 
@@ -772,7 +782,7 @@ def clip_zarr_timepoints(path, t_start=None, t_end=None):
     print(f"  Clipped {path.name} to timepoints [{t_s}, {t_e}] ({t_e - t_s + 1} of {n_t_total})")
 
 
-def load_elsizes(path):
+def load_elsizes(path, series=None):
     path = Path(path)
     if path.suffix==".czi":
         elsizes = load_elsizes_czi(path)
@@ -785,13 +795,13 @@ def load_elsizes(path):
     elif path.suffix==".tif" or path.suffix==".tiff":
         pass
     elif path.suffix==".lif" or path.suffix==".liff":
-        elsizes = load_elsizes_liff(path)
+        elsizes = load_elsizes_liff(path, series=series)
     else:
         raise ValueError(f"Unsupported file format: {path.suffix}")
     
     return(elsizes)
 
-def get_image_shape(path):
+def get_image_shape(path, series=None):
     """
     Get the shape of an image without fully loading it into memory.
     Supports: .zarr, .zarr.zip, .czi, .lif/.liff, .tif/.tiff, .ims, .h5
@@ -803,7 +813,7 @@ def get_image_shape(path):
     elif path.suffix == ".czi":
         shape = get_czi_shape(path)
     elif path.suffix == ".lif" or path.suffix == ".liff":
-        shape = get_liff_shape(path)
+        shape = get_liff_shape(path, series=series)
     elif path.suffix == ".tif" or path.suffix == ".tiff":
         shape = get_tiff_shape(path)
     elif path.suffix == ".ims":

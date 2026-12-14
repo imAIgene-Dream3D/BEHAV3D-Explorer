@@ -7,7 +7,7 @@ The Visualization tab is tab 2 of the BEHAV3D EXPLORER dock widget. Despite its 
 ## What this tab does
 
 1. Receives the metadata loaded in the Data Preparation tab (until then it only shows *Load metadata in the Data Preparation tab to see visualization options.*).
-2. Lists every sample in the **Sample:** drop-down.
+2. Lists every sample in the **Sample:** drop-down. Images from the same `.lif` file are separate samples (see [Files with several images](../data_preparation.md#files-with-several-images-lif)).
 3. On **Load Dataset into Napari**, opens the selected sample as napari layers:
    - **Raw channels**: one image layer per channel;
    - **Segments**: one labels layer per population, plus the dead mask if there is one;
@@ -38,7 +38,7 @@ Tracked segments and tracks of cell-type groups created in the Analysis tab are 
 | Tracked segments | `{sample} – {cell type} tracked segments` | napari's default label colours |
 | Tracks | `{sample} – {cell type} tracks` | same colour as the cell in the tracked-segments layer |
 
-Colours and contrast can be changed in napari's layer controls. Changes to the **raw channels** are remembered per channel number for the whole project, so the next sample you load opens with the same colours and contrast.
+Colours and contrast can be changed in napari's layer controls. Changes to the **raw channels** are remembered per channel number for the whole project, so the next sample you load opens with the same colours and contrast. Before you change anything, the raw channels use the colours and display range saved in the image files (read from `.lif`) when all samples agree.
 
 ## Workflow
 

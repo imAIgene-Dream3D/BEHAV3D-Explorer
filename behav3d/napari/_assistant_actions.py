@@ -1376,7 +1376,7 @@ def apply_fill_metadata_builder(main_widget, action: ProposedAction) -> bool:
                 action.data["reconciled_sample_forms"] = bool(snapshot.get("had_forms"))
                 return True
         if field == "create_sample_forms":
-            dp._build_sample_forms(); return True
+            dp._build_sample_forms(); return bool(dp._sample_forms)
         if field == "fill_down":
             dp._on_fill_down(); return True
         if field in ("sample_name", "exp_nr", "well", "raw_image_path",

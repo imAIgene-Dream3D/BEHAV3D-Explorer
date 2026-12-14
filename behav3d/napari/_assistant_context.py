@@ -219,7 +219,7 @@ def _compact_experiment_config(config: dict) -> dict:
             for key in (
                 "apoc_strategy", "convpaint_strategy", "examples_per_sample",
                 "sample_specific_classifier", "use_all_timepoints", "tp_start",
-                "tp_end", "convpaint_fe_alias", "convpaint_channel_mode",
+                "tp_end", "convpaint_fe_alias", "convpaint_channel_mode", "convpaint_input_channels",
                 "convpaint_normalize", "convpaint_image_downsample",
                 "convpaint_seg_smoothening", "convpaint_clf_iterations",
                 "convpaint_clf_depth", "convpaint_clf_learning_rate",

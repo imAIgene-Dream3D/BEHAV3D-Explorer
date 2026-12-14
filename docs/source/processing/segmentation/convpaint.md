@@ -27,7 +27,7 @@ The **Strategy:** dropdown controls how the classifier output becomes instance l
    1. Set **Examples/sample** (default `3`) and click **Generate Training Data**. The viewer loads evenly spaced timepoints of every sample as `Channel …` image layers plus **one** `User Provided Labels` layer (and `User Provided Labels (Dead)` when a dead channel is declared). See [Generate Training Data](./index.md#common-structure-of-the-pixel-classifier-pages).
    2. Open the **Annotation legend** (under **Generate Training Data**) to see which label value maps to which cell type (`1` = background, `2` = first cell type, `3` = next, …). Click a row to paint that class.
    3. Paint each class on the single label layer. A few hundred pixels per class is usually enough; bias your strokes toward boundaries and confusing regions.
-5. [Set the feature extractor](#3--feature-extractor-applies-to-all-cell-types): usually leave it on **VGG16 (default)** + **Multichannel** + **Normalize stack** + Downsample `1`. Try a richer model only if the classes keep being confused.
+5. [Set the feature extractor](#3--feature-extractor-applies-to-all-cell-types): usually leave it on **VGG16 (default)** + the pre-ticked **Channels:** + **Normalize stack** + Downsample `1`. Try a richer model only if the classes keep being confused.
 6. (Optional) [Set the classifier (CatBoost)](#4--classifier-catboost): start from the defaults (`100` iterations, depth `5`, learning rate `0.1`, **Balanced (default)** class weights).
 7. [Train and preview](#6--train--preview): click **▶ Train Classifier**. This trains the multi-class classifier from `User Provided Labels` (and the separate binary death classifier if dead labels are present), runs it on all loaded training frames and builds a preview for every cell type.
 8. [Inspect and tune](#5--annotation--segmentation-tabs) the post-processing in each cell-type tab and click its **Run instance segmentation**. This re-applies only the post-processing to the stored classifier output (no feature extraction), so it is fast. Retrain after changing labels or the feature-extractor or classifier settings (see [Tuning the parameters](#tuning-the-parameters)).
@@ -57,7 +57,7 @@ Changing the feature extractor **Model:** invalidates the trained classifier. Yo
 
 The **Annotation legend** lists **Idx**, **Color**, **Cell type** and **Annotated voxels** for each class; **Refresh counts & colors** updates the voxel counts. Background must always be label `1`. When a dead channel is declared, the legend also has a **Dead** row with **0: Eraser**, **1: Background**, **2: Foreground** buttons for the `User Provided Labels (Dead)` layer. The shared labeling guidance (where and how much to paint) applies here too — see [Labeling foreground and background](./index.md#labeling-foreground-and-background).
 
-**Input channels are chosen automatically.** When the metadata declares one dead channel, the multi-class model uses all other channels and the death model uses only the dead channel; otherwise both use all channels.
+**Input channels** are ticked under **Channels:** in the Feature Extractor group (see below). When the metadata declares a dead channel, the death model always uses only that channel.
 
 ### 3 · Feature Extractor (applies to all cell types)
 
@@ -66,7 +66,8 @@ This group controls how raw pixels are turned into per-pixel feature vectors *be
 | Control | Options | Default | Effect |
 |---|---|---|---|
 | **Model:** | VGG16 (default), VGG16 Medium, VGG16 Large, DINOv2, JAFAR DINOv2, Gaussian, Cellpose, Ilastik | VGG16 (default) | Pretrained network used to extract features. **VGG16** uses the first layer of the network at three image scales — fast and lightweight; **VGG16 Medium** / **Large** add deeper layers and scales (richer, slower). **DINOv2** is a transformer that captures broader, more semantic context but works on 14 × 14-pixel patches, so its boundaries are coarser; **JAFAR DINOv2** adds an upsampler that brings DINOv2 features back to full resolution (both slower). **Gaussian** is a single Gaussian blur at a few image scales — a quick non-deep-learning baseline. |
-| **Channels:** | Single channel, Multichannel, RGB (3-ch color images) | Multichannel | How the channels are fed to the extractor. **Multichannel** processes each channel separately and combines the features (more features, more memory); **RGB** feeds exactly three channels together as one colour image; **Single channel** is for one-channel input (with several channels, napari-convpaint switches to Multichannel). |
+| **Channels:** | One checkbox per image channel (numbered from 0) | All except the dead channel | Which channels the multi-class model looks at. Tick one to work with that channel only, or several to combine them; each ticked channel is processed separately, so more channels need more memory. At least one must be ticked. The choice is saved with the model and reused in batch segmentation. |
+| **Treat as RGB colour image** | checkbox | OFF | Feeds exactly three ticked channels together as one colour image. Only for true colour images. |
 | **Normalize:** | No normalization, Normalize stack, Normalize per plane | Normalize stack | Intensity normalization (per channel) before feature extraction: none, over the whole stack, or per image plane. |
 | **Downsample:** | −4 to 16 | `1` | Downsampling factor (in X and Y) applied before feature extraction; predictions are scaled back to full size. `1` = native resolution; >1 = faster but coarser; <0 upsamples (rarely useful). |
 | **Smoothen:** | 0 to 20 | `1` | Radius of a majority filter applied to the predicted class map in each Z slice; `0` and `1` = no smoothing. Removes isolated mislabelled pixels but can erode thin structures. It changes the mask used by **ConvPaint Mask + EDT/Watershed**, not the probability map. |
@@ -126,9 +127,9 @@ Use the per-cell-type **Run instance segmentation** button between post-processi
 
 **Feature Extractor — Channels**
 
-- **Multichannel** (default) preserves per-channel information and is almost always what you want.
-- **Single channel** only makes a difference when the model gets one channel; with more, napari-convpaint falls back to Multichannel.
-- Use **RGB (3-ch color images)** only for true 3-channel colour images (rare in fluorescence microscopy).
+- Tick the channels that show the structures you paint. Leaving out a channel that carries no useful signal saves time and memory.
+- Retrain after changing the ticked channels.
+- Use **Treat as RGB colour image** only for true 3-channel colour images (rare in fluorescence microscopy).
 
 ```{note}
 **Normalize**, **Downsample** and **Smoothen** follow the
@@ -169,6 +170,9 @@ Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch 
 - **Start from the CatBoost defaults** (100 iterations, depth 5, learning rate 0.1); see [Tuning the parameters](#tuning-the-parameters) for when to change them.
 - **Downsample > 1 if GPU memory is tight.** Prediction time scales with the number of feature vectors; a downsample of 2 cuts the work roughly 4× per plane. The predictions are scaled back to full size at the end. Inference time per timepoint depends on GPU, volume size, extractor and downsample, so time a short timepoint range before queuing a full batch.
 - **Switching feature extractors invalidates the model.** Retrain after any change to **Model:**.
+- **DINOv2 and JAFAR DINOv2 need an internet connection the first time** to download the model.
+- **Ilastik (not installed)** in the **Model:** list, or a warning that Ilastik is not installed, only means that this optional extractor is unavailable. The other models work normally.
+- If training fails, the log says **ConvPaint training failed** with the reason above it. Your painted labels are still saved.
 - **Save labels before switching method** — switching to another method removes the training layers without asking (leaving the tab does ask).
 
 ## See also

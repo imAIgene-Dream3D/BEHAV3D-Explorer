@@ -45,6 +45,7 @@ from behav3d.core.metadata import (
     is_multicolor_celltype,
     multicolor_base_name,
     multicolor_sources_for_base,
+    row_image_series,
 )
 from behav3d.core.qt_help import reset_scroll_on_page_change
 from behav3d.napari._preview_dims import (
@@ -53,6 +54,7 @@ from behav3d.napari._preview_dims import (
     stop_dim_playback,
 )
 from behav3d.napari._track_colors import sync_tracks_colors_to_labels
+from behav3d.napari._training_data import file_channel_display
 # Channel colormaps (cycled if there are many channels)
 _CHANNEL_COLORS = ["cyan", "yellow", "green", "red", "blue", "magenta"]
 # Label colormaps per cell-type category
@@ -503,12 +505,14 @@ class VisualizationTab(QWidget):
             return
 
         raw_p = Path(raw_path)
+        series = row_image_series(row)
 
         # Try zarr first (either the raw path is .zarr, or a converted version exists)
         zarr_candidates = [
             raw_p if raw_p.suffix == ".zarr" else None,
             Path(output_dir, f"{sample_name}.zarr") if output_dir else None,
-            raw_p.with_suffix(".zarr"),
+            # Samples sharing one .lif would all match the same sibling.
+            raw_p.with_suffix(".zarr") if series is None else None,
         ]
         loaded = False
         for zp in zarr_candidates:
@@ -527,7 +531,7 @@ class VisualizationTab(QWidget):
             if raw_p.exists():
                 try:
                     from behav3d.io.images import load_image
-                    img = load_image(raw_p)
+                    img = load_image(raw_p, warn_if_not_zarr=False, series=series)
                     if not isinstance(img, da.Array):
                         img = da.from_array(img, chunks=(1,) + img.shape[1:])
                     self._log(f"  📂 Loaded raw image: {raw_p}  shape={img.shape}")
@@ -558,6 +562,10 @@ class VisualizationTab(QWidget):
             .get("channels", {})
         )
 
+        from_files = file_channel_display(
+            self.data_prep.metadata, self.data_prep.output_dir
+        )
+
         for c in range(n_channels):
             if dask_img.ndim >= 5:
                 ch_data = dask_img[:, c, :, :, :]  # T Z Y X
@@ -565,8 +573,9 @@ class VisualizationTab(QWidget):
                 ch_data = dask_img
 
             saved = saved_channels.get(c) or saved_channels.get(str(c))
+            stored = from_files[c] if c < len(from_files) else {}
             color = (saved["colormap"] if saved and "colormap" in saved
-                     else _CHANNEL_COLORS[c % len(_CHANNEL_COLORS)])
+                     else stored.get("colormap") or _CHANNEL_COLORS[c % len(_CHANNEL_COLORS)])
             layer_name = f"{sample_name} – Ch{c}"
 
             add_kwargs = dict(
@@ -575,8 +584,9 @@ class VisualizationTab(QWidget):
                 blending="additive",
                 visible=True,
             )
-            if saved and "contrast_limits" in saved:
-                add_kwargs["contrast_limits"] = tuple(saved["contrast_limits"])
+            limits = (saved or {}).get("contrast_limits") or stored.get("contrast_limits")
+            if limits:
+                add_kwargs["contrast_limits"] = tuple(limits)
 
             if not _is_addable_layer_data(ch_data):
                 self._log(

@@ -266,7 +266,7 @@ If you encounter issues:
 
 ## 📂 What you need to start
 
-- **Per sample, a raw microscopy movie**: `.czi`, `.lif`, `.tif`/`.tiff`, `.ims` or `.zarr`.
+- **Per sample, a raw microscopy movie**: `.czi`, `.lif`, `.tif`/`.tiff`, `.ims` or `.zarr`. One `.lif` file with [several images](data_preparation.md#files-with-several-images-lif) can provide several samples.
 - **A `metadata.csv`** listing your samples. You don't need to prepare it beforehand: the plugin's Metadata Builder creates it (see [Data Preparation](data_preparation.md)).
 - Optional: segmentations or tracks made with other software, which you can bring in with [Import segmentation](processing/segmentation/import.md) and [Import tracking](processing/tracking/import.md).
 

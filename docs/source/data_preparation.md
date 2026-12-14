@@ -18,8 +18,9 @@ The tab is a vertical list of six numbered sections, with a **Log** box at the b
      2. Click **Configure Cell Types** and name the populations.
      3. Click **Create Sample Forms**, fill in [the sample fields](#sample-form-fields) for Sample 1 and use **Fill All from Sample 1**.
      4. Click **Save Metadata CSV**.
+   - **Several images in one `.lif` file:** see [Files with several images](#files-with-several-images-lif).
    - **Existing project:** skip the builder and use the loader below (you can [edit an existing metadata.csv](#editing-an-existing-metadatacsv) in the builder).
-3. [Load the metadata](#3--metadata-loader) with **Load Metadata**; every other tab receives it.
+3. [Load the metadata](#3--metadata-loader) with **Browse…** or **Load Metadata**; every other tab receives it.
 4. [Check the metadata overview](#4--metadata-overview) (the first 10 rows) for paths and values.
 5. (Optional) [Check or change the dimension order](#5--dimension-order-optional) of each raw image.
 6. [Convert the raw images to Zarr](#6--convert-to-zarr), optionally clipping the timepoints to a common range first.
@@ -46,7 +47,7 @@ The builder creates a metadata.csv from a form, so you never have to edit the CS
 
 ### Workflow
 
-1. **Number of samples:** (default `1`): how many samples (movies) the experiment has.
+1. **Number of samples:** (default `1`): one sample per image file. A file that holds [several images](#files-with-several-images-lif) counts once; its images are added from the form.
 2. **Organoid types:**, **Immune types:**, **Other types:** (default `0` each): how many populations of each category your images contain. Tick **Include dead channel** if the acquisition has a separate live/dead (viability) dye channel; this adds a **Dead ch #** and a **Dead mask** field to every sample form.
 
    ```{important}
@@ -64,10 +65,22 @@ The builder creates a metadata.csv from a form, so you never have to edit the CS
    ```
 
 3. Click **Configure Cell Types**. One name field appears per population, pre-filled with `organoid1`, `organoid2`…, `tcell` (first immune type), `immune2`…, and `other1`… Edit the names as you like. The category you counted the population under (organoid, immune or other) is saved as the prefix `or_`, `im_` or `ot_` and decides which options the population gets later — see [Population categories](#population-categories). Next to each immune name you can tick **Multicolor** and set how many colours (`2` populations by default, 2–10); see [Multicolor cell types](#multicolor-cell-types).
-4. Click **Create Sample Forms**. One **Sample N** form appears per sample (fields below).
+4. Click **Create Sample Forms** (greyed out until at least one population is configured). One **Sample N** form appears per sample (fields below). See [Adding and removing samples](#adding-and-removing-samples).
 5. Fill in Sample 1, then click **Fill All from Sample 1** to copy every field except **Name** and **Image path** to the other samples. Adjust what differs.
 6. Click **Save Metadata CSV**. The form is validated (all required fields filled, every image path exists) and saved as `metadata.csv` in the output directory; you are asked before an existing file is overwritten. The saved path is copied into **3 · Metadata Loader**.
 7. Click **Load Metadata** in section 3 to read the image dimensions and load the project settings.
+
+### Adding and removing samples
+
+Once the forms exist, the button reads **Update Sample Forms**. Change **Number of samples** (or the population names or dead channel) and click it. What you typed is kept.
+
+- **More samples:** empty forms are added at the end.
+- **Fewer samples:** empty forms are removed first. If filled forms must go too, you choose which ones from a list. **Cancel** keeps everything.
+- **Trash icon** at the top of a form: removes that sample only. It asks first if the form is filled in. The last form cannot be removed.
+
+Removing a sample while editing a saved project drops its row when you save. Files already on disk are not deleted.
+
+**Save** is refused if two samples have the same name or use the same image.
 
 ### Sample form fields
 
@@ -79,6 +92,7 @@ Fields marked `*` in the form are required.
 | **Exp #\*** | `1` | Experiment number. |
 | **Well\*** | — | Plate well, e.g. `A1`. |
 | **Image path\*** | — | Raw image. The **…** button asks whether you want to pick a file or a Zarr folder. |
+| **Series:** | first image | Only for `.lif` files. Which image inside the file this sample uses (see [Files with several images](#files-with-several-images-lif)). |
 | **Dim order** | empty | Optional axis order of the raw image (e.g. `TCZYX`). Usually left empty; it is detected automatically and can be corrected in section 5. |
 | **Pixel XY (μm)\*** | `0.5` | Pixel size in X and Y. |
 | **Pixel Z (μm)\*** | `2.0` | Z-step size. |
@@ -96,9 +110,66 @@ The pixel sizes and time interval are also what lets parameter panels in other t
 
 Once metadata is loaded, the save button turns orange and reads **Edit Metadata CSV**. Click it (or tick the builder header) and choose **Edit Current**: the form is filled from the loaded metadata, the button becomes **Save Changes**, and saving overwrites the loaded CSV. Use this to add samples or populations later. The **➕ Add a new sample or cell type…** button in the Segmentation and Tracking import pages opens the builder directly in this mode.
 
+## Files with several images (.lif)
+
+A single `.lif` file can hold several images (series), for example one per sample or per position. In BEHAV3D EXPLORER **each image you want to analyse is its own sample**: several rows of metadata.csv point to the same file, and the `image_series` column says which image each row uses.
+
+### Adding the images in the Metadata Builder
+
+1. Click **Create Sample Forms** as usual. One form is enough to start with.
+2. In that form, choose the `.lif` file in **Image path**. A **Series:** row appears below it, listing every image in the file with its number of Z slices and channels.
+3. Fill in the fields that the images share (experiment number, well, time settings, Line, Condition).
+4. Click **Add series as samples**. A checklist opens with all images ticked. Untick the ones you do not want and click **OK**.
+
+You get one form per ticked image. The images go into the form you started from (if it has no name yet), then into empty forms, then into new ones. Filled forms are never changed, and **Number of samples** is updated.
+
+An image can only be one sample. Images that already are samples are greyed out in the list, and the button is greyed out once all of them are.
+
+In the new forms:
+
+- **Name** comes from the image name, with characters such as `/` or spaces turned into `_` (`relapse/Series004` becomes `relapse_Series004`). Rename them as you like: the image is found by the **Series:** value, not by the name. Names must be unique.
+- **Pixel XY** and **Pixel Z** are read from the file. Check them, and correct them if needed.
+- **Line**, **Condition** and the other typed fields are copied from the form you started from. Change the ones that differ.
+- Existing segmentation, tracking and dead mask paths are not copied, because they belong to one image only.
+
+To add one image only, skip the button and pick it in the **Series:** drop-down. The button is shown only when the file holds more than one image.
+
+**Fill All from Sample 1** does not copy **Name**, **Image path** or **Series**.
+
+### Filling metadata.csv by hand
+
+Add one row per image, with the same `raw_image_path`. In `image_series` write the image name exactly as it appears in the file, or its position in the file starting at 0. An empty value means the first image.
+
+| sample_name | raw_image_path | image_series | pixel_distance_xy | pixel_distance_z | distance_unit |
+|---|---|---|---|---|---|
+| tumor_1 | D:/data/exp1/all.lif | tumor/Series017 | 0.505 | 2.014 | μm |
+| tumor_2 | D:/data/exp1/all.lif | tumor/Series026 | 0.505 | 2.014 | μm |
+| relapse | D:/data/exp1/all.lif | relapse/Series004 | 0.505 | 2.014 | μm |
+
+(The other required columns are left out here for space.) If a name does not exist in the file, loading fails with a message that lists the available images.
+
+To add images to a project that is already loaded, use **Edit Metadata CSV**. Each saved form shows its image in the **Series:** drop-down.
+
+### Loading, converting and viewing
+
+- Section 5 shows the shape of each image separately.
+- **Convert All Images to Zarr** writes one Zarr per sample, in `images/<sample_name>/`, so each image is independent from then on.
+- In the [Visualization tab](plugin_essentials/visualization.md), each image is its own entry in the **Sample:** drop-down.
+- When BEHAV3D EXPLORER offers to delete the originals, a shared `.lif` file is offered once. It is **kept** if any sample that uses it was not converted, or if it holds images that no sample uses.
+
+### Images without a time series
+
+Static images (one timepoint) work too. A time axis of length 1 is added, so you see a shape such as `(1, 4, 11, 1024, 1024)`. **Time interval** is still required; keep the default, as it has no meaning for a single timepoint. Tracking and other steps that follow cells over time do not apply to these images.
+
+```{note}
+Choosing an image inside a file works for `.lif` / `.liff` only. For `.czi` files with several scenes, export each scene to its own file first.
+```
+
 ## 3 · Metadata Loader
 
-Type the path of a metadata.csv or click **Browse…**, then click **Load Metadata**. Use this whenever you come back to an existing project; you do not need the builder again.
+Click **Browse…** and pick a metadata.csv: it is loaded straight away. You can also type the path and click **Load Metadata**. Use this whenever you come back to an existing project; you do not need the builder again.
+
+If you click **Load Metadata** with the path left empty, BEHAV3D EXPLORER looks for `metadata.csv` in the output directory. If there is one, you are asked whether to **Load** it or **Cancel**.
 
 Loading runs in the background and:
 
@@ -197,6 +268,7 @@ These 9 columns, plus one `{prefix}_{ct}_line_condition` column per population (
 
 | Column | When you need it | Notes |
 |---|---|---|
+| `image_series` | Only for a `.lif` file with several images | Name of the image, or its position starting at 0. Empty means the first image. See [Files with several images](#files-with-several-images-lif). |
 | `dimension_order` | Optional | Axis order of the raw image (e.g. `TCZYX`). Normally set in section 5, not typed by hand. |
 | `dead_channel` | Only if you have a dead-dye channel | 0-based channel index of the dead dye. Written when **Include dead channel** is ticked. |
 | `dead_mask_path` | Only if `dead_channel` is set | Path to the dead mask. Empty on a first run; filled by the dead-mask step in the Segmentation tab. |
@@ -279,6 +351,7 @@ You can then run **Feature Extraction**, **Filtering** and **Analysis** jointly 
 - **Spaces and special characters in paths**: avoid them where possible.
 - **"The raw_image_path … does not exist"** when saving or loading: a typo in an image path, or the drive is not connected. Open metadata.csv and check.
 - **"Not all required columns are present"** or **"The following required fields have missing values"**: the message lists exactly which columns or samples to fix.
+- **An image "not found" in a `.lif` file**: the `image_series` value does not match. The message lists the names in the file.
 - **Channel index off by one**: channel indices start at 0.
 - **Wrong channels or a time axis that looks like Z** in the Visualization tab: the dimension order was wrong at conversion. Delete the sample's `.zarr` folder, point its **Image path** back to the original file (**Edit Metadata CSV**), load the metadata again, set the right order in section 5 and convert again. Checking the order **before** converting (and before deleting the originals) avoids this.
 

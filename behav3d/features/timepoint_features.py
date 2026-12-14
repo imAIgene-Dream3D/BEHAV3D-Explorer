@@ -198,7 +198,11 @@ import time
 import traceback
 from behav3d.analysis import smooth_value_over_time
 from behav3d.core.utils import get_current_time, format_time, convert_time, convert_distance
-from behav3d.core.metadata import is_multicolor_celltype, resolve_immune_track_paths_for_sample
+from behav3d.core.metadata import (
+    is_multicolor_celltype,
+    resolve_immune_track_paths_for_sample,
+    row_image_series,
+)
 from behav3d.core.run_plan import Action, resolve_action
 from behav3d.io.images import load_image, load_image_timepoint, convert_raw_file_to_zarr
 from tqdm import tqdm
@@ -671,6 +675,7 @@ def run_feature_extraction(
                 outpath=raw_zarr,
                 axis_order=axis_order,
                 overwrite=sample_overwrite,
+                series=row_image_series(sample_metadata),
             )
             raw_image_path = raw_zarr
 

@@ -568,7 +568,6 @@ def _segmentation_bindings(main_widget) -> list[dict]:
         persist_global_convpaint = getattr(conv_training, "_persist_all_params", None)
         for suffix, label, attr in (
             ("feature_model", "feature extraction model", "fe_combo"),
-            ("channel_mode", "channel mode", "channel_mode_combo"),
             ("normalization", "normalization mode", "normalize_combo"),
             ("downsample", "image downsample", "downsample_spin"),
             ("smoothing", "segmentation smoothing", "smooth_spin"),

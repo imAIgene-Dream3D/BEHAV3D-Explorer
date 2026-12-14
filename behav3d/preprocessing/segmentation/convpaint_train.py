@@ -36,6 +36,7 @@ Death model (binary): retains the legacy per-classifier behaviour.
 """
 
 import gc
+import importlib.util
 import shutil
 import traceback
 from pathlib import Path
@@ -78,6 +79,9 @@ from behav3d.preprocessing.segmentation.convpaint_label_map import (
     death_input_channels_path,
     save_input_channels,
     load_input_channels,
+    channel_mode_for,
+    normalize_fe_alias,
+    resolve_input_channels,
     unified_user_labels_path,
     unified_predicted_labels_path,
 )
@@ -95,13 +99,8 @@ DEFAULT_STRATEGY = STRATEGY_EDT
 
 CONVPAINT_FE_OPTIONS = [
     ("VGG16 (default)", "vgg"), ("VGG16 Medium", "vgg-m"), ("VGG16 Large", "vgg-l"),
-    ("DINOv2", "dino"), ("JAFAR DINOv2", "dino-jafar"),
+    ("DINOv2", "dinov2"), ("JAFAR DINOv2", "dinov2-jafar"),
     ("Gaussian", "gaussian"), ("Cellpose", "cellpose"), ("Ilastik", "ilastik"),
-]
-CHANNEL_MODE_OPTIONS = [
-    ("Single channel", "single"),
-    ("Multichannel", "multi"),
-    ("RGB (3-ch color images)", "rgb"),
 ]
 NORMALIZE_OPTIONS = [
     ("No normalization", 1), ("Normalize stack", 2), ("Normalize per plane", 3),
@@ -1233,7 +1232,9 @@ class ConvPaintTrainingWidget(QWidget):
         # down to each per-cell-type tab for the µm/pixel unit toggle on
         # EDT threshold / min size / peak distance.
         self._pixel_sizes = dict(pixel_sizes) if pixel_sizes else {}
-        self.unified_input_channels = list(unified_input_channels or [])
+        self._default_input_channels = list(unified_input_channels or [])
+        self.channel_checks: list = []
+        self._last_training_failed = False
         self.death_input_channels = list(death_input_channels or [])
         self._on_params_changed = on_params_changed
         self.ip = initial_params or {}
@@ -1336,8 +1337,12 @@ class ConvPaintTrainingWidget(QWidget):
         r.addWidget(QLabel("Model:"))
         self.fe_combo = QComboBox()
         for label, alias in CONVPAINT_FE_OPTIONS:
+            if alias == "ilastik" and importlib.util.find_spec("ilastik") is None:
+                label = f"{label} (not installed)"
             self.fe_combo.addItem(label, alias)
-        idx = self.fe_combo.findData(self.ip.get("convpaint_fe_alias", "vgg"))
+        idx = self.fe_combo.findData(
+            normalize_fe_alias(self.ip.get("convpaint_fe_alias", "vgg"))
+        )
         if idx >= 0:
             self.fe_combo.setCurrentIndex(idx)
         _compact_combo(self.fe_combo, min_chars=10)
@@ -1355,28 +1360,7 @@ class ConvPaintTrainingWidget(QWidget):
         ))
         fe_layout.addLayout(r)
 
-        r = QHBoxLayout()
-        r.addWidget(QLabel("Channels:"))
-        self.channel_mode_combo = QComboBox()
-        for label, mode in CHANNEL_MODE_OPTIONS:
-            self.channel_mode_combo.addItem(label, mode)
-        idx = self.channel_mode_combo.findData(
-            self.ip.get("convpaint_channel_mode", "multi")
-        )
-        if idx >= 0:
-            self.channel_mode_combo.setCurrentIndex(idx)
-        _compact_combo(self.channel_mode_combo, min_chars=8)
-        r.addWidget(self.channel_mode_combo)
-        r.addWidget(HelpButton(
-            "Channel mode",
-            "How the input channels are fed to the feature extractor:\n"
-            "  • multi: each channel processed separately and concatenated "
-            "(more features, more memory).\n"
-            "  • Single channel: for one-channel input.\n"
-            "  • RGB: exactly three channels fed together as one colour image.\n"
-            "When in doubt keep 'multi' for multi-channel fluorescence."
-        ))
-        fe_layout.addLayout(r)
+        self._build_channel_selector(fe_layout)
 
         r = QHBoxLayout()
         r.addWidget(QLabel("Normalize:"))
@@ -1698,6 +1682,57 @@ class ConvPaintTrainingWidget(QWidget):
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.addWidget(scroll)
 
+    # ── Input channels ──────────────────────────────────────────────
+
+    def _build_channel_selector(self, layout):
+        """One checkbox per image channel, plus the RGB option."""
+        n_channels = int(self.all_images[0].shape[0]) if len(self.all_images) else 0
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Channels:"))
+        ticked = resolve_input_channels(
+            self.ip.get("convpaint_input_channels"),
+            self._default_input_channels,
+            n_channels,
+        )
+        for index in range(n_channels):
+            box = QCheckBox(str(index))
+            box.setToolTip(f"Use image channel {index} (first channel is 0).")
+            box.setChecked(index in ticked)
+            box.toggled.connect(self._update_rgb_enabled)
+            self.channel_checks.append(box)
+            row.addWidget(box)
+        if not n_channels:
+            hint = QLabel("load training data to choose")
+            hint.setStyleSheet("color:#888;")
+            row.addWidget(hint)
+        row.addStretch()
+        row.addWidget(HelpButton(
+            "Input channels",
+            "Tick the image channels the classifier should look at. Channel 0 "
+            "is the first one, shown as 'Channel 0' in the layer list.\n\n"
+            "By default every channel except the dead-dye channel is ticked. "
+            "The choice is saved with the model, so retrain after changing it."
+        ))
+        layout.addLayout(row)
+
+        self.rgb_cb = QCheckBox("Treat as RGB colour image")
+        self.rgb_cb.setToolTip(
+            "Only for true colour images: feeds exactly three channels together."
+        )
+        self.rgb_cb.setChecked(bool(self.ip.get("convpaint_treat_as_rgb", False)))
+        layout.addWidget(self.rgb_cb)
+        self._update_rgb_enabled()
+
+    def _update_rgb_enabled(self, *_args):
+        self.rgb_cb.setEnabled(len(self.unified_input_channels) == 3)
+
+    @property
+    def unified_input_channels(self) -> list:
+        """Ticked channels (the default list before any image is loaded)."""
+        if not self.channel_checks:
+            return list(self._default_input_channels)
+        return [i for i, box in enumerate(self.channel_checks) if box.isChecked()]
+
     # ── Callbacks ───────────────────────────────────────────────────
 
     def _on_tab_params_changed(self, params):
@@ -1862,11 +1897,16 @@ class ConvPaintTrainingWidget(QWidget):
 
     # ── Model building ──────────────────────────────────────────────
 
+    def _channel_mode(self) -> str:
+        return channel_mode_for(
+            len(self.unified_input_channels), as_rgb=self.rgb_cb.isChecked()
+        )
+
     def _build_model(self):
         from napari_convpaint import ConvpaintModel
         model = ConvpaintModel(self.fe_combo.currentData())
         params = dict(
-            channel_mode=self.channel_mode_combo.currentData(),
+            channel_mode=self._channel_mode(),
             normalize=self.normalize_combo.currentData(),
             image_downsample=self.downsample_spin.value(),
             seg_smoothening=self.smooth_spin.value(),
@@ -1934,9 +1974,16 @@ class ConvPaintTrainingWidget(QWidget):
         return "auto"
 
     def _get_global_config(self):
+        channel_config = {}
+        if self.channel_checks:  # keep the saved choice while no image is loaded
+            channel_config = {
+                "convpaint_input_channels": self.unified_input_channels,
+                "convpaint_treat_as_rgb": self.rgb_cb.isChecked(),
+            }
         return {
+            **channel_config,
             "convpaint_fe_alias": self.fe_combo.currentData(),
-            "convpaint_channel_mode": self.channel_mode_combo.currentData(),
+            "convpaint_channel_mode": self._channel_mode(),
             "convpaint_normalize": self.normalize_combo.currentData(),
             "convpaint_image_downsample": self.downsample_spin.value(),
             "convpaint_seg_smoothening": self.smooth_spin.value(),
@@ -1976,6 +2023,10 @@ class ConvPaintTrainingWidget(QWidget):
             self._log("⚠️ Training is already in progress.")
             return
 
+        if self.channel_checks and not self.unified_input_channels:
+            self._log("❌ Tick at least one channel before training.")
+            return
+
         cell_types = list(self._tab_cell_types)
 
         # ── Phase 1 (Qt thread): emit signal + gather all data ────────────
@@ -1996,10 +2047,7 @@ class ConvPaintTrainingWidget(QWidget):
                 break
         if unified_annotations is None:
             self._log(f"❌ Label layer '{UNIFIED_LABELS_LAYER_NAME}' not found!")
-            try:
-                self.training_finished.emit(cell_types, None)
-            except Exception:
-                pass
+            self._finish_training(cell_types, False)
             return
 
         # Read death annotation layer if needed (Qt thread).
@@ -2015,10 +2063,8 @@ class ConvPaintTrainingWidget(QWidget):
             model, fe_device = self._build_model()
         except Exception as e:
             self._log(f"❌ Failed to build model: {e}")
-            try:
-                self.training_finished.emit(cell_types, None)
-            except Exception:
-                pass
+            self.save_user_labels_async()  # painted labels must not be lost
+            self._finish_training(cell_types, False)
             return
 
         # Snapshot all other state needed by the worker.
@@ -2266,6 +2312,7 @@ class ConvPaintTrainingWidget(QWidget):
                             d_model.set_params(**model.params)
                         except Exception:
                             pass  # older ConvpaintModel may not support all params
+                        d_model.set_params(channel_mode="multi")
                         d_model.train(
                             train_d_images, train_d_annots,
                             fe_use_device=fe_device, clf_use_device=fe_device,
@@ -2298,6 +2345,7 @@ class ConvPaintTrainingWidget(QWidget):
                         result["death"] = death_mask
                     except Exception as e:
                         safe_log(f"❌ Death training failed: {e}")
+                        result["death_failed"] = True
                         import traceback
                         traceback.print_exc()
                 else:
@@ -2311,10 +2359,7 @@ class ConvPaintTrainingWidget(QWidget):
         def _on_done(result):
             if not result or "error" in result:
                 self._log("❌ Training produced no results.")
-                try:
-                    self.training_finished.emit(cell_types, None)
-                except Exception:
-                    pass
+                self._finish_training(cell_types, False)
                 return
 
             # Apply unified results.
@@ -2370,17 +2415,11 @@ class ConvPaintTrainingWidget(QWidget):
             self._persist_all_params()
             if self.legend_tab is not None:
                 self.legend_tab.refresh()
-            try:
-                self.training_finished.emit(cell_types, None)
-            except Exception:
-                pass
+            self._finish_training(cell_types, not result.get("death_failed"))
 
         def _on_failed(err):
             self._log(f"❌ Training failed: {err}")
-            try:
-                self.training_finished.emit(cell_types, None)
-            except Exception:
-                pass
+            self._finish_training(cell_types, False)
 
         self._bg.run(
             fn=_do_train,
@@ -2392,6 +2431,13 @@ class ConvPaintTrainingWidget(QWidget):
             inject_progress=True,
             indeterminate=False,
         )
+
+    def _finish_training(self, cell_types, success: bool):
+        self._last_training_failed = not success
+        try:
+            self.training_finished.emit(cell_types, success)
+        except Exception:
+            traceback.print_exc()
 
     def _train_unified_classifier(self):
         """Train the single multi-class ConvPaint model."""
@@ -2644,43 +2690,58 @@ class ConvPaintTrainingWidget(QWidget):
             ct = self._tab_cell_types[ct_idx]
             self._run_instance_preview(ct)
 
+    def _preview_blocker(self, cell_type):
+        """Why ``cell_type`` cannot be previewed now, or None if it can."""
+        if cell_type == "dead":
+            if _death_model_path(self.pixel_class_outdir).exists():
+                return None
+            return "No trained death model yet. Train the classifier first."
+        if cell_type not in self.tabs:
+            return f"No tab for {cell_type}."
+        if cell_type not in self.label_map.get("celltype_to_label", {}):
+            return f"'{cell_type}' is not in the trained model. Annotate and train first."
+        if self._resolve_strategy(cell_type) == STRATEGY_PROB:
+            cache = _probability_map_path(self.pixel_class_outdir, cell_type)
+        else:
+            cache = unified_predicted_labels_path(self.pixel_class_outdir)
+        if cache is None or not cache.exists():
+            return "No prediction from a trained model yet. Train the classifier first."
+        return None
+
     def _run_instance_preview(self, cell_type):
         """Re-run post-processing for ``cell_type`` from cached classifier output."""
+        blocker = self._preview_blocker(cell_type)
+        if blocker:
+            self._log(f"\u26a0\ufe0f Preview not run for {cell_type}: {blocker}")
+            return
+        if self._last_training_failed:
+            self._log("\u26a0\ufe0f The last training failed; previewing the previous model.")
         try:
             self.instance_preview_started.emit(cell_type)
         except Exception:
             pass
         try:
             if cell_type == "dead":
-                self._rerun_death_preview()
+                self._rerun_death_preview()  # logs its own result
                 return
 
-            tab = self.tabs.get(cell_type)
-            if tab is None:
-                self._log(f"\u274c No tab for {cell_type}.")
-                return
-
-            if cell_type not in self.label_map.get("celltype_to_label", {}):
-                self._log(
-                    f"\u26a0\ufe0f '{cell_type}' is not in the trained label map; "
-                    "annotate + train first."
-                )
-                return
+            tab = self.tabs[cell_type]
 
             self._log(f"Running instance segmentation for {cell_type}...")
 
             effective = self._resolve_strategy(cell_type)
             if effective == STRATEGY_PROB:
-                self._preview_probability(cell_type, tab)
+                updated = self._preview_probability(cell_type, tab)
             else:
                 # Pass the per-cell-type strategy so EDT/Peak-EDT branching
                 # is honored when in Advanced mode.
-                self._preview_edt(cell_type, tab, strategy=effective)
+                updated = self._preview_edt(cell_type, tab, strategy=effective)
 
             _reorder_convpaint_layers(
                 self.viewer, self.all_cell_types, has_death=self.has_death,
             )
-            self._log(f"\u2705 Preview updated for {cell_type}")
+            if updated:
+                self._log(f"\u2705 Preview updated for {cell_type}")
         except Exception as e:
             self._log(f"\u274c Preview failed for {cell_type}: {e}")
             traceback.print_exc()
@@ -2720,7 +2781,7 @@ class ConvPaintTrainingWidget(QWidget):
             self._log(
                 "\u26a0\ufe0f No cached unified labels — train the classifier first."
             )
-            return
+            return False
         k = int(self.label_map["celltype_to_label"][cell_type])
         mask_stack = (unified == k).astype(np.uint8)
 
@@ -2749,6 +2810,7 @@ class ConvPaintTrainingWidget(QWidget):
         pred_path = _predicted_labels_path(self.pixel_class_outdir, cell_type)
         if pred_path is not None:
             _save_preview_array(pred_path, instances)
+        return True
 
     def _preview_probability(self, cell_type, tab):
         prob_stack = self._load_celltype_probabilities(cell_type)
@@ -2757,7 +2819,7 @@ class ConvPaintTrainingWidget(QWidget):
                 f"\u26a0\ufe0f No cached probability map for {cell_type} — "
                 "train the classifier first."
             )
-            return
+            return False
         instances = probability_to_instances(
             prob_stack,
             mask_thr=float(tab.prob_mask_threshold_spin.value()),
@@ -2772,6 +2834,7 @@ class ConvPaintTrainingWidget(QWidget):
         pred_path = _predicted_labels_path(self.pixel_class_outdir, cell_type)
         if pred_path is not None:
             _save_preview_array(pred_path, instances)
+        return True
 
     def _rerun_death_preview(self):
         """Reload the death model + re-run a binary preview."""
@@ -2779,16 +2842,17 @@ class ConvPaintTrainingWidget(QWidget):
         mp = _death_model_path(self.pixel_class_outdir)
         if not mp.exists():
             self._log("\u26a0\ufe0f No trained death model on disk.")
-            return
+            return False
         try:
             model = ConvpaintModel(model_path=str(mp))
         except Exception as e:
             self._log(f"\u274c Could not load death model: {e}")
-            return
+            return False
         input_channels = load_input_channels(
             death_input_channels_path(self.pixel_class_outdir)
         )
         self._preview_death(model, self._fe_device(), input_channels)
+        return True
 
     def _preview_death(self, model, fe_device, input_channels=None):
         seg_stack = np.stack(

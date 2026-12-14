@@ -121,6 +121,8 @@ The three pixel-classifier methods (APOC, ConvPaint, Pixel Classifier) follow th
 - The images are read in the background with a progress bar; napari stays responsive meanwhile. The viewer is only cleared once the new layers are ready, so a failed load leaves your previous session untouched.
 - If training images were already generated for this project, a **Training Data Detected** dialog offers **Generate New**, **Load Existing** or **Cancel**. Previously saved labels are restored when they still fit the loaded images (Pixel Classifier: only with **Load Existing** — **Generate New** clears its saved labels).
 - The viewer then shows one image layer per channel (`Channel …`) plus empty or restored label layers to paint into.
+- Each channel keeps your colour and contrast from the Visualization tab. Channels you have not set there use the colour and display range saved in the image files (read from `.lif`), when all samples agree. Otherwise the standard colours and automatic contrast are used. Colours must match on every channel to be used; contrast is compared channel by channel.
+- Images converted to `.zarr` with an earlier version carry no file colours. Convert them again from the raw files to get them.
 - Leaving the Segmentation tab while training layers are loaded asks whether to leave and then whether to save your labels; the training layers are then removed.
 
 The per-method pages document the exact widgets, parameters, and tips for each one. The labeling step, the post-processing parameters, and the batch controls are shared and described once below.

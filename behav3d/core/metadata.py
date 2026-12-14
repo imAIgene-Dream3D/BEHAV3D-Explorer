@@ -328,7 +328,8 @@ def load_behav3d_metadata(
         "original_raw_image_path": str, # FUNC
     }
 
-    metadata = pd.read_csv(metadata_path)
+    # image_series is read as text so an index stays "1" (not 1.0).
+    metadata = pd.read_csv(metadata_path, dtype={"image_series": str})
     
     # Apply dtypes only to columns that exist
     for col, dtype in dtype_dict.items():
@@ -340,6 +341,34 @@ def load_behav3d_metadata(
 
     metadata = metadata.dropna(how="all").reset_index(drop=True)
     return metadata
+
+
+def row_image_series(row):
+    """Image to read from a multi-image raw file for this row, or None."""
+    from behav3d.io.formats.liff import normalize_series
+
+    return normalize_series(row.get("image_series"))
+
+
+def _check_image_series(metadata):
+    """Raise if a row names an image that its .lif file does not contain."""
+    from behav3d.io.formats.liff import list_liff_series
+
+    names_by_path = {}
+    for _, row in metadata.iterrows():
+        series = row_image_series(row)
+        path = Path(str(row.get("raw_image_path", "")).strip().strip('"').strip("'"))
+        if series is None or path.suffix.lower() not in (".lif", ".liff") or not path.exists():
+            continue
+        if path not in names_by_path:
+            names_by_path[path] = [s["name"] for s in list_liff_series(path)]
+        names = names_by_path[path]
+        if series in names or (series.isdigit() and int(series) < len(names)):
+            continue
+        raise AssertionError(
+            f"image_series '{series}' of sample '{row.get('sample_name')}' is not in "
+            f"{path.name}. Available images: {', '.join(names)}"
+        )
 
 
 def _clean_path_value(value):
@@ -733,6 +762,8 @@ def check_behav3d_metadata(
         raise AssertionError('\n'.join(error_lines))
     
     
+    _check_image_series(metadata)
+
     # Validate paths per row
     ok = True
     all_cell_types = [(f"or_{t}", t) for t in organoid_types if not is_combined_multicolor_celltype(t)] + \
@@ -828,7 +859,7 @@ def check_behav3d_metadata(
 
 METADATA_TECHNICAL_PATTERNS = (
     "_path", "_dir", "pixel_distance", "time_interval", "unit_",
-    "channel_", "dead_channel", "zarr", "dimension_order",
+    "channel_", "dead_channel", "zarr", "dimension_order", "image_series",
 )
 
 

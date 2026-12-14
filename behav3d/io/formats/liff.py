@@ -17,6 +17,74 @@ def _get_liff_series_dims(img_series):
     return n_t, n_channels, n_z, height, width
 
 
+def normalize_series(series):
+    """Return the requested series as text, or None for "not specified"."""
+    if series is None:
+        return None
+    text = str(series).strip()
+    if not text or text.lower() in ("nan", "none", "<na>"):
+        return None
+    return text
+
+
+def _get_series(lf, series=None):
+    """
+    Return one image of an open LifFile.
+
+    ``series`` is the image name or its 0-based index; empty means the first.
+    """
+    if len(lf.image_list) == 0:
+        raise ValueError("No images found in LIF file")
+    wanted = normalize_series(series)
+    if wanted is None:
+        return lf.get_image(0)
+    names = [str(entry.get("name", "")) for entry in lf.image_list]
+    if wanted in names:
+        return lf.get_image(names.index(wanted))
+    if wanted.isdigit() and int(wanted) < len(names):
+        return lf.get_image(int(wanted))
+    raise ValueError(
+        f"Image '{wanted}' was not found in the LIF file. "
+        f"Available images: {', '.join(names)}"
+    )
+
+
+def _pixel_sizes(img_series):
+    """
+    Pixel sizes (µm) and time interval (s) of one image.
+
+    readlif reports ``scale`` as pixels per µm (x, y, z) and frames per
+    second (t), so each value is inverted here.
+    """
+    scale = tuple(getattr(img_series, "scale", None) or ())
+    scale = scale + (None,) * (4 - len(scale))
+    keys = ("elsize_x", "elsize_y", "elsize_z", "time_interval")
+    return {
+        key: (1.0 / float(value) if value else None)
+        for key, value in zip(keys, scale)
+    }
+
+
+def list_liff_series(path):
+    """Return one dict per image stored in a .lif/.liff file."""
+    lf = LifFile(str(path))
+    out = []
+    for index, entry in enumerate(lf.image_list):
+        img_series = lf.get_image(index)
+        n_t, n_channels, n_z, height, width = _get_liff_series_dims(img_series)
+        out.append({
+            "index": index,
+            "name": str(entry.get("name", index)),
+            "size_t": int(n_t),
+            "channels": int(n_channels),
+            "size_z": int(n_z),
+            "size_y": int(height),
+            "size_x": int(width),
+            **_pixel_sizes(img_series),
+        })
+    return out
+
+
 def _get_liff_frame(img_series, z, t, c):
     """Get a single frame, handling different readlif API versions."""
     try:
@@ -25,16 +93,12 @@ def _get_liff_frame(img_series, z, t, c):
         return np.asarray(img_series.get_frame(z=z, t=t, channel=c))
 
 
-def load_liff_timepoint_czyx(path, t):
+def load_liff_timepoint_czyx(path, t, series=None):
     """
     Load a single timepoint from a LIF file.
     Returns array in CZYX order (C, Z, Y, X) without loading other timepoints.
     """
-    path = Path(path)
-    lf = LifFile(str(path))
-    if len(lf.image_list) == 0:
-        raise ValueError(f"No images found in LIF file: {path}")
-    img_series = lf.get_image(0)
+    img_series = _get_series(LifFile(str(path)), series)
     _, n_channels, n_z, _, _ = _get_liff_series_dims(img_series)
 
     z_slices = []
@@ -44,16 +108,12 @@ def load_liff_timepoint_czyx(path, t):
     return np.stack(z_slices, axis=1)  # (C, Z, Y, X)
 
 
-def _load_liff_raw(path):
+def _load_liff_raw(path, series=None):
     """
     Internal helper: open a .lif file and return (array, dims_string).
     Returns array in (T, C, Z, Y, X) order.
     """
-    path = Path(path)
-    lf = LifFile(str(path))
-    if len(lf.image_list) == 0:
-        raise ValueError(f"No images found in LIF file: {path}")
-    img_series = lf.get_image(0)
+    img_series = _get_series(LifFile(str(path)), series)
     n_t, n_channels, n_z, _, _ = _get_liff_series_dims(img_series)
 
     frames = []
@@ -70,7 +130,21 @@ def _load_liff_raw(path):
     return arr, dims
 
 
-def load_liff(path):
+def load_liff_channel_display(path, series=None):
+    """Channel colors and display ranges saved by the microscope software."""
+    from ..channel_display import parse_lif_channels
+
+    lf = LifFile(str(path))
+    wanted = _get_series(lf, series).name
+    elements = [e for e in lf.xml_root.iter("Element") if e.find("./Data/Image") is not None]
+    names = [str(entry.get("name", "")) for entry in lf.image_list]
+    # Both lists are in file order; if they disagree, report nothing.
+    if len(elements) != len(names) or wanted not in names:
+        return []
+    return parse_lif_channels(elements[names.index(wanted)])
+
+
+def load_liff(path, series=None):
     """
     Load a .lif/.liff file and return data as (T, C, Z, Y, X).
     
@@ -78,7 +152,7 @@ def load_liff(path):
     returned array is always 5D TCZYX — including singletons at size 1
     (e.g. T=1, C=1, or Z=1).
     """
-    arr, _dims = _load_liff_raw(path)
+    arr, _dims = _load_liff_raw(path, series=series)
     return arr
 
 
@@ -92,27 +166,18 @@ def get_liff_dimension_order(path=None):
     return "TCZYX"
 
 
-def get_liff_shape(path, take_dims="TCZYX"):
+def get_liff_shape(path, take_dims="TCZYX", series=None):
     """
     Return the shape of a .lif/.liff file for the requested axes (default: TCZYX).
     
     Gets shape without loading the full image data into memory.
     """
-    path = Path(path)
     lf = LifFile(str(path))
-    
     if len(lf.image_list) == 0:
         return [1] * len(take_dims)
-    
-    img_series = lf.get_image(0)
-    
-    # Extract dimensions
-    n_channels = img_series.channels
-    n_z = img_series.nz if hasattr(img_series, 'nz') else (img_series.dims.z if hasattr(img_series, 'dims') and hasattr(img_series.dims, 'z') else 1)
-    n_t = img_series.nt if hasattr(img_series, 'nt') else 1
-    height = img_series.dims.y if hasattr(img_series, 'dims') and hasattr(img_series.dims, 'y') else img_series.dims[1]
-    width = img_series.dims.x if hasattr(img_series, 'dims') and hasattr(img_series.dims, 'x') else img_series.dims[0]
-    
+
+    n_t, n_channels, n_z, height, width = _get_liff_series_dims(_get_series(lf, series))
+
     size_by_dim = {
         'T': n_t,
         'C': n_channels,
@@ -125,85 +190,32 @@ def get_liff_shape(path, take_dims="TCZYX"):
     return out_shape
 
 
-def load_liff_metadata(path):
+def load_liff_metadata(path, series=None):
     """
     Load metadata from a .lif/.liff file (pixel sizes, time interval, etc).
-    
+
     Returns a dict with keys: elsize_x, elsize_y, elsize_z, time_interval
-    (in micrometers and seconds, respectively).
+    (in micrometers and seconds, respectively); missing values are None.
     """
-    path = Path(path)
     lf = LifFile(str(path))
-    
-    metadata = {}
-    
     if len(lf.image_list) == 0:
-        return {
-            'elsize_x': None,
-            'elsize_y': None,
-            'elsize_z': None,
-            'time_interval': None
-        }
-    
-    img_series = lf.get_image(0)
-    
-    # Try to extract pixel sizes from scale attributes
-    # readlif may expose these as scale_x, scale_y, scale_z (in meters) or similar
-    if hasattr(img_series, 'scale'):
-        scale = img_series.scale
-        if isinstance(scale, (list, tuple)) and len(scale) >= 3:
-            # Convert from meters to micrometers
-            metadata['elsize_x'] = float(scale[0]) * 1e6 if scale[0] else None
-            metadata['elsize_y'] = float(scale[1]) * 1e6 if scale[1] else None
-            metadata['elsize_z'] = float(scale[2]) * 1e6 if scale[2] else None
-    
-    # Try individual scale attributes
-    for attr, key, factor in [
-        ('scale_x', 'elsize_x', 1e6),  # meters to µm
-        ('scale_y', 'elsize_y', 1e6),
-        ('scale_z', 'elsize_z', 1e6),
-        ('scale_t', 'time_interval', 1),  # already in seconds
-    ]:
-        if key not in metadata and hasattr(img_series, attr):
-            val = getattr(img_series, attr)
-            if val is not None and val != 0:
-                metadata[key] = float(val) * factor
-    
-    # Try info dict if available
-    if hasattr(img_series, 'info') and isinstance(img_series.info, dict):
-        info = img_series.info
-        for src_key, dst_key in [
-            ('scale_x', 'elsize_x'),
-            ('scale_y', 'elsize_y'),
-            ('scale_z', 'elsize_z'),
-        ]:
-            if dst_key not in metadata and src_key in info:
-                val = info[src_key]
-                if val is not None and val != 0:
-                    metadata[dst_key] = float(val) * 1e6
-    
-    # Set defaults for missing values (user can override in CSV)
-    metadata.setdefault('elsize_x', None)
-    metadata.setdefault('elsize_y', None)
-    metadata.setdefault('elsize_z', None)
-    metadata.setdefault('time_interval', None)
-    
-    return metadata
+        return _pixel_sizes(None)
+    return _pixel_sizes(_get_series(lf, series))
 
 
-def load_elsizes_liff(path):
+def load_elsizes_liff(path, series=None):
     """
     Load element sizes (pixel distances) from a .lif/.liff file.
-    
-    Returns a dict with keys: x, y, z (in micrometers), t (time interval), 
+
+    Returns a dict with keys: x, y, z (in micrometers), t (time interval),
     elsize_unit, time_interval_unit.
-    
+
     Note: If metadata cannot be extracted from the file, values will be None
     and should be specified manually in the metadata CSV.
     """
-    metadata = load_liff_metadata(path)
-    
-    elsizes = {
+    metadata = load_liff_metadata(path, series=series)
+
+    return {
         "x": metadata.get('elsize_x'),
         "y": metadata.get('elsize_y'),
         "z": metadata.get('elsize_z'),
@@ -211,4 +223,3 @@ def load_elsizes_liff(path):
         "t": metadata.get('time_interval'),
         "time_interval_unit": "s"
     }
-    return elsizes

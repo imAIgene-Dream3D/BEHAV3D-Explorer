@@ -262,6 +262,38 @@ def load_input_channels(path) -> Optional[list[int]]:
 
 
 # ---------------------------------------------------------------------------
+# Feature extractor names and channel choice
+# ---------------------------------------------------------------------------
+
+# Names used by earlier versions that ConvPaint does not know.
+_LEGACY_FE_ALIASES = {"dino": "dinov2", "dino-jafar": "dinov2-jafar"}
+
+
+def normalize_fe_alias(alias):
+    """Translate a saved feature-extractor name to the one ConvPaint uses."""
+    return _LEGACY_FE_ALIASES.get(alias, alias)
+
+
+def resolve_input_channels(saved, default, n_channels: int) -> list[int]:
+    """Channels to tick: the saved choice, else the default, else all."""
+    for choice in (saved, default):
+        valid = sorted({int(c) for c in (choice or []) if 0 <= int(c) < n_channels})
+        if choice and len(valid) == len(set(choice)):
+            return valid
+    return list(range(n_channels))
+
+
+def channel_mode_for(n_selected: int, *, as_rgb: bool) -> str:
+    """
+    ConvPaint ``channel_mode`` for a ``(C, Z, Y, X)`` input.
+
+    One channel also uses ``multi``: it is computed the same way, while
+    ``single`` would read the channel axis as extra image planes.
+    """
+    return "rgb" if as_rgb and n_selected == 3 else "multi"
+
+
+# ---------------------------------------------------------------------------
 # Lookup helpers
 # ---------------------------------------------------------------------------
 
