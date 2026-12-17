@@ -18,6 +18,12 @@ from behav3d.analysis.behavior.state.utils import (
     _get_classification_state_colors,
     _get_classification_state_order,
     _normalize_label_color_map,
+    collapse_runs,
+)
+from behav3d.analysis.behavior.state.visualization.plots.pathway_tree import (
+    compute_state_pathways,
+    pathway_table_for_csv,
+    plot_state_pathway_tree,
 )
 from behav3d.analysis.behavior.general.visualization.plots.circular_transition_diagram import (
     clutter_change_summary,
@@ -259,19 +265,6 @@ def compute_cluster_transition_matrix(
 ##########################################################
 # N-gram calculations to describe state behavioral transition
 ##########################################################
-
-# Collapse state runs into bouts (111222333 -> 123)
-def collapse_runs(seq):
-    """Collapse consecutive identical states into bouts."""
-    out = []
-    prev = None
-    first = True
-    for x in seq:
-        if first or x != prev:
-            out.append(x)
-            prev = x
-            first = False
-    return out
 
 # Calculate all n-grams across all tracks (e.g. 1>2, 1>2>3, 2>3>2, 5>4>5>2 etc)
 def all_ngrams(
@@ -975,6 +968,9 @@ def save_state_transition_report(
     circular_custom_node_order=None,
     include_circular_absolute_scale=False,
     include_circular_diagram_per_cluster=True,
+    include_pathway_trees=True,
+    pathway_length=3,
+    pathway_min_prob=0.05,
     include_ngram_rankings=True,
     ngram_orders=(2, 3),
     ngram_pooled_top_n=30,
@@ -998,6 +994,11 @@ def save_state_transition_report(
     order, so arrows cross and overlap as little as possible at `circular_min_prob_to_draw` (see
     `least_cluttered_order`). False keeps them in `circular_custom_node_order` if given, otherwise
     in `state_order`. Other pages and the CSVs always use `state_order`.
+
+    `include_pathway_trees=True` adds one page per start state with the routes of up to
+    `pathway_length` bouts that cells take from it, and saves every route to a CSV. Sibling
+    branches below `pathway_min_prob` (a share of the bouts in the start state) are merged into one
+    "other" branch on the page only. See `compute_state_pathways`.
     """
     if state_order is None:
         state_order = _get_classification_state_order(adata, state_col)
@@ -1115,6 +1116,19 @@ def save_state_transition_report(
         df_ngrams_pooled.to_csv(ngrams_pooled_csv, index=False)
         df_ngrams_per_end.to_csv(ngrams_per_end_csv, index=False)
         df_ngrams_per_start.to_csv(ngrams_per_start_csv, index=False)
+
+    pathways_csv = matrix_data_dir / "transition_pathways.csv"
+    df_pathways = None
+    if include_pathway_trees:
+        df_pathways = compute_state_pathways(
+            adata,
+            str(state_col),
+            id_cols=tuple(id_cols),
+            time_col=str(time_col),
+            pathway_length=pathway_length,
+            state_order=state_order,
+        )
+        pathway_table_for_csv(df_pathways).to_csv(pathways_csv, index=False)
 
     circular_node_order = None
     with PdfPages(matrix_heatmap_pdf) as pdf:
@@ -1294,6 +1308,19 @@ def save_state_transition_report(
                 )
                 pdf.savefig(fig_circular_grid_in, bbox_inches="tight")
                 plt.close(fig_circular_grid_in)
+
+        # Pathway trees — one page per start state, keeping full routes apart
+        if df_pathways is not None:
+            for start_state in df_pathways["start_state"].drop_duplicates():
+                fig_tree = plot_state_pathway_tree(
+                    df_pathways,
+                    start_state,
+                    state_colors=state_colors,
+                    min_prob=pathway_min_prob,
+                    subtitle=bout_note,
+                )
+                pdf.savefig(fig_tree, bbox_inches="tight")
+                plt.close(fig_tree)
 
         # Pages 3+ — N-gram rankings (A4, batched 2 per page)
         if include_ngram_rankings and df_ngrams is not None:
@@ -1595,6 +1622,8 @@ def save_state_transition_report(
             print(f"Saved no-self transition matrix counts CSV: {matrix_counts_no_self_csv}")
             print(f"Saved no-self transition matrix probabilities CSV: {matrix_probs_no_self_csv}")
         print(f"Saved transition matrix heatmap PDF: {matrix_heatmap_pdf}")
+        if include_pathway_trees:
+            print(f"Saved transition pathways CSV: {pathways_csv}")
         if include_ngram_rankings:
             print(f"Saved transition n-grams CSV (all): {ngrams_all_csv}")
             print(f"Saved transition n-grams CSV (pooled): {ngrams_pooled_csv}")
@@ -1624,6 +1653,7 @@ def save_state_transition_report(
             str(matrix_probs_no_self_csv) if include_no_self_matrices else None
         ),
         "transition_matrix_heatmap_pdf": str(matrix_heatmap_pdf),
+        "transition_pathways_csv": (str(pathways_csv) if include_pathway_trees else None),
         "transition_ngrams_all_csv": (str(ngrams_all_csv) if include_ngram_rankings else None),
         "transition_ngrams_pooled_csv": (str(ngrams_pooled_csv) if include_ngram_rankings else None),
         "transition_ngrams_per_end_csv": (str(ngrams_per_end_csv) if include_ngram_rankings else None),

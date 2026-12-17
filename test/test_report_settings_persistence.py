@@ -143,6 +143,45 @@ def test_auto_node_order_saved_restored_and_on_for_older_projects():
             assert getattr(older, checkbox).isChecked()
 
 
+def test_pathway_settings_saved_restored_and_default_for_older_projects():
+    _app()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        tab = _state_tab({}, out)
+        assert tab.chk_state_transition_include_pathways.isChecked()
+        assert tab.spin_state_transition_pathway_length.value() == 3
+        assert tab.spin_state_transition_pathway_min_prob.value() == 5.0
+
+        tab.chk_state_transition_include_pathways.setChecked(False)
+        assert not tab.spin_state_transition_pathway_length.isEnabled()
+        tab.spin_state_transition_pathway_length.setValue(5)
+        tab.spin_state_transition_pathway_min_prob.setValue(2.5)
+        tab._persist_report_settings("tcells", "transition")
+
+        saved = yaml.safe_load((out / "behav3d_parameters.yml").read_text())
+        transition = saved["state_reports"]["tcells"]["transition"]
+        assert transition["include_pathway_trees"] is False
+        assert transition["pathway_length"] == 5
+        assert transition["pathway_min_prob_percent"] == 2.5
+
+        reloaded = _state_tab(saved, out)
+        reloaded._queue_report_settings_restore("tcells")
+        reloaded._apply_pending_report_settings()
+        assert not reloaded.chk_state_transition_include_pathways.isChecked()
+        assert not reloaded.spin_state_transition_pathway_length.isEnabled()
+        assert reloaded.spin_state_transition_pathway_length.value() == 5
+        assert reloaded.spin_state_transition_pathway_min_prob.value() == 2.5
+
+        # Settings saved before these options existed leave them at their defaults.
+        for key in ("include_pathway_trees", "pathway_length", "pathway_min_prob_percent"):
+            del transition[key]
+        older = _state_tab(saved, out)
+        older._queue_report_settings_restore("tcells")
+        older._apply_pending_report_settings()
+        assert older.chk_state_transition_include_pathways.isChecked()
+        assert older.spin_state_transition_pathway_length.value() == 3
+
+
 def test_node_order_restored_once_the_data_is_loaded():
     _app()
     import anndata as ad
@@ -174,5 +213,6 @@ if __name__ == "__main__":
     test_widget_value_round_trip()
     test_track_report_settings_saved_and_restored()
     test_auto_node_order_saved_restored_and_on_for_older_projects()
+    test_pathway_settings_saved_restored_and_default_for_older_projects()
     test_node_order_restored_once_the_data_is_loaded()
     print("ok")

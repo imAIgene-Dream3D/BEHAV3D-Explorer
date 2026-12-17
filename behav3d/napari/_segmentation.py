@@ -1670,20 +1670,18 @@ class PixelClassifierWidget(QWidget):
                     except Exception:
                         saved_image_count = None
 
-                    n_samples = len(metadata['sample_name'].unique())
-                    total_new_images = n_samples * examples_per_sample
+                    from behav3d.napari._training_data import describe_new_training_images
+                    new_images = describe_new_training_images(metadata, examples_per_sample)
                     if saved_image_count is not None:
                         msg = (
                             f"Training data already exists with {saved_image_count} images.\n\n"
-                            f"Currently selected: {n_samples} sample(s) × {examples_per_sample} examples/sample "
-                            f"= {total_new_images} images.\n\n"
+                            f"Currently selected: {new_images}.\n\n"
                             f"Overwrite with new training data, or load the existing data?"
                         )
                     else:
                         msg = (
                             f"Training data already exists.\n\n"
-                            f"Currently selected: {n_samples} sample(s) × {examples_per_sample} examples/sample "
-                            f"= {total_new_images} images.\n\n"
+                            f"Currently selected: {new_images}.\n\n"
                             f"Overwrite with new training data, or load the existing data?"
                         )
 
@@ -6110,21 +6108,19 @@ class APOCWidget(QWidget):
                     except Exception:
                         saved_image_count = None
 
-                    n_samples = len(md['sample_name'].unique())
                     examples_per_sample = self.spin_examples.value()
-                    total_new_images = n_samples * examples_per_sample
+                    from behav3d.napari._training_data import describe_new_training_images
+                    new_images = describe_new_training_images(md, examples_per_sample)
                     if saved_image_count is not None:
                         msg = (
                             f"Training data already exists with {saved_image_count} images.\n\n"
-                            f"Currently selected: {n_samples} sample(s) × {examples_per_sample} examples/sample "
-                            f"= {total_new_images} images.\n\n"
+                            f"Currently selected: {new_images}.\n\n"
                             f"Overwrite with new training data, or load the existing data?"
                         )
                     else:
                         msg = (
                             f"Training data already exists.\n\n"
-                            f"Currently selected: {n_samples} sample(s) × {examples_per_sample} examples/sample "
-                            f"= {total_new_images} images.\n\n"
+                            f"Currently selected: {new_images}.\n\n"
                             f"Overwrite with new training data, or load the existing data?"
                         )
 
@@ -8253,21 +8249,19 @@ class ConvPaintWidget(QWidget):
                     except Exception:
                         saved_image_count = None
 
-                    n_samples = len(md["sample_name"].unique())
                     examples_per_sample = self.spin_examples.value()
-                    total_new_images = n_samples * examples_per_sample
+                    from behav3d.napari._training_data import describe_new_training_images
+                    new_images = describe_new_training_images(md, examples_per_sample)
                     if saved_image_count is not None:
                         msg = (
                             f"Training data already exists with {saved_image_count} images.\n\n"
-                            f"Currently selected: {n_samples} sample(s) × {examples_per_sample} examples/sample "
-                            f"= {total_new_images} images.\n\n"
+                            f"Currently selected: {new_images}.\n\n"
                             "Overwrite with new training data, or load the existing data?"
                         )
                     else:
                         msg = (
                             "Training data already exists.\n\n"
-                            f"Currently selected: {n_samples} sample(s) × {examples_per_sample} examples/sample "
-                            f"= {total_new_images} images.\n\n"
+                            f"Currently selected: {new_images}.\n\n"
                             "Overwrite with new training data, or load the existing data?"
                         )
                     box = QMessageBox(self)

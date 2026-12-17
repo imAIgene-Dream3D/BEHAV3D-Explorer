@@ -149,6 +149,51 @@ def start_label_save(bg, items, log: Callable[[str], None], *, progress_row=None
     return bg.is_running()
 
 
+def _n_timepoints(path, dimension_order) -> Optional[int]:
+    """Number of timepoints of a ``.zarr`` image from its header, or None (other formats / unreadable)."""
+    path = Path(str(path))
+    if path.suffix.lower() != ".zarr" or not path.exists():
+        return None
+    try:
+        import zarr
+
+        arr = zarr.open(str(path), mode="r")
+        if not hasattr(arr, "shape"):  # OME-zarr group: full-resolution level
+            arr = arr["0"]
+        order = dimension_order if isinstance(dimension_order, str) and dimension_order else "TCZYX"
+        t_axis = order.upper().find("T")
+        if t_axis < 0 or len(arr.shape) != len(order):
+            t_axis = 0
+        return int(arr.shape[t_axis])
+    except Exception:
+        return None
+
+
+def expected_training_image_count(metadata, examples_per_sample: int) -> int:
+    """Training images *Generate New* will take: ``min(examples, timepoints)`` per sample.
+
+    Timepoints are read from zarr headers only; for other formats the full
+    ``examples_per_sample`` is assumed.
+    """
+    k = int(examples_per_sample)
+    total = 0
+    for _, row in metadata.drop_duplicates("sample_name").iterrows():
+        n_t = _n_timepoints(row.get("raw_image_path", ""), row.get("dimension_order", "TCZYX"))
+        total += k if n_t is None else max(1, min(k, n_t))
+    return total
+
+
+def describe_new_training_images(metadata, examples_per_sample: int) -> str:
+    """'N sample(s) × k examples/sample = M images' for the Training Data Detected prompt."""
+    n_samples = len(metadata["sample_name"].unique())
+    k = int(examples_per_sample)
+    total = expected_training_image_count(metadata, k)
+    text = f"{n_samples} sample(s) × {k} examples/sample = {total} images"
+    if total < n_samples * k:
+        text += " (some samples have fewer timepoints)"
+    return text
+
+
 def training_data_key(metadata_loader):
     """Identity of the dataset a load was started for: output dir + sample names.
 

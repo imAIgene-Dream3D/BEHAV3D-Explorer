@@ -267,8 +267,9 @@ STATE_TRANSITION_REPORT = {
     "what_does": (
         "Plots state-to-state transition probabilities, showing which "
         "behavioral states cells move into and out of: a transition-matrix "
-        "heatmap, a circular inter-state transition diagram, n-gram "
-        "rankings and, optionally, Sankey diagrams for every state pair."
+        "heatmap, a circular inter-state transition diagram, pathway trees "
+        "of the full routes cells take, n-gram rankings and, optionally, "
+        "Sankey diagrams for every state pair."
     ),
     "concept": {
         "term": "Inter-cluster transition probability",
@@ -280,8 +281,9 @@ STATE_TRANSITION_REPORT = {
         ),
     },
     "what_get": (
-        "A transition-matrix heatmap + circular transition diagram PDF and "
-        "n-gram rankings, plus optional all-pairs Sankey diagrams (off by default)."
+        "A PDF with the transition-matrix heatmap, circular transition diagram, "
+        "pathway trees and n-gram rankings, plus optional all-pairs Sankey "
+        "diagrams (off by default)."
     ),
     "decide": [
         _decide("Minimum probability to draw, emphasis, and which pages to include", _DEFAULTS),
@@ -289,8 +291,9 @@ STATE_TRANSITION_REPORT = {
     "has_params": True,
     "seed": (
         "Explain the BEHAV3D State Transition Report: what a state-to-state "
-        "transition probability plot shows, and how the circular diagram's "
-        "probability cutoff/emphasis settings change what's drawn."
+        "transition probability plot shows, how the circular diagram's "
+        "probability cutoff/emphasis settings change what's drawn, and how "
+        "the pathway trees keep full routes of several states apart."
     ),
 }
 

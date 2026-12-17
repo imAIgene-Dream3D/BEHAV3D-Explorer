@@ -218,7 +218,7 @@ FILE_CATALOG: list[tuple[str, str]] = [
     ),
     (
         "transition_matrix_heatmap.pdf",
-        "Heatmap of state-to-state transition probabilities.",
+        "State transitions: probability heatmaps, circular diagrams, pathway trees of full routes, and sequence rankings.",
     ),
     (
         "sankey_all_pairs.pdf",

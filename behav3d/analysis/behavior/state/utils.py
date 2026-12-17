@@ -157,6 +157,19 @@ def _apply_state_order(labels, order):
     return known + unknown
 
 
+def collapse_runs(seq):
+    """Collapse consecutive identical states into bouts (111222333 -> 123)."""
+    out = []
+    prev = None
+    first = True
+    for x in seq:
+        if first or x != prev:
+            out.append(x)
+            prev = x
+            first = False
+    return out
+
+
 def _require_columns(df, required_cols, context):
     missing = [c for c in required_cols if c not in df.columns]
     if len(missing) > 0:

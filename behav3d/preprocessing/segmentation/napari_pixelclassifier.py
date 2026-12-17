@@ -750,7 +750,8 @@ def train_pixel_classifier(
                 images = load_image(raw_image_zarr)
                 max_t = images.shape[0]-1
                 print(images.shape)
-                idc = np.linspace(0, max_t, examples_per_sample, dtype=int)
+                # unique: fewer timepoints than examples -> fewer examples, no duplicates
+                idc = np.unique(np.linspace(0, max_t, examples_per_sample, dtype=int))
                 print(f"Taking timepoints: {idc}")
                 
                 # sample_images = [images[t, [tcell_ch, live_ch, dead_ch]] for t in idc]

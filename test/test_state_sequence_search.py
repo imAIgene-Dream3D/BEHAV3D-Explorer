@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from behav3d.analysis.behavior.state.sequence_search import (
+    count_searchable_tracks,
     find_tracks_matching_state_sequence,
 )
 
@@ -201,3 +202,85 @@ def test_missing_required_column_raises():
     adata = ad.AnnData(obs=obs)
     with pytest.raises(ValueError):
         _find(adata, ["static", "scanner"], match_mode="subsequence")
+
+
+def test_min_bout_length_merges_flicker_so_neighbours_become_adjacent():
+    adata = _adata({("s1", 1): list("AAAABCCCC")})
+    assert len(_find(adata, ["A", "C"], match_mode="contiguous")) == 0
+
+    out = _find(adata, ["A", "C"], match_mode="contiguous", min_bout_length=2)
+    assert len(out) == 1
+    assert out.iloc[0]["start_time"] == 0
+    assert out.iloc[0]["end_time"] == 8
+
+
+def test_min_bout_length_removes_flicker_as_a_match():
+    adata = _adata({("s1", 1): list("AAAABCCCC")})
+    assert len(_find(adata, ["B"])) == 1
+    assert len(_find(adata, ["B"], min_bout_length=2)) == 0
+
+
+def test_min_bout_length_keeps_bout_of_exactly_that_length():
+    adata = _adata({("s1", 1): list("AABBCC")})
+    assert len(_find(adata, ["A", "B", "C"], match_mode="contiguous", min_bout_length=2)) == 1
+    # One timepoint more and the same "BB" bout is merged away.
+    adata = _adata({("s1", 1): list("AAABBCCC")})
+    assert len(_find(adata, ["B"], min_bout_length=2)) == 1
+    assert len(_find(adata, ["B"], min_bout_length=3)) == 0
+
+
+def test_min_bout_length_keeps_short_bout_without_a_neighbour():
+    adata = _adata({("s1", 1): ["A", "A"]})
+    assert len(_find(adata, ["A"], min_bout_length=5)) == 1
+
+
+def test_min_bout_length_treats_unassigned_timepoints_as_boundaries():
+    # "A" has no assigned neighbour across the gap, so it is not merged into "B".
+    adata = _adata({("s1", 1): ["A", None, "B", "B"]})
+    assert len(_find(adata, ["A", "B"], match_mode="contiguous", min_bout_length=2)) == 1
+    # The gap itself is never filled in, and the rows around it are still searched.
+    adata = _adata({("s1", 1): ["A", "A", None, "B", "C", "C"]})
+    out = _find(adata, ["A", "C"], match_mode="contiguous", min_bout_length=2)
+    assert len(out) == 1
+    assert out.iloc[0]["end_time"] == 5
+
+
+def test_min_bout_length_applies_per_track_and_leaves_adata_unchanged():
+    obs = _obs_from_tracks(
+        {("s1", 1): list("AAAABCCCC"), ("s2", 1): list("AAAABBBBB")}
+    )
+    obs[_STATE_COL] = obs[_STATE_COL].astype("category")
+    adata = ad.AnnData(obs=obs)
+    before = adata.obs[_STATE_COL].astype(str).tolist()
+
+    out = _find(adata, ["B"], min_bout_length=2)
+
+    assert out["sample_name"].tolist() == ["s2"]
+    assert adata.obs[_STATE_COL].astype(str).tolist() == before
+
+
+def test_count_searchable_tracks_is_the_searched_population():
+    adata = _adata(
+        {
+            ("s1", 1): ["static", "scanner"],
+            # Same TrackID in another sample is a separate track.
+            ("s2", 1): ["static", "engager"],
+            # Partly unassigned still counts; never assigned cannot be searched.
+            ("s2", 2): [None, "scanner"],
+            ("s2", 3): [None, None],
+        }
+    )
+    assert count_searchable_tracks(adata, state_col=_STATE_COL) == 3
+    # Every track the search can return is part of that total.
+    assert len(_find(adata, ["scanner"])) == 2
+
+
+def test_count_searchable_tracks_with_no_assigned_states():
+    adata = _adata({("s1", 1): [None, None]})
+    assert count_searchable_tracks(adata, state_col=_STATE_COL) == 0
+
+
+def test_count_searchable_tracks_missing_column_raises():
+    obs = _obs_from_tracks({("s1", 1): ["static"]}).drop(columns=[_STATE_COL])
+    with pytest.raises(ValueError):
+        count_searchable_tracks(ad.AnnData(obs=obs), state_col=_STATE_COL)

@@ -1455,6 +1455,9 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
             "auto_node_order": "chk_state_transition_auto_order",
             "node_order": ("_transition_node_order_items", "_restore_transition_node_order"),
             "include_per_cluster": "chk_state_transition_include_per_cluster",
+            "include_pathway_trees": "chk_state_transition_include_pathways",
+            "pathway_length": "spin_state_transition_pathway_length",
+            "pathway_min_prob_percent": "spin_state_transition_pathway_min_prob",
             "include_ngram_rankings": "chk_state_transition_include_ngrams",
             "include_sankey_pairs": "chk_state_transition_include_sankey",
         },
@@ -2160,6 +2163,44 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
             "source), arrow weight scaled to that cluster's own transitions in each case - "
             "useful when the single overlaid diagrams get too busy to read."
         ))
+        self.chk_state_transition_include_pathways = QCheckBox("Pathway trees")
+        self.chk_state_transition_include_pathways.setChecked(True)
+        adv_state_transition.addLayout(_make_chk_help_row(
+            self.chk_state_transition_include_pathways, "Pathway Trees",
+            "Add one page per start state showing the full routes cells take from it, bout by "
+            "bout, with the probability of each route. Unlike the circular diagram, routes that "
+            "share a beginning stay apart: static > scanning > engager and static > scanning > "
+            "static are separate branches."
+        ))
+        st_pathway_form = QFormLayout()
+        st_pathway_form.setSpacing(3)
+        self.spin_state_transition_pathway_length = QSpinBox()
+        self.spin_state_transition_pathway_length.setRange(2, 6)
+        self.spin_state_transition_pathway_length.setValue(3)
+        self.spin_state_transition_pathway_length.setSuffix(" states")
+        st_pathway_form.addRow("Pathway length:", make_help_row(
+            self.spin_state_transition_pathway_length, "Pathway Length",
+            "How many consecutive states each route follows, including the start state. Longer "
+            "routes split the same bouts over more branches, so each branch rests on fewer bouts."
+        ))
+        self.spin_state_transition_pathway_min_prob = QDoubleSpinBox()
+        self.spin_state_transition_pathway_min_prob.setRange(1.0, 50.0)
+        self.spin_state_transition_pathway_min_prob.setDecimals(1)
+        self.spin_state_transition_pathway_min_prob.setSingleStep(0.5)
+        self.spin_state_transition_pathway_min_prob.setValue(5.0)
+        self.spin_state_transition_pathway_min_prob.setSuffix(" %")
+        st_pathway_form.addRow("Min path probability:", make_help_row(
+            self.spin_state_transition_pathway_min_prob, "Min Path Probability",
+            "In the pathway trees, branches holding less than this share of the bouts in the "
+            "start state are merged into one grey 'other' branch. Every route is still saved "
+            "in the pathways CSV."
+        ))
+        adv_state_transition.addLayout(st_pathway_form)
+        for pathway_spin in (
+            self.spin_state_transition_pathway_length,
+            self.spin_state_transition_pathway_min_prob,
+        ):
+            self.chk_state_transition_include_pathways.toggled.connect(pathway_spin.setEnabled)
         self.chk_state_transition_include_ngrams = QCheckBox("N-gram rankings")
         self.chk_state_transition_include_ngrams.setChecked(True)
         adv_state_transition.addLayout(_make_chk_help_row(
@@ -2702,11 +2743,31 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
         g_find.addWidget(self.chk_bp_sequence_start)
         g_find.addWidget(self.chk_bp_sequence_end)
 
+        seq_bout_form = QFormLayout()
+        seq_bout_form.setSpacing(3)
+        self.spin_bp_sequence_min_bout = QSpinBox()
+        self.spin_bp_sequence_min_bout.setRange(1, 1000)
+        self.spin_bp_sequence_min_bout.setValue(1)
+        self.spin_bp_sequence_min_bout.setSuffix(" timepoints")
+        seq_bout_form.addRow("Min bout length:", make_help_row(
+            self.spin_bp_sequence_min_bout, "Min Bout Length",
+            "Bouts shorter than this are merged into the neighbouring state before searching, "
+            "as in the State Transitions report, so brief flickers between states don't break "
+            "or create a match. The results list and the visualized track still show the "
+            "original states. 1 = keep every bout."
+        ))
+        g_find.addLayout(seq_bout_form)
+
         find_row = QHBoxLayout()
         self.btn_bp_sequence_find = QPushButton("🔎 Find Matching Tracks")
         _style_primary(self.btn_bp_sequence_find)
         find_row.addWidget(self.btn_bp_sequence_find, stretch=1)
         g_find.addLayout(find_row)
+
+        self.lbl_bp_sequence_summary = QLabel()
+        self.lbl_bp_sequence_summary.setWordWrap(True)
+        self.lbl_bp_sequence_summary.setVisible(False)
+        g_find.addWidget(self.lbl_bp_sequence_summary)
 
         # Single spanning column: each row's cell holds a _BehaviorMatchRowWidget
         # (details line + colored state bar underneath), not plain text items.
@@ -5156,6 +5217,9 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
         circular_auto_node_order = self.chk_state_transition_auto_order.isChecked()
         circular_custom_node_order = None if circular_auto_node_order else self.transition_node_order.order()
         include_circular_diagram_per_cluster = self.chk_state_transition_include_per_cluster.isChecked()
+        include_pathway_trees = self.chk_state_transition_include_pathways.isChecked()
+        pathway_length = self.spin_state_transition_pathway_length.value()
+        pathway_min_prob = self.spin_state_transition_pathway_min_prob.value() / 100.0
         include_ngram_rankings = self.chk_state_transition_include_ngrams.isChecked()
         include_sankey_pairs = self.chk_state_transition_include_sankey.isChecked()
 
@@ -5193,6 +5257,9 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
                 circular_auto_node_order=circular_auto_node_order,
                 circular_custom_node_order=circular_custom_node_order,
                 include_circular_diagram_per_cluster=include_circular_diagram_per_cluster,
+                include_pathway_trees=include_pathway_trees,
+                pathway_length=pathway_length,
+                pathway_min_prob=pathway_min_prob,
                 include_ngram_rankings=include_ngram_rankings,
                 include_sankey_pairs=include_sankey_pairs,
                 min_bout_length=min_bout_length,
@@ -5795,10 +5862,15 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
         require_start = self.chk_bp_sequence_start.isChecked()
         require_end = self.chk_bp_sequence_end.isChecked()
         state_col_cached = self._bp_sequence_state_col
-        self._log(f"🔎 Searching for sequence {target_states!r} ({match_mode})…")
+        min_bout_length = self.spin_bp_sequence_min_bout.value()
+        self._log(
+            f"🔎 Searching for sequence {target_states!r} "
+            f"({match_mode}, min bout {min_bout_length} timepoints)…"
+        )
 
         def _search():
             from behav3d.analysis.behavior.state.sequence_search import (
+                count_searchable_tracks,
                 find_tracks_matching_state_sequence,
             )
             loaded = None
@@ -5814,12 +5886,14 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
                 match_mode=match_mode,
                 require_track_start=require_start,
                 require_track_end=require_end,
+                min_bout_length=min_bout_length,
             )
             return {
                 "loaded": loaded,
                 "adata": adata,
                 "state_col": state_col,
                 "results": results,
+                "n_total": count_searchable_tracks(adata, state_col=state_col),
                 "bars": self._prepare_sequence_bar_data(adata, state_col, results),
             }
 
@@ -5829,7 +5903,17 @@ class StateClassificationSubTab(ReportJobMixin, _QueueAwareMixin, _ReportSetting
                 self._store_sequence_source(adata, state_col, color_by, labels)
             self._bp_sequence_results = out["results"]
             self._populate_bp_sequence_results_table(out["results"], prepared=out["bars"])
-            self._log(f"✅ Found {len(out['results'])} matching track(s).")
+            n_matches, n_total = len(out["results"]), out["n_total"]
+            if n_total > 0:
+                summary = (
+                    f"{n_matches} of {n_total} tracks match "
+                    f"({100 * n_matches / n_total:.1f}%)"
+                )
+            else:
+                summary = "No tracks with an assigned state to search."
+            self.lbl_bp_sequence_summary.setText(summary)
+            self.lbl_bp_sequence_summary.setVisible(True)
+            self._log(f"✅ {summary}")
 
         self._bg.run(
             fn=_search,

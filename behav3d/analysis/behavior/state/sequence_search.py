@@ -1,6 +1,9 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 
+from behav3d.analysis.behavior.state.filtering import filter_short_state_runs
 from behav3d.analysis.behavior.state.visualization.backprojection import (
     _validate_required_obs_columns,
 )
@@ -92,6 +95,51 @@ def _match_subsequence_bouts(bouts, target, require_track_start, require_track_e
     return (bouts[prefix_start_idx][1], bouts[end_idx][2])
 
 
+def _searchable_state_rows(obs, state_col, sample_col, track_col, time_col, min_bout_length=1):
+    """Normalize ``obs`` to the rows a sequence search can use, adding
+    ``_sample``/``_track``/``_time``/``_state`` columns. With ``min_bout_length`` > 1,
+    shorter bouts are first merged into their neighbouring state."""
+    work = obs[[sample_col, track_col, time_col, state_col]].copy()
+    work["_sample"] = work[sample_col].astype("string").str.strip()
+    work["_track"] = pd.to_numeric(work[track_col], errors="coerce")
+    work["_time"] = pd.to_numeric(work[time_col], errors="coerce")
+    work["_state"] = work[state_col].astype("string").str.strip().replace("", pd.NA)
+    work = work.dropna(subset=["_sample", "_track", "_time"])
+    work = work[work["_sample"] != ""].reset_index(drop=True)
+    if min_bout_length > 1:
+        # Before unassigned rows are dropped: a gap bounds the bouts on either side of it,
+        # as it does in the State Transitions report.
+        filter_short_state_runs(
+            SimpleNamespace(obs=work),
+            cluster_key="_state",
+            id_cols=("_sample", "_track"),
+            time_key="_time",
+            length_removed=min_bout_length - 1,
+            inplace=True,
+        )
+    # Unassigned timepoints are gaps, not a "nan" bout.
+    work = work[work["_state"].notna()].copy()
+    work["_track"] = work["_track"].astype(np.int64)
+    work["_time"] = work["_time"].astype(np.int64)
+    return work
+
+
+def count_searchable_tracks(
+    adata,
+    state_col,
+    sample_col="sample_name",
+    track_col="TrackID",
+    time_col="position_t",
+):
+    """Number of ``(sample_col, track_col)`` tracks with at least one assigned
+    state: the tracks ``find_tracks_matching_state_sequence`` searches."""
+    _validate_required_obs_columns(
+        adata.obs, required_cols=[sample_col, track_col, time_col, state_col]
+    )
+    work = _searchable_state_rows(adata.obs, state_col, sample_col, track_col, time_col)
+    return len(work[["_sample", "_track"]].drop_duplicates())
+
+
 def find_tracks_matching_state_sequence(
     adata,
     target_states,
@@ -102,6 +150,7 @@ def find_tracks_matching_state_sequence(
     time_col="position_t",
     require_track_start=False,
     require_track_end=False,
+    min_bout_length=1,
 ):
     """Find each track's earliest occurrence of an ordered state-bout sequence.
 
@@ -113,6 +162,10 @@ def find_tracks_matching_state_sequence(
 
     ``require_track_start``/``require_track_end``: if set, the first/last
     target state must be the track's actual first/last bout.
+
+    ``min_bout_length`` (timepoints): shorter bouts are merged into their neighbouring state
+    before searching (see ``filter_short_state_runs``); ``adata`` itself is not changed. A bout
+    with no neighbour to merge into, such as a track's only bout, is kept. 1 keeps every bout.
 
     Accepts any object with an ``.obs`` DataFrame (an ``AnnData`` or a thin
     wrapper around one) covering one or many samples — searches every
@@ -132,18 +185,12 @@ def find_tracks_matching_state_sequence(
         adata.obs, required_cols=[sample_col, track_col, time_col, state_col]
     )
 
-    work = adata.obs[[sample_col, track_col, time_col, state_col]].copy()
-    work["_sample"] = work[sample_col].astype("string").str.strip()
-    work["_track"] = pd.to_numeric(work[track_col], errors="coerce")
-    work["_time"] = pd.to_numeric(work[time_col], errors="coerce")
-    work["_state"] = work[state_col].astype("string").str.strip()
-    work = work.dropna(subset=["_sample", "_track", "_time"])
-    # Unassigned timepoints are gaps, not a "nan" bout.
-    work = work[(work["_sample"] != "") & work["_state"].notna() & (work["_state"] != "")]
+    work = _searchable_state_rows(
+        adata.obs, state_col, sample_col, track_col, time_col,
+        min_bout_length=max(1, int(min_bout_length)),
+    )
     if len(work) == 0:
         return pd.DataFrame(columns=_SEQUENCE_MATCH_RESULT_COLUMNS)
-    work["_track"] = work["_track"].astype(np.int64)
-    work["_time"] = work["_time"].astype(np.int64)
     work = work.sort_values(["_sample", "_track", "_time"], kind="mergesort")
 
     matcher = _match_contiguous_bouts if match_mode == "contiguous" else _match_subsequence_bouts

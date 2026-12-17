@@ -345,3 +345,23 @@ def test_start_label_save_refuses_while_the_page_is_busy(tmp_path):
     finally:
         gate.set()
         _pump_until(lambda: not page._bg.is_running())
+
+
+def test_expected_training_images_lowered_to_available_timepoints(tmp_path):
+    """A sample streamed for only 2 timepoints gives 2 examples, not the requested 3."""
+    import zarr
+
+    short = tmp_path / "short.zarr"   # e.g. an on-the-fly position with 2 timepoints so far
+    long_ = tmp_path / "long.zarr"
+    zarr.open(str(short), mode="w", shape=(2, 1, 1, 4, 4), dtype="u2")
+    zarr.open(str(long_), mode="w", shape=(10, 1, 1, 4, 4), dtype="u2")
+    md = pd.DataFrame({
+        "sample_name": ["a", "b", "c"],
+        "raw_image_path": [str(short), str(long_), str(tmp_path / "movie.czi")],  # czi: header not read
+        "dimension_order": ["TCZYX"] * 3,
+    })
+    assert td.expected_training_image_count(md, 3) == 2 + 3 + 3
+    text = td.describe_new_training_images(md, 3)
+    assert text.startswith("3 sample(s) × 3 examples/sample = 8 images")
+    assert "fewer timepoints" in text
+    assert "fewer" not in td.describe_new_training_images(md.iloc[1:], 3)

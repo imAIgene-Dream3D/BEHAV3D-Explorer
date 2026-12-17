@@ -249,6 +249,9 @@ Which full behavioural states cells switch between, and how often. Settings are 
 | **Auto-arrange nodes (reduce overlap)** | on | Places the nodes so that arrows cross and run on top of each other as little as possible at your cutoff, in the same arrangement on all circular pages. The arrangement can change when you change the cutoff, and the legend numbers follow it. Turn off to set the order yourself in the node order list. |
 | **Node order** | your saved state order | Used when **Auto-arrange nodes** is off. Drag the states into the order you want: the top state is node 1 at the bottom of the circle, and the rest follow counter-clockwise. **Reset to saved order** undoes your changes. **Use last auto-arranged order** starts from the layout of your last auto-arranged report, so you can move just a node or two. Applies to all circular pages. |
 | **Show per-cluster breakdown grid** | on | Adds two pages with one small diagram per state (outgoing and incoming), useful when the overlaid diagram is too busy. |
+| **Pathway trees** | on | Adds one page per start state with the full routes cells take from it, and the probability of each route. |
+| **Pathway length:** | `3 states` (2–6) | How many consecutive states each route follows, including the start state. Longer routes split the same bouts over more branches, so each branch rests on fewer bouts. |
+| **Min path probability:** | `5.0 %` (1–50) | In the pathway trees, branches holding less than this share of the bouts in the start state are merged into one grey *other* branch. Every route is still saved in the CSV. |
 | **N-gram rankings** | on | Adds rankings of the most common state sequences. |
 | **Sankey diagrams (all state pairs)** | off | Adds Sankey diagrams of the paths cells take from each state to each other state. The slowest part of the report. |
 
@@ -258,12 +261,17 @@ Which full behavioural states cells switch between, and how often. Settings are 
   - a 2 × 2 heatmap page of transition probabilities and counts, with and without self-transitions;
   - the circular diagrams, outgoing (*where does this state go next?*) and incoming (*where did its arrivals come from?*), each shown unfiltered next to the version at your cutoff;
   - the per-state grids;
+  - the pathway trees, one page per start state;
   - the most frequent two- and three-state sequences, pooled and per start / end state;
 - `sankey_all_pairs.pdf`, only when Sankey is ticked;
-- the matrices and sequence counts as CSVs.
+- the matrices, sequence counts and all pathways (`transition_pathways.csv`) as CSVs.
+
+**Reading a pathway tree.** Each column is one bout further along, and branches never merge again, so *static* → *scanning* → *engager* and *static* → *scanning* → *static* are visibly separate routes. Dominant routes are on top. A band's thickness and percentage give the share of all bouts in the start state that followed the route up to that point. Every bout counts as a starting point, including later bouts of the same track, so a track that alternates between two states contributes several times. Each end point therefore also lists how many bouts and tracks it rests on; a large percentage from only a few tracks deserves caution.
+
+A grey *track ended* branch holds bouts whose track stopped before the route reached full length, for instance because imaging ended. Keeping them means the branches at every split add up to 100%, but it also means percentages are lower than in the circular diagram, which only counts bouts followed by a switch. Rapid back-and-forth between states can come from brief flickers, so try a higher **Min bout length** before reading a route such as *a* → *b* → *a* as real behaviour.
 
 ```{tip}
-**Circular diagram or Sankey?** The circular diagram shows only direct, one-step neighbours: for a state named *killer*, the state cells were in just before. The Sankey diagrams show the full routes (e.g. *static* → *scanner* → *engaging* → *killer*). Use the circular diagram for direct relationships at a glance and Sankey to trace how cells actually got somewhere.
+**Circular diagram, pathway tree or Sankey?** The circular diagram shows only direct, one-step neighbours: for a state named *killer*, the state cells were in just before. Use it for direct relationships at a glance. The pathway trees follow routes forward from each start state and keep them apart, so use them to find dominant trajectories and their probabilities. The Sankey diagrams show the routes between one chosen pair of states (e.g. *static* → *scanner* → *engaging* → *killer*), so use them to trace how cells actually got to a specific state.
 ```
 
 ### State Feature Heatmap
@@ -410,8 +418,9 @@ The **🔎 Find a Behavior** box allows you to supply a sequence of states (e.g.
 
 - **Require no other state in between (strict)**: The provided sequence must occur in the track without any other states inbetween (other states can occur before/after the provided sequence)
 - **Sequence must start the track** / **Sequence must end the track**: Matching tracks must start/end with the first/last state in the provided sequence.
+- **Min bout length:** (default `1 timepoints`, which keeps every bout): Bouts shorter than this many timepoints are merged into the neighbouring state before searching, as in the State Transitions report, so brief flickers do not break or create a match. A bout with no neighbouring state to merge into, such as a track's only bout, is kept. The results list and the visualized track still show the original states.
 
-**🔎 Find Matching Tracks** lists every match with its sample, TrackID, matched time range, track length and a small coloured bar of the track's full state history.
+**🔎 Find Matching Tracks** lists every match with its sample, TrackID, matched time range, track length and a small coloured bar of the track's full state history. Above the list, a summary line shows how many tracks match and what percentage of the dataset that is (e.g. *12 of 340 tracks match (3.5%)*). The total covers all samples and counts every track with at least one assigned state.
 
 Select a row and click **▶ Visualize This Track**. The viewer is cleared and shows only that track: the raw channels, its mask coloured by state, its trajectory, the **State Class Mapping** legend, and a **State timeline** bar below the viewer with the track's state history and a time cursor. Click or drag on the bar to jump to that timepoint. The viewer opens at the start of the match.
 
