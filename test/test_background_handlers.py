@@ -68,7 +68,12 @@ def _touch(path):
 
 def _small_state_adata():
     obs = pd.DataFrame(
-        {"sample_name": ["s"] * 4, "TrackID": [1, 1, 2, 2], "position_t": [0, 1, 0, 1]},
+        {
+            "sample_name": ["s"] * 4,
+            "TrackID": [1, 1, 2, 2],
+            "position_t": [0, 1, 0, 1],
+            "state": ["Move", "Rest", "Move", "Move"],
+        },
         index=[f"c{i}" for i in range(4)],
     )
     return ad.AnnData(X=np.zeros((4, 1)), obs=obs)
@@ -161,6 +166,7 @@ def test_find_behavior_reuses_the_loaded_file_without_reading_again():
         assert reads == []
         assert out["loaded"] is None
         assert out["results"] is fake
+        assert out["n_total"] == 2  # tracks with an assigned state, for the summary line
 
 
 def test_load_states_reads_in_the_worker_only():
