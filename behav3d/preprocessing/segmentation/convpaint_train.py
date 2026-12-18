@@ -78,6 +78,7 @@ from behav3d.preprocessing.segmentation.convpaint_label_map import (
     death_input_channels_path,
     save_input_channels,
     load_input_channels,
+    unified_user_labels_map_path,
     unified_user_labels_path,
     unified_predicted_labels_path,
 )
@@ -486,7 +487,11 @@ class AnnotationLegendTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.table.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        # The table is as tall as its rows (see _fit_table_height): no inner
+        # vertical scrollbar covering the counts, no empty space below the rows.
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.table.horizontalScrollBar().rangeChanged.connect(lambda *_: self._fit_table_height())
         self.table.setMinimumWidth(0)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -499,7 +504,7 @@ class AnnotationLegendTab(QWidget):
         layout.addWidget(self.table)
 
         button_row = QHBoxLayout()
-        self.btn_refresh = QtPushButton("Refresh counts & colors")
+        self.btn_refresh = QtPushButton("Refresh counts && colors")  # "&&": a lone "&" is a shortcut marker
         self.btn_refresh.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.btn_refresh.clicked.connect(self.refresh)
         button_row.addWidget(self.btn_refresh)
@@ -593,6 +598,18 @@ class AnnotationLegendTab(QWidget):
             self.table.setItem(row, 3, count_item)
 
         self.table.resizeColumnsToContents()
+        self.table.resizeRowsToContents()
+        self._fit_table_height()
+
+    def _fit_table_height(self):
+        """Make the table exactly tall enough for its header and rows."""
+        table = self.table
+        height = table.horizontalHeader().sizeHint().height() + 2 * table.frameWidth()
+        height += sum(table.rowHeight(r) for r in range(table.rowCount()))
+        scrollbar = table.horizontalScrollBar()
+        if scrollbar.maximum() > 0:  # columns wider than the table: room for the scrollbar
+            height += scrollbar.sizeHint().height()
+        table.setFixedHeight(height)
 
     # ── Click handler ───────────────────────────────────────────────
 
@@ -2862,6 +2879,7 @@ class ConvPaintTrainingWidget(QWidget):
                     unified_label_map_path(self.pixel_class_outdir),
                     self.label_map,
                 )
+                save_label_map(unified_user_labels_map_path(self.pixel_class_outdir), self.label_map)
             except Exception:
                 pass
 
@@ -2907,6 +2925,11 @@ class ConvPaintTrainingWidget(QWidget):
                 items.append({
                     "label": "label map",
                     "fn": lambda p=map_path, m=label_map: save_label_map(p, m),
+                })
+                items.append({
+                    "label": "labels' label map",
+                    "fn": lambda p=unified_user_labels_map_path(self.pixel_class_outdir), m=label_map:
+                        save_label_map(p, m),
                 })
                 break
         if self.has_death:

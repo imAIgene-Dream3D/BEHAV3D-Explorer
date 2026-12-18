@@ -389,6 +389,17 @@ class QueueRunnersMixin:
         if hasattr(apoc_widget, "btn_force_cpu"):
             apoc_widget.btn_force_cpu.setChecked(force_cpu)
 
+        # Classifier mode (one per cell type / one shared). Steps queued before
+        # the mode existed have none and keep running whatever is set now.
+        mode = p.get("apoc_classifier_mode")
+        if mode in ("separate", "shared"):
+            if tw is not None and hasattr(tw, "set_classifier_mode"):
+                tw.set_classifier_mode(mode)
+            else:
+                params = getattr(getattr(apoc_widget, "metadata_loader", None), "behav3d_parameters", None)
+                if isinstance(params, dict):
+                    params.setdefault("apoc", {})["apoc_classifier_mode"] = mode
+
         # Strategy: snapshot stored ``strategy_name`` / ``strategy_index``.
         if tw is not None and tw.strategy_combo is not None:
             strat_name = p.get("strategy_name")

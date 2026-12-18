@@ -665,6 +665,7 @@ def _harness(tmp_path, img, small, large, answer="changed"):
     h.training_started, h.training_finished = _Signal(), _Signal()
     h.train_current_btn = h.train_all_btn = None
     h._pixel_sizes, h._cell_type_mapping = {}, {}
+    h._classifier_mode, h.label_map = "separate", None
     h._imported_training_data, h._imported_hashes, h._imported_metadata_path = {}, {}, ""
     h.logs, h.asked, h.previews, h.stats_shown, h.labels_saved = [], [], [], [], 0
 
@@ -695,6 +696,18 @@ def harness_data():
     return sphere_stack(4, (8, 32, 32), seed=21)
 
 
+def _assert_no_save_warnings(h):
+    """Training must save everything (classifiers, training data, metadata) without a warning."""
+    problems = [m for m in h.logs if "Could not save" in str(m)]
+    assert not problems, problems
+
+
+def _load_training_metadata(outdir):
+    from behav3d.preprocessing.segmentation.apoc_train import _load_training_metadata as load
+
+    return load(outdir / "PixelClassifier_TrainingData.zip")
+
+
 def _cl(h, ct):
     from behav3d.preprocessing.segmentation.apoc_train import _classifier_path
     return _classifier_path(h.pixel_class_outdir, ct)
@@ -716,6 +729,9 @@ def test_first_training_fits_and_stamps_signature(tmp_path, harness_data):
     assert not list(h.pixel_class_outdir.glob("*.tmp"))
     assert any("Features on 2 of 4 example timepoint(s)" in m for m in h.logs)
     assert any("reused between classifiers" in m for m in h.logs)
+    _assert_no_save_warnings(h)
+    meta = _load_training_metadata(h.pixel_class_outdir)
+    assert meta["classifier_mode"] == "separate" and meta["shared_segment_types"] is None
 
 
 @needs_gpu

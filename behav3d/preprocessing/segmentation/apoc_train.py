@@ -29,8 +29,9 @@ from qtpy.QtWidgets import (
     QCheckBox, QGroupBox, QPlainTextEdit, QApplication, QScrollArea,
     QSizePolicy, QTabWidget, QFrame, QMessageBox,
     QDialog, QTableWidget, QTableWidgetItem, QHeaderView,
+    QListWidget, QAbstractItemView, QDialogButtonBox,
 )
-from qtpy.QtCore import Qt, Signal, QTimer
+from qtpy.QtCore import Qt, Signal, QTimer, QSize
 
 from behav3d.napari._background_runner import BackgroundOperation, ThreadSafeLogger
 from qtpy.QtGui import QColor
@@ -392,8 +393,24 @@ def _write_classifier_channel_metadata(opencl_path, channel_names):
     _upsert_classifier_header_values(opencl_path, values)
 
 
+# One classifier for all cell types (``apoc_classifier_mode: shared``): a
+# multi-class forest trained on the unified ``User Provided Labels`` layer that
+# ConvPaint paints on too (1 = background, 2, 3, … = cell types in label-map
+# order). Its file is ``PixelClassifier_Shared.cl``; death stays separate.
+SHARED_CLASSIFIER = "shared"
+CLASSIFIER_MODES = ("separate", "shared")
+UNIFIED_LABELS_LAYER = "User Provided Labels"  # == convpaint_train.UNIFIED_LABELS_LAYER_NAME
+
+
+def _shared_label_map(all_cell_types):
+    """Label numbering of the shared classifier (the same as ConvPaint's unified labels)."""
+    from behav3d.preprocessing.segmentation.convpaint_label_map import build_label_map
+
+    return build_label_map(list(all_cell_types))
+
+
 def _classifier_path(pixel_class_outdir, cell_type):
-    """Return the expected APOC classifier path for a cell type."""
+    """Return the expected APOC classifier path for a cell type (or ``SHARED_CLASSIFIER``)."""
     if not pixel_class_outdir:
         return None
     if cell_type == "dead":
@@ -920,6 +937,7 @@ def _load_training_bundle(zip_path):
         cell_types = list(meta.get("cell_types", []))
         if meta.get("has_death"):
             cell_types.append("dead")
+        cell_types.append(SHARED_CLASSIFIER)  # present when a shared classifier was trained
         names = zf.namelist()
         result = {}
         for ct in cell_types:
@@ -944,11 +962,19 @@ def _build_training_metadata(
     imported_from=None,
     imported_counts=None,
     new_counts=None,
+    classifier_mode="separate",
+    shared_segment_types=None,
 ):
-    """Build the metadata dict that is written to training_metadata.yml."""
+    """Build the metadata dict that is written to training_metadata.yml.
+
+    With a shared classifier its features are listed under ``shared`` and
+    ``shared_segment_types`` gives its label order (label 2, 3, …).
+    """
     import datetime
 
     all_cts = list(cell_types) + (["dead"] if has_death else [])
+    if SHARED_CLASSIFIER in params_per_ct:
+        all_cts.append(SHARED_CLASSIFIER)
     features_section = {}
     for ct in all_cts:
         cfg = params_per_ct.get(ct, {})
@@ -975,12 +1001,18 @@ def _build_training_metadata(
             "n_positive": int(counts.get("positive", 0)),
             "n_negative": int(counts.get("negative", 0)),
         }
+        if counts.get("per_class"):
+            training_data_section[ct]["per_class"] = {
+                str(k): int(v) for k, v in counts["per_class"].items()
+            }
 
     return {
         "version":    1,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "cell_types": [str(ct) for ct in cell_types],
         "has_death":  bool(has_death),
+        "classifier_mode": str(classifier_mode),
+        "shared_segment_types": [str(ct) for ct in shared_segment_types] if shared_segment_types else None,
         "image_metadata": {
             "n_input_channels": int(n_input_channels) if n_input_channels is not None else None,
             "channel_names":    list(channel_names),
@@ -999,6 +1031,198 @@ def _build_training_metadata(
             },
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Shared classifier: per-cell-type labels → the shared label layer
+# ---------------------------------------------------------------------------
+
+def remap_shared_labels(X, y, imported_order, name_map, label_of):
+    """Imported shared-classifier pixels renumbered for this experiment's labels.
+
+    ``imported_order``: the source's ``shared_segment_types`` (its label 2, 3, …);
+    ``name_map``: ``{imported cell type: local cell type or None}``;
+    ``label_of``: local ``{cell type: label}``. Background (1) stays 1. Pixels of
+    an imported type with no local counterpart are dropped. Returns
+    ``(X, y, n_dropped)``.
+    """
+    lut = {1: 1}
+    for i, imp_ct in enumerate(imported_order or []):
+        local = name_map.get(imp_ct)
+        if local in label_of:
+            lut[i + 2] = int(label_of[local])
+    y = np.asarray(y)
+    keep = np.isin(y, list(lut))
+    out = np.zeros(int(keep.sum()), dtype=y.dtype)
+    kept = y[keep]
+    for src, dst in lut.items():
+        out[kept == src] = dst
+    return np.asarray(X)[keep], out, int((~keep).sum())
+
+
+def merge_labels_into_shared(shared, per_type, priority, label_of):
+    """Per-cell-type labels (1 = background, 2 = this type) as shared labels.
+
+    ``shared``: the current shared labels (1 = background, 2, 3, … = types);
+    ``per_type``: ``{cell type: labels}`` of the same shape; ``priority``: cell
+    types, highest priority first; ``label_of``: ``{cell type: shared label}``.
+
+    Per voxel: foreground of any type wins (the highest-priority type when
+    several painted it), because a type's "background" means *not this type*
+    and often lies on another type. Background only where no type painted
+    foreground. Voxels already painted in ``shared`` are never changed.
+
+    Returns ``(new shared labels, {"copied", "conflicts", "kept"})``.
+    """
+    out = np.array(shared, copy=True)
+    shape = out.shape
+    fg_class = np.zeros(shape, dtype=out.dtype if out.dtype.kind in "iu" else np.int16)
+    n_fg = np.zeros(shape, dtype=np.uint8)
+    any_bg = np.zeros(shape, dtype=bool)
+    for ct in reversed(list(priority)):  # lowest priority first, so higher ones overwrite
+        labels = per_type.get(ct)
+        if labels is None:
+            continue
+        labels = np.asarray(labels)
+        fg = labels == 2
+        fg_class[fg] = int(label_of[ct])
+        n_fg += fg
+        any_bg |= labels == 1
+    proposed = np.where(n_fg > 0, fg_class, np.where(any_bg, 1, 0))
+    empty = out == 0
+    write = empty & (proposed > 0)
+    out[write] = proposed[write]
+    stats = {
+        "copied": int(write.sum()),
+        "conflicts": int((n_fg >= 2).sum()),
+        "kept": int(((~empty) & (proposed > 0)).sum()),
+    }
+    return out, stats
+
+
+def _unit_display_name(unit):
+    """How a training unit is named in messages."""
+    return "shared classifier" if unit == SHARED_CLASSIFIER else str(unit)
+
+
+def _shared_label_problem(annotation, label_map):
+    """Why the shared labels cannot train a classifier yet (None when they can).
+
+    APOC numbers classes by position: a class without painted voxels would shift
+    every later cell type to the wrong label, so background and every cell type
+    must be painted, and no other label may be used.
+    """
+    order = list(label_map["cell_type_order"])
+    names = {1: "background"}
+    names.update({int(label_map["celltype_to_label"][ct]): ct for ct in order})
+    painted = {int(v) for v in np.unique(np.asarray(annotation)) if int(v) > 0}
+    missing = [names[k] for k in sorted(names) if k not in painted]
+    extra = sorted(painted - set(names))
+    if extra:
+        return (f"label(s) {', '.join(map(str, extra))} are not used (1 = background, "
+                + ", ".join(f"{k} = {names[k]}" for k in sorted(names) if k > 1) + ")")
+    if missing:
+        return f"paint at least one voxel of: {', '.join(missing)}"
+    return None
+
+
+def _snapshot_post_params(tab):
+    """A tab's post-processing values as plain numbers (Qt thread), for the training preview."""
+    params = {}
+    if getattr(tab, "edt_threshold_spin", None) is not None:
+        params["edt_thr"] = float(tab.get_native(tab.edt_threshold_spin))
+    if getattr(tab, "opening_nr_pixels_spin", None) is not None:
+        params["opening"] = int(tab.opening_nr_pixels_spin.value())
+    if getattr(tab, "segment_size_min_spin", None) is not None:
+        params["min_size"] = int(round(tab.get_native(tab.segment_size_min_spin)))
+    if getattr(tab, "fill_holes_cb", None) is not None:
+        params["fill_holes"] = bool(tab.fill_holes_cb.isChecked())
+    if getattr(tab, "prob_mask_threshold_spin", None) is not None:
+        params["prob_mask_thr"] = float(tab.prob_mask_threshold_spin.value())
+    if getattr(tab, "prob_seed_threshold_spin", None) is not None:
+        params["prob_seed_thr"] = float(tab.prob_seed_threshold_spin.value())
+    if getattr(tab, "peak_min_distance_spin", None) is not None:
+        params["peak_min_dist"] = float(tab.get_native(tab.peak_min_distance_spin))
+    if getattr(tab, "peak_min_ratio_spin", None) is not None:
+        params["peak_min_ratio"] = float(tab.peak_min_ratio_spin.value())
+    return params
+
+
+class _CurrentPageTabWidget(QTabWidget):
+    """A tab widget as tall as the tab being shown.
+
+    QTabWidget asks for the height of its tallest tab, so the long shared
+    classifier tab would leave a large empty area under the short cell-type
+    tabs (and push the train buttons down). Its vertical size policy is
+    Maximum, so spare height goes below the buttons rather than into the tab.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        policy = self.sizePolicy()
+        policy.setVerticalPolicy(QSizePolicy.Maximum)
+        self.setSizePolicy(policy)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        page = self.currentWidget()
+        if page is None:
+            return hint
+        # Tab bar + frame: what this widget adds around the page.
+        chrome = max(0, self.minimumSizeHint().height() - page.minimumSizeHint().height())
+        return QSize(hint.width(), page.sizeHint().height() + chrome)
+
+
+class _LabelPriorityDialog(QDialog):
+    """Order the cell types: where several were painted as foreground, the higher one wins."""
+
+    def __init__(self, cell_types, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Copy labels into the shared layer")
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Each cell type's foreground (label 2) is copied into the shared layer as that "
+            "cell type; its background (label 1) becomes background where no cell type "
+            "painted foreground. Voxels already painted in the shared layer are kept.\n\n"
+            "Where several cell types painted the same voxel as foreground, the one higher "
+            "in this list wins. Drag to reorder, or use the arrows."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        row = QHBoxLayout()
+        self.list = QListWidget()
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        for ct in cell_types:
+            self.list.addItem(str(ct))
+        self.list.setCurrentRow(0)
+        row.addWidget(self.list, stretch=1)
+        arrows = QVBoxLayout()
+        up = QtPushButton("▲")
+        down = QtPushButton("▼")
+        up.clicked.connect(lambda: self._move(-1))
+        down.clicked.connect(lambda: self._move(1))
+        arrows.addWidget(up)
+        arrows.addWidget(down)
+        arrows.addStretch()
+        row.addLayout(arrows)
+        layout.addLayout(row)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Copy")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _move(self, step):
+        row = self.list.currentRow()
+        new = row + step
+        if row < 0 or not 0 <= new < self.list.count():
+            return
+        item = self.list.takeItem(row)
+        self.list.insertItem(new, item)
+        self.list.setCurrentRow(new)
+
+    def order(self):
+        return [self.list.item(i).text() for i in range(self.list.count())]
 
 
 # ---------------------------------------------------------------------------
@@ -1052,7 +1276,7 @@ class CellTypeTab(QWidget):
         # Inline mode: keep the instance-controls group inside this tab instead
         # of letting the parent training widget reparent it into a shared dock.
         self._instance_controls_inline = bool(instance_controls_inline)
-        self._show_strategy_combo = bool(show_strategy_combo) and cell_type != "dead"
+        self._show_strategy_combo = bool(show_strategy_combo) and cell_type not in ("dead", SHARED_CLASSIFIER)
         self._per_tab_strategies = list(per_tab_strategies or [])
         self._on_per_tab_strategy_changed = on_per_tab_strategy_changed
         self._per_tab_strategy_combo = None
@@ -1128,7 +1352,14 @@ class CellTypeTab(QWidget):
             layout.addWidget(self._per_tab_strategy_widget)
 
         # Labeling hint
-        self._hint_label = QLabel("Labels: <b>1</b> = background&nbsp;&nbsp; <b>2</b> = foreground")
+        if cell_type == SHARED_CLASSIFIER:
+            self._hint_label = QLabel(
+                "Labels: paint on the shared <b>User Provided Labels</b> layer, "
+                "<b>1</b> = background, <b>2, 3, …</b> = cell types (see the legend above)."
+            )
+            self._hint_label.setWordWrap(True)
+        else:
+            self._hint_label = QLabel("Labels: <b>1</b> = background&nbsp;&nbsp; <b>2</b> = foreground")
         self._hint_label.setStyleSheet("color: #666; font-style: italic;")
         layout.addWidget(self._hint_label)
 
@@ -1401,7 +1632,8 @@ class CellTypeTab(QWidget):
 
         effective_strategy = str(strategy or self._apoc_strategy)
 
-        if self.cell_type == "dead" or effective_strategy == "APOC (Direct Instance Segmentation)":
+        if (self.cell_type in ("dead", SHARED_CLASSIFIER)
+                or effective_strategy == "APOC (Direct Instance Segmentation)"):
             return
 
         group = QGroupBox("Instance Segmentation Preview")
@@ -2246,6 +2478,20 @@ class APOCTrainingWidget(QWidget):
         # Optional ``(unchanged_cell_types, single) -> "all" | "changed" | None``
         # answering the "no changes since last training" question without a dialog.
         self.on_unchanged = None
+        # Optional ``(cell types in default priority) -> order | None`` replacing the
+        # label-priority dialog of "Copy per-cell-type labels into the shared layer".
+        self.on_label_priority = None
+        # One classifier per cell type, or one shared classifier for all of them
+        # (needs at least two cell types; death always has its own).
+        self._shared_available = len(list(all_cell_types)) >= 2
+        mode = str(self._initial_params.get("apoc_classifier_mode", "separate"))
+        self._classifier_mode = mode if (mode in CLASSIFIER_MODES and self._shared_available) else "separate"
+        self.label_map = _shared_label_map(all_cell_types) if self._shared_available else None
+        self._params_visible = True
+        self._shared_page = None
+        self.mode_combo = None
+        self.legend = None
+        self.copy_labels_btn = None
 
         if instance_controls_mode not in ("docked", "inline"):
             raise ValueError(
@@ -2268,6 +2514,7 @@ class APOCTrainingWidget(QWidget):
 
         self._build_ui()
         self._connect_signals()
+        self._apply_mode()
         if self._instance_controls_mode == "docked":
             self._refresh_instance_controls()
         else:
@@ -2286,6 +2533,10 @@ class APOCTrainingWidget(QWidget):
         rem_cb = lambda _evt=None: self._refresh_all_channels()
         self.viewer.layers.events.inserted.connect(ins_cb)
         self.viewer.layers.events.removed.connect(rem_cb)
+        self.viewer.layers.events.inserted.connect(self._on_layer_inserted)
+        self._layer_event_handles.append(
+            (self.viewer.layers.events.inserted, self._on_layer_inserted)
+        )
         self._layer_event_handles.append(
             (self.viewer.layers.events.inserted, ins_cb)
         )
@@ -2332,6 +2583,17 @@ class APOCTrainingWidget(QWidget):
                 continue
             if imp_ct in data_by_celltype:
                 imp_X, imp_y = data_by_celltype[imp_ct]
+                if imp_ct == SHARED_CLASSIFIER:
+                    if local_ct != SHARED_CLASSIFIER or not self.label_map:
+                        continue
+                    # Labels follow cell-type names, not the source's label order.
+                    imp_X, imp_y, dropped = remap_shared_labels(
+                        imp_X, imp_y, imported_metadata.get("shared_segment_types"),
+                        cell_type_mapping, self.label_map["celltype_to_label"],
+                    )
+                    if dropped:
+                        self._log(f"  Imported shared data: {dropped} pixel(s) of cell types not in "
+                                  "this experiment were left out.")
                 self._imported_training_data[local_ct] = (
                     imp_X.astype(np.float32),
                     imp_y.astype(np.int32),
@@ -2407,6 +2669,34 @@ class APOCTrainingWidget(QWidget):
         title = QLabel("<h3>APOC Pixel Classification</h3>")
         layout.addWidget(title)
 
+        if self._shared_available:
+            mode_row = QHBoxLayout()
+            mode_row.addWidget(QLabel("Classifier:"))
+            self.mode_combo = QComboBox()
+            self.mode_combo.addItem("One per cell type", "separate")
+            self.mode_combo.addItem("One shared for all cell types", "shared")
+            self.mode_combo.setCurrentIndex(CLASSIFIER_MODES.index(self._classifier_mode))
+            # Help button beside the label: the combo then ends where the Strategy combo does.
+            mode_help = HelpButton(
+                "One classifier per cell type, or one shared classifier",
+                "One per cell type: each cell type has its own classifier, trained on its own "
+                "label layer (1 = background, 2 = this cell type). Use it when cell types can "
+                "overlap: a voxel may belong to several cell types, or when cell types lie so close "
+                "together that the resolution blurs the border between them.\n\n"
+                "One shared: a single classifier tells all cell types apart, trained on the "
+                "shared 'User Provided Labels' layer (1 = background, 2, 3, … = cell types, "
+                "see the legend in the 'Shared classifier' tab). Use it when cell types are "
+                "mutually exclusive: each voxel gets one cell type or background. Every cell "
+                "type and the background must be painted. Strategy and post-processing stay per "
+                "cell type; probability thresholds may need retuning, because the other cell "
+                "types now count against each type's probability.\n\n"
+                "The dead-cell classifier always stays separate. Both label sets are kept when "
+                "you switch."
+            )
+            mode_row.addWidget(mode_help)
+            mode_row.addWidget(self.mode_combo, stretch=1)
+            layout.addLayout(mode_row)
+
         # Strategy combo (only when per-cell-type strategy is enabled). Lives
         # above the tab widget so users see it before drilling into a tab.
         self.strategy_combo = None
@@ -2444,9 +2734,43 @@ class APOCTrainingWidget(QWidget):
             layout.addLayout(help_row)
 
         # --- Tab widget ---
-        self.tab_widget = QTabWidget()
+        self.tab_widget = _CurrentPageTabWidget()
         self.tabs = {}  # cell_type -> CellTypeTab
         per_tab_strategies = list(self.STRATEGIES) if self._per_cell_type_strategy else None
+
+        if self._shared_available:
+            from behav3d.preprocessing.segmentation.convpaint_train import AnnotationLegendTab
+
+            page = QWidget()
+            page.cell_type = SHARED_CLASSIFIER
+            page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(0, 0, 0, 0)
+            self.legend = AnnotationLegendTab(self.viewer, self.label_map, has_death=False)
+            page_layout.addWidget(self.legend)
+            self.copy_labels_btn = QtPushButton("Copy per-cell-type labels into the shared layer…")
+            self.copy_labels_btn.setToolTip(
+                "Fill the shared layer from the labels painted per cell type, with a priority "
+                "order for voxels painted as foreground for several cell types."
+            )
+            self.copy_labels_btn.clicked.connect(self._on_copy_labels_to_shared)
+            copy_row = QHBoxLayout()
+            copy_row.setContentsMargins(8, 0, 8, 0)  # the legend's side margins
+            copy_row.addWidget(self.copy_labels_btn)
+            page_layout.addLayout(copy_row)
+            shared_tab = CellTypeTab(
+                SHARED_CLASSIFIER,
+                self.viewer,
+                pixel_class_outdir=self.pixel_class_outdir,
+                initial_params=self._initial_params,
+                apoc_strategy=self._apoc_strategy,
+                on_params_changed=self._persist_params,
+                instance_controls_inline=(self._instance_controls_mode == "inline"),
+                pixel_sizes=self._pixel_sizes,
+            )
+            page_layout.addWidget(shared_tab)
+            self.tabs[SHARED_CLASSIFIER] = shared_tab
+            self.tab_widget.addTab(page, "Shared classifier")
+            self._shared_page = page
 
         for ct in self._tab_cell_types:
             tab = CellTypeTab(
@@ -2556,17 +2880,188 @@ class APOCTrainingWidget(QWidget):
         if self._instance_controls_mode == "docked":
             self.tab_widget.currentChanged.connect(lambda _idx: self._refresh_instance_controls())
         self.tab_widget.currentChanged.connect(self._update_train_current_btn_text)
+        self.tab_widget.currentChanged.connect(self._fit_tab_height)
         if self.strategy_combo is not None:
             self.strategy_combo.currentTextChanged.connect(self._on_global_strategy_changed)
+        if self.mode_combo is not None:
+            self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self._update_train_current_btn_text()
 
+    def _current_ct(self):
+        """Cell type of the visible tab (``SHARED_CLASSIFIER`` for the shared classifier tab)."""
+        widget = self.tab_widget.currentWidget() if hasattr(self, "tab_widget") else None
+        return getattr(widget, "cell_type", None)
+
+    def shared_mode(self):
+        """True when all cell types use one shared classifier."""
+        return self._classifier_mode == "shared"
+
+    def classifier_mode(self):
+        return self._classifier_mode
+
+    def _training_unit(self, ct):
+        """What trains for a tab: the shared classifier for cell types in shared mode, else the tab."""
+        if self.shared_mode() and ct != "dead":
+            return SHARED_CLASSIFIER
+        return ct
+
     def _update_train_current_btn_text(self, *_args):
-        if hasattr(self, "train_current_btn") and hasattr(self, "tab_widget") and self._tab_cell_types:
+        if not hasattr(self, "train_current_btn"):
+            return
+        ct = self._current_ct()
+        if ct is None:
+            return
+        unit = self._training_unit(ct)
+        if unit == SHARED_CLASSIFIER:
+            self.train_current_btn.setText("▶ Train shared classifier")
+        else:
+            self.train_current_btn.setText(f"▶ Train {ct.capitalize()} classifier")
+
+    # ------------------------------------------------------------------
+    # Classifier mode (one per cell type / one shared)
+    # ------------------------------------------------------------------
+
+    def _on_mode_changed(self, _index=None):
+        mode = self.mode_combo.currentData() if self.mode_combo is not None else "separate"
+        if mode == self._classifier_mode:
+            return
+        # Both label sets stay: save what was painted before switching.
+        self.save_user_labels_async(log=self._log)
+        self._classifier_mode = mode
+        self._apply_mode(switch_tab=True)
+        self._persist_params()
+        self._log(
+            "Classifier mode: one shared classifier for all cell types."
+            if mode == "shared" else "Classifier mode: one classifier per cell type."
+        )
+
+    def set_classifier_mode(self, mode):
+        """Switch mode without saving labels (queue replay: the label layers stay as they are)."""
+        if mode not in CLASSIFIER_MODES or mode == self._classifier_mode:
+            return
+        if mode == "shared" and not self._shared_available:
+            return
+        self._classifier_mode = mode
+        if self.mode_combo is not None:
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(mode)))
+            self.mode_combo.blockSignals(False)
+        self._apply_mode()
+        self._persist_params()
+
+    def _apply_mode(self, switch_tab=False):
+        """Show the widgets and label layers of the current classifier mode."""
+        shared = self.shared_mode()
+        if self._shared_page is not None:
+            idx = self.tab_widget.indexOf(self._shared_page)
+            self.tab_widget.setTabVisible(idx, shared)
+            if shared and switch_tab:
+                self.tab_widget.setCurrentIndex(idx)
+            elif not shared and self.tab_widget.currentIndex() == idx:
+                self.tab_widget.setCurrentIndex(idx + 1 if idx + 1 < self.tab_widget.count() else 0)
+        self._apply_param_visibility()
+        self._apply_label_layer_visibility()
+        self._update_train_current_btn_text()
+        self._fit_tab_height()
+
+    def _fit_tab_height(self, *_args):
+        """Size the tab area to the visible tab rather than the tallest one.
+
+        A QTabWidget is as tall as its tallest page; the shared classifier's page
+        (legend + all classifier settings) would leave a large empty area under
+        the short cell-type tabs. Pages that are not shown are left out of the
+        size by giving them an ``Ignored`` vertical size policy.
+        """
+        own_policies = self.__dict__.setdefault("_page_vpolicy", {})  # page -> its own vertical policy
+        current = self.tab_widget.currentWidget()
+        for i in range(self.tab_widget.count()):
+            page = self.tab_widget.widget(i)
+            policy = page.sizePolicy()
+            own = own_policies.setdefault(page, policy.verticalPolicy())
+            policy.setVerticalPolicy(own if page is current else QSizePolicy.Ignored)
+            page.setSizePolicy(policy)
+        self.tab_widget.updateGeometry()
+
+    def _apply_param_visibility(self):
+        shared = self.shared_mode()
+        visible = self._params_visible
+        for ct, tab in self.tabs.items():
+            if ct in (SHARED_CLASSIFIER, "dead"):
+                tab.set_classifier_params_visible(visible)
+            else:
+                # In shared mode a cell-type tab keeps only strategy and post-processing.
+                tab.set_classifier_params_visible(visible and not shared)
+        self.apply_all_btn.setVisible(visible and not shared)
+
+    def _label_layer_visible(self, name):
+        """Whether a user label layer belongs to the current mode (None: not a mode-dependent layer)."""
+        if name == UNIFIED_LABELS_LAYER:
+            return self.shared_mode()
+        if name in {f"User Provided Labels ({ct.capitalize()})" for ct in self.all_cell_types}:
+            return not self.shared_mode()
+        return None
+
+    def _apply_label_layer_visibility(self):
+        if not self._shared_available:
+            return
+        for layer in list(self.viewer.layers):
+            visible = self._label_layer_visible(layer.name)
+            if visible is not None:
+                layer.visible = visible
+
+    def _on_layer_inserted(self, event=None):
+        layer = getattr(event, "value", None)
+        if layer is None or not self._shared_available:
+            return
+        visible = self._label_layer_visible(layer.name)
+        if visible is not None:
+            layer.visible = visible
+        if layer.name == UNIFIED_LABELS_LAYER and self.legend is not None:
             try:
-                current_ct = self._tab_cell_types[self.tab_widget.currentIndex()]
-                self.train_current_btn.setText(f"▶ Train {current_ct.capitalize()} classifier")
-            except IndexError:
+                self.legend.refresh()
+            except Exception:
                 pass
+
+    def _on_copy_labels_to_shared(self):
+        """Copy the per-cell-type labels into the shared layer, with a priority order for overlaps."""
+        names = {layer.name for layer in self.viewer.layers}
+        if UNIFIED_LABELS_LAYER not in names:
+            self._log(f"⚠️ No '{UNIFIED_LABELS_LAYER}' layer: generate or load the training data first.")
+            return
+        per_type = {}
+        for ct in self.all_cell_types:
+            name = f"User Provided Labels ({ct.capitalize()})"
+            if name in names:
+                per_type[ct] = np.asarray(self.viewer.layers[name].data)
+        if not any(np.any(arr) for arr in per_type.values()):
+            self._log("Nothing to copy: no per-cell-type labels are painted.")
+            return
+        default = list(reversed(list(self.all_cell_types)))  # immune / other types above organoids
+        if callable(self.on_label_priority):
+            order = self.on_label_priority(default)
+        else:
+            dlg = _LabelPriorityDialog(default, self)
+            order = dlg.order() if dlg.exec_() == QDialog.Accepted else None
+        if not order:
+            return
+        layer = self.viewer.layers[UNIFIED_LABELS_LAYER]
+        shared = np.asarray(layer.data)
+        bad = [ct for ct, arr in per_type.items() if arr.shape != shared.shape]
+        if bad:
+            self._log(f"⚠️ Label layers of {', '.join(bad)} do not match the shared layer's shape.")
+            return
+        merged, stats = merge_labels_into_shared(
+            shared, per_type, order, self.label_map["celltype_to_label"],
+        )
+        layer.data = merged
+        if self.legend is not None:
+            self.legend.refresh()
+        self._log(
+            f"Copied {stats['copied']:,} voxels into the shared labels "
+            f"(priority: {' > '.join(order)}); {stats['conflicts']:,} voxels painted as foreground "
+            f"for several cell types went to the higher one; {stats['kept']:,} voxels already "
+            "painted in the shared layer were kept."
+        )
 
 
     def _refresh_instance_controls(self):
@@ -2582,8 +3077,7 @@ class APOCTrainingWidget(QWidget):
             if widget is not None:
                 widget.setParent(None)
 
-        current_ct = self._tab_cell_types[self.tab_widget.currentIndex()]
-        current_tab = self.tabs[current_ct]
+        current_tab = self.tabs.get(self._current_ct())
         group = getattr(current_tab, "instance_group", None)
 
         if group is None:
@@ -2738,6 +3232,8 @@ class APOCTrainingWidget(QWidget):
         self.apply_all_btn.setEnabled(enabled)
         self.train_current_btn.setEnabled(enabled)
         self.train_all_btn.setEnabled(enabled)
+        if self.copy_labels_btn is not None:
+            self.copy_labels_btn.setEnabled(enabled)
         for tab in self.tabs.values():
             for cb in getattr(tab, "channel_checkboxes", []):
                 cb.setEnabled(enabled)
@@ -2747,13 +3243,15 @@ class APOCTrainingWidget(QWidget):
 
     def set_classifier_params_visible(self, visible):
         """Show or hide the classifier-specific parameters while keeping segmentation parameters active."""
-        self.apply_all_btn.setVisible(visible)
+        self._params_visible = bool(visible)
         self.train_current_btn.setVisible(visible)
         self.train_all_btn.setVisible(visible)
         self.save_labels_btn.setVisible(visible)
-        for tab in self.tabs.values():
-            if hasattr(tab, "set_classifier_params_visible"):
-                tab.set_classifier_params_visible(visible)
+        if self.mode_combo is not None:
+            self.mode_combo.setEnabled(visible)
+        if self.copy_labels_btn is not None:
+            self.copy_labels_btn.setVisible(visible)
+        self._apply_param_visibility()
 
     def cleanup(self):
         """Disconnect viewer-layer callbacks before the widget is destroyed.
@@ -2790,22 +3288,29 @@ class APOCTrainingWidget(QWidget):
 
     def _on_apply_to_all(self):
         """Copy current tab's config to all other tabs."""
-        current_ct = self._tab_cell_types[self.tab_widget.currentIndex()]
+        current_ct = self._current_ct()
+        if current_ct not in self.tabs:
+            return
         cfg = self.tabs[current_ct].get_config()
         for ct, tab in self.tabs.items():
-            if ct != current_ct:
+            if ct not in (current_ct, SHARED_CLASSIFIER):
                 tab.apply_config(cfg)
         self._persist_params()
         self.status_label.setText(f"↪ Config applied from '{current_ct}' to all other tabs.")
 
     def _on_train_current(self):
-        """Train only the classifier for the currently visible tab."""
-        current_ct = self._tab_cell_types[self.tab_widget.currentIndex()]
-        self._run_training_bg([current_ct])
+        """Train only the classifier for the currently visible tab (the shared one in shared mode)."""
+        current_ct = self._current_ct()
+        if current_ct is None:
+            return
+        self._run_training_bg([self._training_unit(current_ct)])
 
     def _on_train_all(self):
         """Train classifiers for ALL cell types using each tab's individual config."""
-        self._run_training_bg(self._tab_cell_types)
+        if self.shared_mode():
+            self._run_training_bg([SHARED_CLASSIFIER] + (["dead"] if self.has_death else []))
+        else:
+            self._run_training_bg(self._tab_cell_types)
 
     # ------------------------------------------------------------------
     # Core training logic
@@ -2915,24 +3420,33 @@ class APOCTrainingWidget(QWidget):
             predict_multi,
             usable_feature_string,
         )
+        from behav3d.preprocessing.segmentation.apoc_header import segment_types
         from behav3d.preprocessing.segmentation.apoc_segment import _get_probability_classifier
 
+        unit = self._training_unit(ct)
+        classes = None
         if clf is None:
-            clf_path = self.tabs[ct]._get_clf_path()
+            clf_path = _classifier_path(self.pixel_class_outdir, unit)
             if clf_path is None or not Path(clf_path).exists():
-                raise FileNotFoundError(f"No trained classifier found for '{ct}'.")
+                raise FileNotFoundError(f"No trained {_unit_display_name(unit)} found for '{ct}'.")
             clf = apoc.ObjectSegmenter(opencl_filename=str(clf_path))
+        if unit == SHARED_CLASSIFIER:
+            types = segment_types(clf.opencl_file)
+            if ct not in types:
+                raise RuntimeError(f"'{ct}' is not in the shared classifier: retrain it.")
+            classes = {ct: types.index(ct) + 2}
 
-        images = self._classifier_input_images(ct, getattr(clf, "opencl_file", None))
+        images = self._classifier_input_images(unit, getattr(clf, "opencl_file", None))
         if not images:
-            raise RuntimeError(f"No image layers selected for '{ct}'.")
+            raise RuntimeError(f"No image layers selected for '{_unit_display_name(unit)}'.")
         feature_string = getattr(clf, "feature_specification", None)
         if not usable_feature_string(feature_string):
-            feature_string = self.tabs[ct].get_config()["feature_string"]
+            feature_string = self.tabs[unit].get_config()["feature_string"]
 
         channel_images = dict(enumerate(images))
         job = PredictionJob(ct, clf, list(channel_images), feature_string,
-                            prob_clf=_get_probability_classifier(clf))
+                            prob_clf=True if classes else _get_probability_classifier(clf),
+                            classes=classes)
         return predict_multi(channel_images, [job], log=self._log)[ct]
 
     def _update_prediction_layers(self, ct, segments_result, prob_result):
@@ -3086,6 +3600,9 @@ class APOCTrainingWidget(QWidget):
             save_as_zarr(dead_label_data, dead_outpath)
             log(f"Saved Death labels → {dead_outpath}")
 
+        from behav3d.napari._training_data import write_label_snapshot
+        write_label_snapshot(self._shared_label_items(), log)
+
         log("✅ All user labels saved!")
 
     def snapshot_user_labels(self):
@@ -3112,7 +3629,29 @@ class APOCTrainingWidget(QWidget):
                 Path(self.pixel_class_outdir, "PixelClassifier_UserDeadLabels.zarr"),
                 self.viewer.layers["User Provided Labels (Dead)"].data,
             ))
-        return items
+        return items + self._shared_label_items()
+
+    def _shared_label_items(self):
+        """Snapshot items of the shared labels and their numbering (only when something is painted:
+        the layer is ConvPaint's too, and an untouched empty layer must not replace its file)."""
+        from behav3d.napari._training_data import label_item
+        from behav3d.preprocessing.segmentation.convpaint_label_map import (
+            save_label_map,
+            unified_user_labels_map_path,
+            unified_user_labels_path,
+        )
+
+        if self.label_map is None or UNIFIED_LABELS_LAYER not in {l.name for l in self.viewer.layers}:
+            return []
+        data = self.viewer.layers[UNIFIED_LABELS_LAYER].data
+        if not np.any(data):
+            return []
+        label_map = dict(self.label_map)
+        map_path = unified_user_labels_map_path(self.pixel_class_outdir)
+        return [
+            label_item("shared labels", unified_user_labels_path(self.pixel_class_outdir), data),
+            {"label": "shared labels' label map", "fn": lambda p=map_path, m=label_map: save_label_map(p, m)},
+        ]
 
     def save_user_labels_async(self, log=None):
         """Save user labels without blocking the GUI (the *Save User Labels* button).
@@ -3134,7 +3673,7 @@ class APOCTrainingWidget(QWidget):
     # Skip-unchanged retrain
     # ------------------------------------------------------------------
 
-    def _training_signature(self, ct, annotation, channel_keys, channel_images, cfg, clf_path):
+    def _training_signature(self, ct, annotation, channel_keys, channel_images, cfg, clf_path, extra=None):
         """Hash of everything a training of ``ct`` depends on.
 
         Labels (only the painted timepoints, as indices + values, so a dtype
@@ -3171,6 +3710,8 @@ class APOCTrainingWidget(QWidget):
                 h.update(frame.data)
         _upd(feature_tokens(cfg["feature_string"]), int(cfg["max_depth"]), int(cfg["num_ensembles"]))
         _upd(self._imported_hashes.get(ct))
+        if extra is not None:
+            _upd(extra)
         return h.hexdigest()
 
     def _confirm_retrain_unchanged(self, unchanged, single):
@@ -3184,7 +3725,7 @@ class APOCTrainingWidget(QWidget):
         if callable(self.on_unchanged):
             return self.on_unchanged(list(unchanged), bool(single))
 
-        names = ", ".join(ct.capitalize() for ct in unchanged)
+        names = ", ".join(_unit_display_name(ct).capitalize() for ct in unchanged)
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
         box.setWindowTitle("No changes since last training")
@@ -3219,9 +3760,9 @@ class APOCTrainingWidget(QWidget):
         """Store the tab's current strategy and post-processing in its classifier file (when changed)."""
         from behav3d.preprocessing.segmentation.apoc_header import write_settings_if_changed
 
-        if self._bg.is_running() or ct not in self.tabs:
+        if self._bg.is_running() or ct not in self.tabs or ct == SHARED_CLASSIFIER:
             return
-        clf_path = _classifier_path(self.pixel_class_outdir, ct)
+        clf_path = _classifier_path(self.pixel_class_outdir, self._training_unit(ct))
         if clf_path is None or not clf_path.exists():
             return
         try:
@@ -3278,7 +3819,9 @@ class APOCTrainingWidget(QWidget):
                 continue
 
             # Annotation layer data.
-            if ct == "dead":
+            if ct == SHARED_CLASSIFIER:
+                layer_name = UNIFIED_LABELS_LAYER
+            elif ct == "dead":
                 layer_name = "User Provided Labels (Dead)"
             else:
                 layer_name = f"User Provided Labels ({ct.capitalize()})"
@@ -3288,30 +3831,28 @@ class APOCTrainingWidget(QWidget):
                 self._log(f"  ⚠️ Annotation layer '{layer_name}' not found — skipping.")
                 continue
             if not np.any(annotation):
-                self._log(f"  ⚠️ No labels drawn for '{ct}' — skipping.")
+                self._log(f"  ⚠️ No labels drawn for '{_unit_display_name(ct)}' — skipping.")
                 continue
 
-            # Snapshot per-tab segmentation params (must happen on Qt thread).
-            strategy = self._resolve_strategy(ct)
-            tab_params = {}
-            if hasattr(tab, "edt_threshold_spin") and tab.edt_threshold_spin is not None:
-                tab_params["edt_thr"] = float(tab.get_native(tab.edt_threshold_spin))
-            if hasattr(tab, "opening_nr_pixels_spin") and tab.opening_nr_pixels_spin is not None:
-                tab_params["opening"] = int(tab.opening_nr_pixels_spin.value())
-            if hasattr(tab, "segment_size_min_spin") and tab.segment_size_min_spin is not None:
-                tab_params["min_size"] = int(round(tab.get_native(tab.segment_size_min_spin)))
-            if hasattr(tab, "fill_holes_cb") and tab.fill_holes_cb is not None:
-                tab_params["fill_holes"] = bool(tab.fill_holes_cb.isChecked())
-            if hasattr(tab, "prob_mask_threshold_spin") and tab.prob_mask_threshold_spin is not None:
-                tab_params["prob_mask_thr"] = float(tab.prob_mask_threshold_spin.value())
-            if hasattr(tab, "prob_seed_threshold_spin") and tab.prob_seed_threshold_spin is not None:
-                tab_params["prob_seed_thr"] = float(tab.prob_seed_threshold_spin.value())
-            if hasattr(tab, "peak_min_distance_spin") and tab.peak_min_distance_spin is not None:
-                tab_params["peak_min_dist"] = float(tab.get_native(tab.peak_min_distance_spin))
-            if hasattr(tab, "peak_min_ratio_spin") and tab.peak_min_ratio_spin is not None:
-                tab_params["peak_min_ratio"] = float(tab.peak_min_ratio_spin.value())
-
             clf_path = str(_classifier_path(self.pixel_class_outdir, ct))
+            types = None
+            if ct == SHARED_CLASSIFIER:
+                problem = _shared_label_problem(annotation, self.label_map)
+                if problem:
+                    self._log(f"  ⚠️ Shared classifier: {problem} — not trained.")
+                    continue
+                # Per cell type: its label, and the strategy + post-processing its
+                # preview and the classifier file use (from its own tab).
+                types = {
+                    type_ct: {
+                        "label": int(self.label_map["celltype_to_label"][type_ct]),
+                        "strategy": self._resolve_strategy(type_ct),
+                        "settings_strategy": self._settings_strategy(type_ct),
+                        "tab_params": _snapshot_post_params(self.tabs[type_ct]),
+                        "cfg": self.tabs[type_ct].get_config(),
+                    }
+                    for type_ct in self.label_map["cell_type_order"]
+                }
 
             ct_inputs[ct] = {
                 "cfg": cfg,
@@ -3319,9 +3860,10 @@ class APOCTrainingWidget(QWidget):
                 "channel_keys": channel_keys,
                 "annotation": annotation,
                 "clf_path": clf_path,
-                "strategy": strategy,
+                "strategy": self._resolve_strategy(ct),
                 "settings_strategy": self._settings_strategy(ct),
-                "tab_params": tab_params,
+                "tab_params": _snapshot_post_params(tab),
+                "types": types,
                 "fit": True,
             }
 
@@ -3343,7 +3885,8 @@ class APOCTrainingWidget(QWidget):
         unchanged = []
         for ct, inp in ct_inputs.items():
             inp["signature"] = self._training_signature(
-                ct, inp["annotation"], inp["channel_keys"], channel_images, inp["cfg"], inp["clf_path"]
+                ct, inp["annotation"], inp["channel_keys"], channel_images, inp["cfg"], inp["clf_path"],
+                extra=list(inp["types"]) if inp["types"] else None,
             )
             if (
                 Path(inp["clf_path"]).exists()
@@ -3360,7 +3903,8 @@ class APOCTrainingWidget(QWidget):
             if choice == "changed":
                 for ct in unchanged:
                     ct_inputs[ct]["fit"] = False
-                self._log(f"  No changes since last training, not retrained: {', '.join(unchanged)}")
+                self._log("  No changes since last training, not retrained: "
+                          + ", ".join(_unit_display_name(ct) for ct in unchanged))
 
         fit_cts = [ct for ct, inp in ct_inputs.items() if inp["fit"]]
         skipped_cts = [ct for ct, inp in ct_inputs.items() if not inp["fit"]]
@@ -3393,7 +3937,11 @@ class APOCTrainingWidget(QWidget):
                 sharing_summary,
                 training_pixels_multi,
             )
-            from behav3d.preprocessing.segmentation.apoc_header import settings_values, write_header
+            from behav3d.preprocessing.segmentation.apoc_header import (
+                settings_values,
+                shared_settings_values,
+                write_header,
+            )
             from behav3d.preprocessing.segmentation.apoc_segment import _get_probability_classifier
 
             if label_snapshot:
@@ -3481,7 +4029,12 @@ class APOCTrainingWidget(QWidget):
                     clf.feature_specification  = inp["feature_string"]
                     clf.to_opencl_file(str(tmp_path))
                     _write_classifier_channel_metadata(str(tmp_path), cfg["channels"])
-                    header = settings_values(ct, inp["settings_strategy"], cfg)
+                    if inp["types"]:
+                        header = shared_settings_values([
+                            (type_ct, t["settings_strategy"], t["cfg"]) for type_ct, t in inp["types"].items()
+                        ])
+                    else:
+                        header = settings_values(ct, inp["settings_strategy"], cfg)
                     header[KEY_TRAINING_SIGNATURE] = inp["signature"]
                     write_header(tmp_path, header)
                     os.replace(tmp_path, clf_path)
@@ -3491,13 +4044,17 @@ class APOCTrainingWidget(QWidget):
                     # Save flattened training data (combined) for future import
                     try:
                         _save_training_data(pixel_class_outdir, ct, X, y)
-                        n_pos = int(np.sum(y == 2))
+                        n_pos = int(np.sum(y >= 2))
                         n_neg = int(np.sum(y == 1))
                         pixel_counts_by_ct[ct] = {
                             "total":    len(y),
                             "positive": n_pos,
                             "negative": n_neg,
                         }
+                        if inp["types"]:
+                            pixel_counts_by_ct[ct]["per_class"] = {
+                                type_ct: int(np.sum(y == t["label"])) for type_ct, t in inp["types"].items()
+                            }
                     except Exception as _exc:
                         safe_log(f"  ⚠️ Could not save training data for '{ct}': {_exc}")
 
@@ -3513,15 +4070,21 @@ class APOCTrainingWidget(QWidget):
             #    classifiers are saved: a failing preview only logs.
             previews = {}
             if classifiers:
-                safe_log(f"  Predicting {', '.join(classifiers)} on the example images…")
+                safe_log(f"  Predicting {', '.join(_unit_display_name(c) for c in classifiers)} "
+                         "on the example images…")
                 try:
                     pred_stats = {}
                     predictions = predict_multi(
                         channel_images,
                         [
-                            PredictionJob(ct, clf, ct_inputs[ct]["channel_keys"],
-                                          ct_inputs[ct]["feature_string"],
-                                          prob_clf=_get_probability_classifier(clf))
+                            PredictionJob(
+                                ct, clf, ct_inputs[ct]["channel_keys"], ct_inputs[ct]["feature_string"],
+                                prob_clf=True if ct_inputs[ct]["types"] else _get_probability_classifier(clf),
+                                classes=(
+                                    {t_ct: t["label"] for t_ct, t in ct_inputs[ct]["types"].items()}
+                                    if ct_inputs[ct]["types"] else None
+                                ),
+                            )
                             for ct, clf in classifiers.items()
                         ],
                         stats=pred_stats,
@@ -3533,10 +4096,17 @@ class APOCTrainingWidget(QWidget):
                     safe_log(f"  ⚠️ Preview failed (the classifiers are saved): {exc}")
                     predictions = {}
 
-                # 4. Post-process and save previews per cell type.
+                # 4. Post-process and save previews per cell type (a shared
+                #    classifier gives one prediction per cell type).
+                post_inputs = {}
+                for unit, inp in ct_inputs.items():
+                    if inp["types"]:
+                        post_inputs.update(inp["types"])
+                    else:
+                        post_inputs[unit] = inp
                 for ct, (raw_prediction, prob_result) in predictions.items():
-                    strategy = ct_inputs[ct]["strategy"]
-                    tab_params = ct_inputs[ct]["tab_params"]
+                    strategy = post_inputs[ct]["strategy"]
+                    tab_params = post_inputs[ct]["tab_params"]
                     try:
                         # Build display segments using snapshotted tab params
                         # (mirrors _build_display_segments but without touching Qt widgets).
@@ -3608,9 +4178,9 @@ class APOCTrainingWidget(QWidget):
             elapsed_txt = f"{elapsed_s:.1f}s"
             parts = []
             if skipped:
-                parts.append(f"Up to date: {', '.join(skipped)}")
+                parts.append(f"Up to date: {', '.join(_unit_display_name(c) for c in skipped)}")
             if fitted:
-                parts.append(f"trained: {', '.join(fitted)}")
+                parts.append(f"trained: {', '.join(_unit_display_name(c) for c in fitted)}")
             if parts:
                 summary = "; ".join(parts)
                 self.status_label.setText(f"✅ {summary[0].upper()}{summary[1:]} ({elapsed_txt})")
@@ -3630,6 +4200,8 @@ class APOCTrainingWidget(QWidget):
                     for ct in list(self.all_cell_types) + (["dead"] if self.has_death else []):
                         if ct in self.tabs:
                             params_per_ct[ct] = self.tabs[ct].get_config()
+                    if SHARED_CLASSIFIER in self.tabs:
+                        params_per_ct[SHARED_CLASSIFIER] = self.tabs[SHARED_CLASSIFIER].get_config()
                     image_layers = [
                         la for la in self.viewer.layers
                         if hasattr(la, "data") and la.name.startswith("Channel ")
@@ -3655,6 +4227,10 @@ class APOCTrainingWidget(QWidget):
                         imported_from=self._imported_metadata_path or None,
                         imported_counts=imported_counts if imported_counts else None,
                         new_counts=new_pixel_counts if new_pixel_counts else None,
+                        classifier_mode=self._classifier_mode,
+                        shared_segment_types=(
+                            list(self.label_map["cell_type_order"]) if self.label_map else None
+                        ),
                     )
                     _merge_previous_training_counts(
                         meta, _load_training_metadata(_training_bundle_path(self.pixel_class_outdir)),
@@ -3692,6 +4268,7 @@ class APOCTrainingWidget(QWidget):
         """Return a flat param dict for all tabs, suitable for storing in BEHAV3D config."""
         params = {}
         params["apoc_strategy"] = self._apoc_strategy
+        params["apoc_classifier_mode"] = self._classifier_mode
         for ct, tab in self.tabs.items():
             cfg = tab.get_config()
             params[f"apoc_{ct}_feature_preset"]        = cfg["feature_preset"]

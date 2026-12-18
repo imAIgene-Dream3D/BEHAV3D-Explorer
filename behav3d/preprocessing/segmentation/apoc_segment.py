@@ -55,7 +55,9 @@ from behav3d.preprocessing.segmentation.apoc_features import (
     sharing_summary,
     usable_feature_string,
 )
+from behav3d.preprocessing.segmentation.apoc_forest import forest_runner, n_classes_of, segments_of
 from behav3d.preprocessing.segmentation.apoc_header import (
+    segment_types,
     classifier_fingerprint,
     effective_config,
 )
@@ -256,6 +258,19 @@ def _get_probability_classifier(clf, positive_class_id=2):
 
 # The death classifier's place in a frame's classifier order (next to the cell type names).
 _DEATH_UNIT = object()
+# The shared classifier's pass in a frame's order (its cell types follow it).
+_SHARED_UNIT = object()
+SHARED_CLASSIFIER_FILENAME = "PixelClassifier_Shared.cl"
+
+
+def _predict_class(clf, k, image):
+    """Objects of class ``k`` of a (shared) classifier, from the image (one pass)."""
+    saved = clf.positive_class_identifier_from_file
+    clf.positive_class_identifier_from_file = int(k)
+    try:
+        return clf.predict(image=image)
+    finally:
+        clf.positive_class_identifier_from_file = saved
 
 
 def _predict_with(clf, features, image):
@@ -312,6 +327,8 @@ def _load_classifier(pixelclass_dir, cell_type, provided_path=None):
     if pixelclass_dir.is_dir():
         ct_lower = cell_type.lower()
         for cl_file in pixelclass_dir.glob('*.cl'):
+            if cl_file.name == SHARED_CLASSIFIER_FILENAME:
+                continue  # one classifier for all cell types (classifier_mode="shared")
             if ct_lower in cl_file.stem.lower():
                 print(f"  ✅ {cell_type}: found classifier (scan) → {cl_file.name}")
                 return apoc.ObjectSegmenter(opencl_filename=str(cl_file))
@@ -393,9 +410,13 @@ def _requested_timepoints(n_timepoints, timepoint_range):
 # invalidate the segments without throwing away a mask that is still perfectly good.
 
 
-def _mask_fingerprint(cfg, ct, clf, channels):
-    """Hash everything that determines the *mask* for one cell type."""
-    return params_fingerprint({
+def _mask_fingerprint(cfg, ct, clf, channels, shared_class=None):
+    """Hash everything that determines the *mask* for one cell type.
+
+    ``shared_class``: the cell type's label in a shared classifier (None for its
+    own classifier, whose fingerprints stay as they always were).
+    """
+    fields = {
         "engine": "apoc",
         "stage": "mask",
         "classifier": classifier_fingerprint(getattr(clf, "opencl_file", None)),
@@ -403,15 +424,18 @@ def _mask_fingerprint(cfg, ct, clf, channels):
         "prob_mask_threshold": _cfg_val(cfg, ct, "prob_mask_threshold", 0.5),
         "opening_nr_pixels": _cfg_val(cfg, ct, "opening_nr_pixels", 0),
         "fill_holes": _cfg_val(cfg, ct, "fill_holes", True),
-    })
+    }
+    if shared_class is not None:
+        fields.update(classifier_mode="shared", shared_class=int(shared_class))
+    return params_fingerprint(fields)
 
 
-def _segments_fingerprint(cfg, ct, clf, channels, strategy):
+def _segments_fingerprint(cfg, ct, clf, channels, strategy, shared_class=None):
     """Hash the mask inputs *plus* everything that turns a mask into instances."""
     return params_fingerprint({
         "engine": "apoc",
         "stage": "segments",
-        "mask": _mask_fingerprint(cfg, ct, clf, channels),
+        "mask": _mask_fingerprint(cfg, ct, clf, channels, shared_class),
         "strategy": str(strategy),
         "prob_seed_threshold": _cfg_val(cfg, ct, "prob_seed_threshold", 0.8),
         "edt_threshold": _cfg_val(cfg, ct, "edt_threshold", 1.0),
@@ -457,6 +481,7 @@ def run_apoc_segmentation(
     per_ct_strategies=None,  # dict {cell_type: strategy_string} for Advanced mode; None = use global apoc_strategy
     only_cell_types=None,    # list of cell-type strings to process; None = process all
     share_features=True,     # compute each (channel, feature) image once per frame for all classifiers
+    classifier_mode="separate",  # "shared": one PixelClassifier_Shared.cl for all cell types
     **_kwargs,  # absorb unused CPU-specific params (EDT, opening, fill_holes etc.)
 ):
     """
@@ -466,6 +491,12 @@ def run_apoc_segmentation(
     needs is computed once and shared by all classifiers (and the death
     classifier) that use it; ``False`` lets each classifier compute its own
     features from the image, as before.
+
+    ``classifier_mode="shared"`` uses one multi-class classifier for all cell
+    types (``PixelClassifier_Shared.cl``; its ``segment_types`` header gives each
+    cell type's label). It runs once per timepoint for every cell type: the
+    class map gives the Direct / EDT objects and the same pass the probabilities
+    of the cell types using the probability strategy. Death stays separate.
 
     Writes output .zarr files to the same directory layout the CPU pipeline
     uses so that the downstream tracking step can seamlessly consume them:
@@ -495,24 +526,52 @@ def run_apoc_segmentation(
     # --- Load classifiers (only for the cell types this run will process) ---
     selected_cell_types = _select_cell_types(all_cell_types, only_cell_types)
     classifiers = {}
+    shared_label = {}  # cell type -> its label in the shared classifier (shared mode)
+    shared_clf = None
     clf_organoid_paths = clf_organoid_paths or {}
     clf_immune_paths = clf_immune_paths or {}
     clf_other_paths = clf_other_paths or {}
-    for ct in selected_cell_types:
-        if ct in organoid_types:
-            provided = clf_organoid_paths.get(ct)
-        elif ct in immune_types:
-            provided = clf_immune_paths.get(ct)
+    if classifier_mode == "shared":
+        shared_path = pixelclass_dir / SHARED_CLASSIFIER_FILENAME
+        if shared_path.exists():
+            types = segment_types(shared_path)
+            n_classes = n_classes_of(shared_path)
+            if not types or n_classes != len(types) + 1:
+                raise ValueError(
+                    f"{shared_path.name} names {len(types)} cell type(s) but classifies "
+                    f"{n_classes - 1}: retrain the shared classifier."
+                )
+            shared_clf = apoc.ObjectSegmenter(opencl_filename=str(shared_path))
+            print(f"  ✅ Shared classifier → {shared_path.name} ({', '.join(types)})")
+            for ct in selected_cell_types:
+                if ct in types:
+                    classifiers[ct] = shared_clf
+                    shared_label[ct] = types.index(ct) + 2
+                else:
+                    print(f"  ❌ {ct}: not in the shared classifier (retrain it with {ct} painted)")
         else:
-            provided = clf_other_paths.get(ct)
-        clf = _load_classifier(pixelclass_dir, ct, provided)
-        if clf: classifiers[ct] = clf
+            print(f"  ❌ No shared classifier ({shared_path.name}) in {pixelclass_dir}")
+    else:
+        for ct in selected_cell_types:
+            if ct in organoid_types:
+                provided = clf_organoid_paths.get(ct)
+            elif ct in immune_types:
+                provided = clf_immune_paths.get(ct)
+            else:
+                provided = clf_other_paths.get(ct)
+            clf = _load_classifier(pixelclass_dir, ct, provided)
+            if clf: classifiers[ct] = clf
 
     # An explicit selection must not silently succeed without its classifier;
     # a whole-dataset run keeps skipping types that were never trained.
     if only_cell_types is not None:
         missing = [ct for ct in selected_cell_types if ct not in classifiers]
         if missing:
+            if classifier_mode == "shared":
+                raise FileNotFoundError(
+                    f"{missing} not in the shared APOC classifier "
+                    f"({SHARED_CLASSIFIER_FILENAME} in {pixelclass_dir}). Train it first."
+                )
             raise FileNotFoundError(
                 f"No APOC classifier found for {missing} in {pixelclass_dir}. "
                 f"Train the classifier(s) first."
@@ -607,13 +666,14 @@ def run_apoc_segmentation(
                 strategy = (per_ct_strategies or {}).get(ct, apoc_strategy)
                 entries.append((
                     img_dir / f"{sample_name}_{ct}_segments.zarr", shape, "uint16",
-                    _segments_fingerprint(cfg_by_ct[ct], ct, classifiers[ct], channels, strategy),
+                    _segments_fingerprint(cfg_by_ct[ct], ct, classifiers[ct], channels, strategy,
+                                          shared_label.get(ct)),
                     f"{ct} segments for {sample_name}",
                 ))
                 if not only_segment:
                     entries.append((
                         img_dir / f"{sample_name}_{ct}_mask.zarr", shape, "uint16",
-                        _mask_fingerprint(cfg_by_ct[ct], ct, classifiers[ct], channels),
+                        _mask_fingerprint(cfg_by_ct[ct], ct, classifiers[ct], channels, shared_label.get(ct)),
                         f"{ct} mask for {sample_name}",
                     ))
             if has_death and clf_death and not only_segment and (
@@ -687,9 +747,9 @@ def run_apoc_segmentation(
             ow = action is Action.OVERWRITE
             channels = clf_channels[ct] or [0]
             strategy = (per_ct_strategies or {}).get(ct, apoc_strategy)
-            mask_fps[ct] = _mask_fingerprint(cfg_by_ct[ct], ct, classifiers[ct], channels)
+            mask_fps[ct] = _mask_fingerprint(cfg_by_ct[ct], ct, classifiers[ct], channels, shared_label.get(ct))
             seg_fps[ct] = _segments_fingerprint(
-                cfg_by_ct[ct], ct, classifiers[ct], channels, strategy
+                cfg_by_ct[ct], ct, classifiers[ct], channels, strategy, shared_label.get(ct)
             )
             seg_plans[ct] = plan_output(
                 seg_path_of(ct), out_shape, "uint16", seg_fps[ct],
@@ -816,16 +876,32 @@ def run_apoc_segmentation(
                 #    each (channel, feature) computed once and shared between them.
                 #    Only classifiers the journals still need for this frame count.
                 cache = None
-                frame_order = list(active_cts_for_sample) + ([_DEATH_UNIT] if zarr_death is not None else [])
+                shared_frame = None  # this frame's pass of the shared classifier
+                shared_cts = [ct for ct in active_cts_for_sample if ct in shared_label]
+                frame_order = (
+                    ([_SHARED_UNIT] if shared_cts else [])
+                    + [ct for ct in active_cts_for_sample if ct not in shared_label]
+                    + shared_cts  # after the shared pass they use
+                    + ([_DEATH_UNIT] if zarr_death is not None else [])
+                )
                 if share_features and not only_segment:
                     requests, shared_units = [], []
+                    shared_needed = False
                     for ct in active_cts_for_sample:
                         if t in seg_journals[ct]["done"] and t in mask_journals[ct]["done"]:
+                            continue
+                        if ct in shared_label:
+                            shared_needed = True
                             continue
                         spec = getattr(classifiers[ct], "feature_specification", None)
                         if usable_feature_string(spec):
                             requests.append((clf_channels[ct] or [0], spec))
                             shared_units.append(ct)
+                    if shared_needed:
+                        spec = getattr(shared_clf, "feature_specification", None)
+                        if usable_feature_string(spec):
+                            requests.append((clf_channels[shared_cts[0]] or [0], spec))
+                            shared_units.append(_SHARED_UNIT)
                     if zarr_death is not None and t not in death_journal["done"]:
                         spec = getattr(clf_death, "feature_specification", None)
                         if usable_feature_string(spec):
@@ -864,8 +940,60 @@ def run_apoc_segmentation(
                             sharing_warned = True
                         return None
 
+                def _labels_of(ct, feats, image):
+                    """Objects of ``ct``: its own classifier, or its class in the shared pass."""
+                    k = shared_label.get(ct)
+                    if k is None:
+                        return _predict_with(classifiers[ct], feats, image)
+                    if shared_frame is not None:
+                        return segments_of(shared_frame[0], k)
+                    return _predict_class(shared_clf, k, image)
+
+                def _probability_of(ct, feats, image):
+                    k = shared_label.get(ct)
+                    if k is None:
+                        return _predict_with(_get_probability_classifier(classifiers[ct]), feats, image)
+                    if shared_frame is not None and k in shared_frame[1]:
+                        return shared_frame[1][k]
+                    return _predict_with(_get_probability_classifier(shared_clf, k), None, image)
+
                 # 4. Process current timepoint (GPU-bound or CPU-bound if only_segment)
                 for ct in frame_order:
+                    if ct is _SHARED_UNIT:
+                        # One pass of the shared classifier for every cell type that still
+                        # needs this frame: the class map, plus the probabilities of the
+                        # cell types using the probability strategy.
+                        need = [c for c in shared_cts
+                                if t not in seg_journals[c]["done"] or t not in mask_journals[c]["done"]]
+                        if not need or only_segment:
+                            continue
+                        indices = clf_channels[shared_cts[0]] or [0]
+                        prob_classes = [
+                            shared_label[c] for c in need
+                            if (per_ct_strategies or {}).get(c, apoc_strategy) == "APOC Probability Map + Watershed"
+                        ]
+                        feats = _shared_features(shared_clf, indices)
+                        own = None
+                        if feats is None and usable_feature_string(shared_clf.feature_specification):
+                            own = FeatureCache({ch: t_img[ch] for ch in range(t_img.shape[0])})
+                            feats = classifier_features(own, shared_clf, indices)
+                        if feats is not None:
+                            try:
+                                shared_frame = forest_runner(shared_clf, prob_classes).run(feats)
+                            except Exception as exc:
+                                if not is_gpu_memory_error(exc):
+                                    raise
+                                shared_frame = None  # each cell type predicts its own class below
+                                if not sharing_warned:
+                                    tqdm.write("  ⚠️ GPU memory too small for one pass of the shared "
+                                               "classifier; predicting per cell type for such frames.")
+                                    sharing_warned = True
+                            feats = None
+                            if own is not None:
+                                own.clear()
+                            elif cache is not None:
+                                cache.release(indices, shared_clf.feature_specification)
+                        continue
                     if ct is _DEATH_UNIT:
                         if t not in death_journal["done"]:  # else already computed
                             _t_death = time.time()
@@ -898,7 +1026,10 @@ def run_apoc_segmentation(
                     indices = clf_channels[ct] or [0]
                     imgs = [t_img[i_ch] for i_ch in indices]
                     imgs_to_pass = imgs[0] if len(imgs) == 1 else imgs
-                    feats = None if only_segment else _shared_features(classifiers[ct], indices)
+                    feats = (
+                        None if (only_segment or ct in shared_label)
+                        else _shared_features(classifiers[ct], indices)
+                    )
 
                     # Resolve effective strategy: per-cell-type override takes precedence when provided
                     effective_strategy = (per_ct_strategies or {}).get(ct, apoc_strategy)
@@ -914,9 +1045,8 @@ def run_apoc_segmentation(
                         opening_nr_pixels = int(_cfg_val(cfg, ct, "opening_nr_pixels", 0))
                         if not only_segment:
                             _t0 = time.time()
-                            prob_clf = _get_probability_classifier(classifiers[ct])
                             prob_map = np.asarray(
-                                _predict_with(prob_clf, feats, imgs_to_pass)
+                                _probability_of(ct, feats, imgs_to_pass)
                             ).astype(np.float32)
                             if _diag: tqdm.write(f"    ⏱ {ct} predict (prob): {time.time()-_t0:.2f}s  range=[{prob_map.min():.3f}, {prob_map.max():.3f}]")
 
@@ -989,7 +1119,7 @@ def run_apoc_segmentation(
                         )
                         _diag = (i == 0)  # print timings/params on first timepoint only
                         if not only_segment:
-                            seg_out = np.asarray(_predict_with(classifiers[ct], feats, imgs_to_pass)).astype(np.uint16)
+                            seg_out = np.asarray(_labels_of(ct, feats, imgs_to_pass)).astype(np.uint16)
                             mask_out = (seg_out > 0).astype(np.uint16)
                             zarr_masks[ct][t] = mask_out
                         else:
@@ -1027,7 +1157,7 @@ def run_apoc_segmentation(
                         if i == 0:
                             tqdm.write(f"    ⚙ {ct}: Direct APOC strategy — no postprocessing parameters applied")
                         if not only_segment:
-                            seg_out = np.asarray(_predict_with(classifiers[ct], feats, imgs_to_pass)).astype(np.uint16)
+                            seg_out = np.asarray(_labels_of(ct, feats, imgs_to_pass)).astype(np.uint16)
                             mask_out = (seg_out > 0).astype(np.uint16)
                             zarr_masks[ct][t] = mask_out
                         else:

@@ -408,12 +408,63 @@ def training_pixels_multi(
 
 class PredictionJob(NamedTuple):
     """One trained classifier to predict with: name, ObjectSegmenter, input channel keys,
-    feature string, and its probability classifier (or None for labels only)."""
+    feature string, and its probability classifier (or None for labels only).
+
+    ``classes``: for a shared (multi-class) classifier, ``{output name: APOC class}``;
+    one forest pass then gives every class's segments, and their probabilities
+    when ``prob_clf`` is not None (``True`` is enough: the probabilities come from
+    the same pass). Without ``classes`` the job's output is named ``name`` and
+    uses the classifier's positive class.
+    """
     name: str
     clf: object
     channels: Sequence[Hashable]
     feature_string: str
     prob_clf: object = None
+    classes: Optional[Dict[str, int]] = None
+
+
+def _job_classes(j: PredictionJob) -> Dict[str, int]:
+    if j.classes:
+        return dict(j.classes)
+    return {j.name: int(getattr(j.clf, "positive_class_identifier_from_file", 2))}
+
+
+def _predict_one_pass(j: PredictionJob, feats) -> Dict[str, Tuple[np.ndarray, Optional[np.ndarray]]]:
+    """Segments (and probabilities) of every class of ``j`` from one forest pass."""
+    from behav3d.preprocessing.segmentation.apoc_forest import forest_runner, segments_of
+
+    if not getattr(j.clf, "opencl_file", None):  # not an APOC classifier file: use its own predict
+        return _predict_per_output(j, feats)
+    classes = _job_classes(j)
+    runner = forest_runner(j.clf, list(classes.values()) if j.prob_clf is not None else [])
+    class_map, probs = runner.run(feats)
+    out = {}
+    for name, k in classes.items():
+        lab = np.asarray(segments_of(class_map, k)).astype(np.int16)
+        prb = np.asarray(probs[k]).astype(np.float32) if j.prob_clf is not None else None
+        out[name] = (lab, prb)
+    return out
+
+
+def _predict_per_output(j: PredictionJob, feats) -> Dict[str, Tuple[np.ndarray, Optional[np.ndarray]]]:
+    """The same outputs with one forest pass per image (less GPU memory at once)."""
+    from behav3d.preprocessing.segmentation.apoc_segment import _get_probability_classifier
+
+    out = {}
+    saved = getattr(j.clf, "positive_class_identifier_from_file", 2)
+    try:
+        for name, k in _job_classes(j).items():
+            j.clf.positive_class_identifier_from_file = k
+            lab = np.asarray(j.clf.predict(features=list(feats))).astype(np.int16)
+            prb = None
+            if j.prob_clf is not None:
+                prob_clf = j.prob_clf if not j.classes else _get_probability_classifier(j.clf, k)
+                prb = np.asarray(prob_clf.predict(features=list(feats))).astype(np.float32)
+            out[name] = (lab, prb)
+    finally:
+        j.clf.positive_class_identifier_from_file = saved
+    return out
 
 
 def predict_multi(
@@ -429,7 +480,12 @@ def predict_multi(
     ``channel_images``: ``{channel key: (T, Z, Y, X) or single image}``.
     ``timepoints``: which timepoints to predict (default: all). Returns
     ``{name: (labels int16, probability float32 or None)}``, stacked over
-    ``timepoints`` when the images have a time axis.
+    ``timepoints`` when the images have a time axis (a shared classifier's job
+    gives one entry per name in its ``classes``).
+
+    Each classifier runs its forest once per timepoint for its segments and
+    probabilities together (``apoc_forest``); when the GPU runs out of memory a
+    timepoint falls back to features per classifier and one pass per image.
     """
     jobs = list(jobs)
     if not jobs:
@@ -440,22 +496,20 @@ def predict_multi(
         timepoints = range(first.shape[0]) if has_time else [0]
     timepoints = list(timepoints)
 
-    labels: Dict[str, list] = {j.name: [] for j in jobs}
-    probs: Dict[str, list] = {j.name: [] for j in jobs}
+    names = [name for j in jobs for name in _job_classes(j)]
+    labels: Dict[str, list] = {name: [] for name in names}
+    probs: Dict[str, list] = {name: [] for name in names}
     totals: Dict = {}
     warned = False
     out_order = list(jobs)
     jobs = [jobs[k] for k in classifier_order([(list(j.channels), j.feature_string) for j in jobs])]
 
-    def _run(cache, j):
+    def _run(cache, j, predict):
         feats = cache.features_for(list(j.channels), j.feature_string)
-        lab = np.asarray(j.clf.predict(features=list(feats))).astype(np.int16)
-        prb = None
-        if j.prob_clf is not None:
-            prb = np.asarray(j.prob_clf.predict(features=list(feats))).astype(np.float32)
+        result = predict(j, feats)
         feats = None
         cache.release(list(j.channels), j.feature_string)
-        return lab, prb
+        return result
 
     for n_done, t in enumerate(timepoints):
         if progress_cb is not None:
@@ -464,7 +518,9 @@ def predict_multi(
         cache = FeatureCache(_frame_images(channel_images, used, t))
         try:
             cache.register((list(j.channels), j.feature_string) for j in jobs)
-            frame = {j.name: _run(cache, j) for j in jobs}
+            frame = {}
+            for j in jobs:
+                frame.update(_run(cache, j, _predict_one_pass))
             _add_stats(totals, cache)
         except Exception as exc:
             if not is_gpu_memory_error(exc):
@@ -473,13 +529,13 @@ def predict_multi(
             del cache
             gc.collect()
             if log is not None and not warned:
-                log("  ⚠️ GPU memory too small to share features; predicting per classifier.")
+                log("  ⚠️ GPU memory too small to share features; predicting per classifier and per image.")
                 warned = True
             frame = {}
             for j in jobs:
                 own = FeatureCache(_frame_images(channel_images, j.channels, t))
                 own.register([(list(j.channels), j.feature_string)])
-                frame[j.name] = _run(own, j)
+                frame.update(_run(own, j, _predict_per_output))
                 _add_stats(totals, own)
                 own.clear()
         else:
@@ -499,13 +555,13 @@ def predict_multi(
         )
 
     out = {}
-    for j in out_order:
-        lab = labels[j.name]
-        prb = probs[j.name]
+    for name in (n for j in out_order for n in _job_classes(j)):
+        lab = labels[name]
+        prb = probs[name]
         if has_time:
-            out[j.name] = (np.stack(lab, axis=0), np.stack(prb, axis=0) if prb else None)
+            out[name] = (np.stack(lab, axis=0), np.stack(prb, axis=0) if prb else None)
         else:
-            out[j.name] = (lab[0], prb[0] if prb else None)
+            out[name] = (lab[0], prb[0] if prb else None)
     return out
 
 

@@ -18,9 +18,17 @@ Rows (old vs new, after a warm-up, best of ``APOC_BENCH_REPEATS``):
 3. preview — the previous preview loop (per classifier, every example
    timepoint) vs ``predict_multi``;
 4. batch apply — ``run_apoc_segmentation(share_features=False)`` vs ``True``
-   (Direct strategy, so the time is the classification, not post-processing).
+   (Direct strategy, so the time is the classification, not post-processing);
+5. preview forest passes — the same features, then the class map and the
+   probability from two forest passes per classifier (``predict`` + the
+   probability classifier) vs one (``apoc_forest.ForestRunner``);
+6. separate vs shared classifier — batch apply with the two classifiers above
+   vs one shared classifier for both cell types on channels 0 + 1 + 2 (same
+   features, painted from the same labels). Time only: the classifiers differ,
+   so their outputs do too.
 
-Outputs are asserted equal; speeds are only printed, never asserted.
+Outputs of rows 1–5 are asserted equal; speeds are only printed, never asserted.
+The last column counts feature images, or forest passes for rows 5 and 6.
 
 Run:  BEHAV3D_RUN_SLOW=1 python -m pytest test/test_apoc_feature_sharing_benchmark.py -s
 Size: APOC_BENCH_T (30), APOC_BENCH_SHAPE ("32,192,192"), APOC_BENCH_SAMPLES (2),
@@ -35,6 +43,7 @@ import numpy as np
 import pytest
 
 from _apoc_synth import (
+    fit_classifier,
     opencl_available,
     paint_labels,
     read_outputs,
@@ -158,8 +167,8 @@ def bench(tmp_path_factory):
     return root, channel_images, labels, classifiers
 
 
-def _row(name, old_s, new_s, old_n, new_n):
-    return {"name": name, "old_s": old_s, "new_s": new_s, "old_n": old_n, "new_n": new_n}
+def _row(name, old_s, new_s, old_n, new_n, unit="feature images"):
+    return {"name": name, "old_s": old_s, "new_s": new_s, "old_n": old_n, "new_n": new_n, "unit": unit}
 
 
 ROWS = []
@@ -256,6 +265,112 @@ def test_batch_apply(bench):
     assert old_n > counts[True]["computed"] > 0
 
 
+def test_preview_forest_passes(bench):
+    """Count the votes once: class map + probability from one forest pass instead of two."""
+    from behav3d.preprocessing.segmentation.apoc_features import FeatureCache
+    from behav3d.preprocessing.segmentation.apoc_forest import forest_runner, segments_of
+    from behav3d.preprocessing.segmentation.apoc_segment import _get_probability_classifier
+
+    _root, channel_images, _labels, classifiers = bench
+    prob_clfs = {ct: _get_probability_classifier(clf) for ct, clf in classifiers.items()}
+    runners = {ct: forest_runner(clf, (2,)) for ct, clf in classifiers.items()}
+    times = {"old": [], "new": []}
+    for t in range(T):
+        cache = FeatureCache({c: img[t] for c, img in channel_images.items()})
+        for ct, clf in classifiers.items():
+            feats = cache.features_for(*JOBS[ct])
+
+            def old():
+                seg = np.asarray(clf.predict(features=feats)).astype(np.int16)
+                return seg, np.asarray(prob_clfs[ct].predict(features=feats)).astype(np.float32)
+
+            def new():
+                class_map, probs = runners[ct].run(feats)
+                return np.asarray(segments_of(class_map, 2)).astype(np.int16), np.asarray(probs[2])
+
+            old_s, old_out = _best_of(old)
+            new_s, new_out = _best_of(new)
+            assert np.array_equal(old_out[0], new_out[0]), (ct, t)
+            np.testing.assert_allclose(old_out[1], new_out[1], rtol=0, atol=1e-6)
+            times["old"].append(old_s)
+            times["new"].append(new_s)
+        cache.clear()
+    n = T * len(classifiers)
+    ROWS.append(_row(f"Preview forest passes only ({T} timepoints, same features)",
+                     sum(times["old"]), sum(times["new"]), 2 * n, n, unit="forest passes"))
+
+
+def _shared_classifier(root, channel_images, labels):
+    """One classifier for both cell types (organoid = 2, tcell = 3), from the same painted labels."""
+    from behav3d.preprocessing.segmentation.apoc_features import TrainingJob, training_pixels_multi
+    from behav3d.preprocessing.segmentation.apoc_header import shared_settings_values, write_header
+    from behav3d.preprocessing.segmentation.apoc_train import merge_labels_into_shared
+
+    label_of = {"organoid": 2, "tcell": 3}
+    shared, _stats = merge_labels_into_shared(np.zeros_like(labels["tcell"]), labels,
+                                              ["tcell", "organoid"], label_of)
+    channels = [0, 1, 2]
+    (X, y, nd), = training_pixels_multi(channel_images, [TrainingJob(shared, channels, FEATURES)])
+    path = root / "base" / "images" / "PixelClassification" / "PixelClassifier_Shared.cl"
+    fit_classifier(path, X, y, nd, FEATURES, [f"Channel {c}" for c in channels],
+                   max_depth=DEPTH, num_ensembles=TREES)
+    direct = "APOC (Direct Instance Segmentation)"
+    write_header(path, shared_settings_values([(ct, direct, {}) for ct in label_of]))
+    return path
+
+
+def test_separate_vs_shared_classifier(bench):
+    import apoc
+
+    from behav3d.preprocessing.segmentation import apoc_forest, apoc_segment
+
+    root, channel_images, labels, _clfs = bench
+    _shared_classifier(root, channel_images, labels)
+    img, _s, _l = sphere_stack(APPLY_T, SHAPE, seed=8)
+    samples = tuple(f"s{i + 1}" for i in range(N_SAMPLES))
+    strategies = {"tcell": "APOC (Direct Instance Segmentation)",
+                  "organoid": "APOC (Direct Instance Segmentation)"}
+    passes = {}
+
+    def run(mode):
+        out = root / f"apply_mode_{mode}"
+        if out.exists():
+            shutil.rmtree(out)
+        shutil.copytree(root / "base", out)
+        md = segmentation_project(root / "raw_store", img, sample_names=samples, with_dead=False)
+        count = [0]
+        real_predict, real_run = apoc.PixelClassifier.predict, apoc_forest.ForestRunner.run
+
+        def counting_predict(self, *a, **kw):
+            count[0] += 1
+            return real_predict(self, *a, **kw)
+
+        def counting_run(self, *a, **kw):
+            count[0] += 1
+            return real_run(self, *a, **kw)
+
+        apoc.PixelClassifier.predict, apoc_forest.ForestRunner.run = counting_predict, counting_run
+        try:
+            t0 = time.perf_counter()
+            apoc_segment.run_apoc_segmentation(out, md, "", per_ct_strategies=strategies, classifier_mode=mode)
+            elapsed = time.perf_counter() - t0
+        finally:
+            apoc.PixelClassifier.predict, apoc_forest.ForestRunner.run = real_predict, real_run
+        passes[mode] = count[0]
+        return elapsed
+
+    run("separate")  # warm-up
+    sep_s = min(run("separate") for _ in range(REPEATS))
+    run("shared")  # warm-up (kernel build of the shared forest)
+    shared_s = min(run("shared") for _ in range(REPEATS))
+    outs = read_outputs(root / "apply_mode_shared", samples)
+    assert all(outs[f"{sn}_{ct}_segments.zarr"].max() > 0 for sn in samples for ct in strategies)
+    frames = N_SAMPLES * APPLY_T
+    assert passes == {"separate": 2 * frames, "shared": frames}
+    ROWS.append(_row(f"Batch apply: 2 classifiers vs 1 shared ({N_SAMPLES} × {APPLY_T} timepoints)",
+                     sep_s, shared_s, passes["separate"], passes["shared"], unit="forest passes"))
+
+
 def test_print_table(capsys):
     """Print the speed table (run last)."""
     if not ROWS:
@@ -266,13 +381,13 @@ def test_print_table(capsys):
         f"labels on {len(PAINTED)}",
         f"tcell ch0+1, organoid ch1+2, {len(FEATURES.split())} features per channel, "
         f"forests depth {DEPTH} × {TREES} trees",
-        f"{'':58s} {'old s':>8s} {'new s':>8s} {'speed-up':>9s} {'feature images old → new':>26s}",
+        f"{'':66s} {'old s':>8s} {'new s':>8s} {'speed-up':>9s}   {'count old → new'}",
     ]
     for r in ROWS:
         speed = r["old_s"] / r["new_s"] if r["new_s"] > 0 else float("inf")
         lines.append(
-            f"{r['name']:58s} {r['old_s']:8.2f} {r['new_s']:8.2f} {speed:8.2f}× "
-            f"{r['old_n']:>12d} → {r['new_n']:<11d}"
+            f"{r['name']:66s} {r['old_s']:8.2f} {r['new_s']:8.2f} {speed:8.2f}×   "
+            f"{r['old_n']:>6d} → {r['new_n']:<6d} {r['unit']}"
         )
     with capsys.disabled():
         print("\n".join(lines))

@@ -6576,8 +6576,7 @@ class APOCWidget(QWidget):
         tw._main_layout.addLayout(ct_tp_row)
         tw._main_layout.addWidget(ct_tp_range_row_widget)
 
-        first_ct = tw._tab_cell_types[0] if tw._tab_cell_types else "?"
-        self._global_run_instance_btn = QPushButton(f"▶ Run {first_ct.capitalize()} Segmentation")
+        self._global_run_instance_btn = QPushButton(self._global_run_btn_text(tw._current_ct()))
         self._global_run_instance_btn.setStyleSheet(
             "background-color:#1976D2; color:white; font-weight:bold; padding:6px 12px;"
         )
@@ -6668,11 +6667,27 @@ class APOCWidget(QWidget):
 
     def _finish_training_import(self, path, payload):
         """GUI-thread half of the import: dialogs, then apply to the training widget."""
+        from behav3d.preprocessing.segmentation.apoc_train import SHARED_CLASSIFIER
+
         meta, data_by_celltype, imported_cts = payload
         if meta is None:
             QMessageBox.critical(self, "Import Error", f"Could not read training metadata from:\n{path}")
             return
-        missing = [ct for ct in imported_cts if ct not in data_by_celltype]
+        mode_names = {"separate": "one classifier per cell type", "shared": "one shared classifier"}
+        imported_mode = meta.get("classifier_mode") or "separate"
+        current_mode = self._apoc_classifier_mode()
+        if imported_mode != current_mode:
+            QMessageBox.warning(
+                self, "Import Error",
+                f"This training data was made for {mode_names.get(imported_mode, imported_mode)}, "
+                f"but this experiment uses {mode_names[current_mode]}.\n\n"
+                "Switch the classifier mode above the training tabs and import again."
+            )
+            return
+        covered = set(data_by_celltype)
+        if current_mode == "shared" and SHARED_CLASSIFIER in covered:
+            covered |= set(meta.get("shared_segment_types") or [])
+        missing = [ct for ct in imported_cts if ct not in covered]
 
         if not data_by_celltype:
             QMessageBox.critical(
@@ -6697,6 +6712,9 @@ class APOCWidget(QWidget):
         cell_type_mapping = self._build_celltype_mapping(imported_cts, local_cts, meta)
         if cell_type_mapping is None:
             return  # user cancelled the remap dialog
+        if current_mode == "shared" and SHARED_CLASSIFIER in data_by_celltype:
+            # One row for the shared data; its labels follow the cell-type mapping above.
+            cell_type_mapping[SHARED_CLASSIFIER] = SHARED_CLASSIFIER
 
         # Check pixel size compatibility
         if not self._check_pixel_size_compatibility(meta):
@@ -6968,7 +6986,7 @@ class APOCWidget(QWidget):
             if meta.get("has_death"):
                 imported_cts.append("dead")
             data_by_celltype = {}
-            for ct in imported_cts:
+            for ct in imported_cts + ["shared"]:  # + a shared classifier's data, when trained
                 X, y = _load_training_data_for_celltype(source_td, ct)
                 if X is not None:
                     data_by_celltype[ct] = (X, y)
@@ -7094,6 +7112,9 @@ class APOCWidget(QWidget):
         if not expected_cts:
             return False, "No cell types detected from metadata. APOC needs at least one cell type to segment."
 
+        if self._apoc_classifier_mode() == "shared":
+            return self._apoc_shared_ready(pixel_class_outdir, expected_cts)
+
         existing = [
             ct for ct in expected_cts
             if self._apoc_classifier_path(pixel_class_outdir, ct).exists()
@@ -7118,6 +7139,29 @@ class APOCWidget(QWidget):
             )
         return True, ""
 
+    def _apoc_shared_ready(self, pixel_class_outdir, expected_cts):
+        """Queue check in shared mode: the shared classifier exists and covers every cell type."""
+        from behav3d.preprocessing.segmentation.apoc_header import segment_types
+        from behav3d.preprocessing.segmentation.apoc_segment import SHARED_CLASSIFIER_FILENAME
+
+        shared_path = Path(pixel_class_outdir) / SHARED_CLASSIFIER_FILENAME
+        cell_types = [ct for ct in expected_cts if ct != "dead"]
+        if not shared_path.exists():
+            return False, (
+                "No trained shared APOC classifier found in\n"
+                f"{pixel_class_outdir}\n\n"
+                "Train the shared classifier in the legend tab before queueing, or switch the "
+                "classifier mode back to one per cell type."
+            )
+        trained = segment_types(shared_path)
+        missing = [ct for ct in cell_types if ct not in trained]
+        if missing:
+            return False, (
+                f"The shared classifier does not include: {', '.join(missing)}.\n\n"
+                "Paint those cell types in 'User Provided Labels' and retrain the shared classifier."
+            )
+        return True, ""
+
     def get_queue_params(self) -> dict:
         """Snapshot current widget state for use by the processing queue."""
         strategy = self._current_global_strategy()
@@ -7132,6 +7176,7 @@ class APOCWidget(QWidget):
             "process_all": self.check_process_all.isChecked(),
             "t_start": self.spin_t_start.value(),
             "t_end": self.spin_t_end.value(),
+            "apoc_classifier_mode": self._apoc_classifier_mode(),
         }
         # Collect per-cell-type params from training widget tabs
         if self._training_widget is not None:
@@ -7342,9 +7387,23 @@ class APOCWidget(QWidget):
         except Exception as e:
             return False, str(e)
 
+    def _apoc_classifier_mode(self):
+        """``"shared"`` (one classifier for all cell types) or ``"separate"`` (one per cell type)."""
+        tw = self._training_widget
+        if tw is not None and callable(getattr(tw, "classifier_mode", None)):
+            return tw.classifier_mode()
+        apoc = (self.metadata_loader.behav3d_parameters or {}).get("apoc", {}) or {}
+        return "shared" if apoc.get("apoc_classifier_mode") == "shared" else "separate"
+
     def _apoc_classifier_path(self, pixel_class_outdir, ct):
+        """The classifier file a cell type is segmented with (in shared mode: the shared one)."""
+        from behav3d.preprocessing.segmentation.apoc_segment import SHARED_CLASSIFIER_FILENAME
+        from behav3d.preprocessing.segmentation.apoc_train import SHARED_CLASSIFIER
+
         if ct == "dead":
             return Path(pixel_class_outdir) / "PixelClassifier_Death.cl"
+        if ct == SHARED_CLASSIFIER or self._apoc_classifier_mode() == "shared":
+            return Path(pixel_class_outdir) / SHARED_CLASSIFIER_FILENAME
         return Path(pixel_class_outdir) / f"PixelClassifier_{ct.capitalize()}.cl"
 
     def _apoc_expected_cell_types(self, metadata):
@@ -7365,10 +7424,13 @@ class APOCWidget(QWidget):
     def _apoc_try_migrate_from_tab_config(self, pixel_class_outdir, ct):
         if self._training_widget is None:
             return False, "training widget unavailable"
-        if ct not in self._training_widget.tabs:
-            return False, f"no GUI tab config for '{ct}'"
+        tw = self._training_widget
+        # In shared mode the cell types' features come from the shared classifier's panel.
+        unit = tw._training_unit(ct) if callable(getattr(tw, "_training_unit", None)) else ct
+        if unit not in tw.tabs:
+            return False, f"no GUI tab config for '{unit}'"
 
-        cfg = self._training_widget.tabs[ct].get_config()
+        cfg = tw.tabs[unit].get_config()
         canonical_spec = self._apoc_normalize_feature_spec(cfg.get("feature_string", ""))
         ok, msg = self._apoc_rewrite_classifier_feature_spec(
             self._apoc_classifier_path(pixel_class_outdir, ct),
@@ -7392,10 +7454,12 @@ class APOCWidget(QWidget):
             wanted = {"dead" if str(c).lower() == "death" else str(c) for c in only_cell_types}
             expected = [ct for ct in expected if ct in wanted]
 
+        checked = set()  # in shared mode every cell type has the same file: check it once
         for ct in expected:
             clf_path = self._apoc_classifier_path(pixel_class_outdir, ct)
-            if not clf_path.exists():
+            if not clf_path.exists() or clf_path in checked:
                 continue
+            checked.add(clf_path)
 
             header_spec = self._apoc_read_classifier_header_value(
                 clf_path,
@@ -7427,10 +7491,13 @@ class APOCWidget(QWidget):
             return
         if refuse_if_busy(self, "starting segmentation", bg=self._bg):
             return
-        idx = tw.tab_widget.currentIndex()
-        ct = tw._tab_cell_types[idx] if idx < len(tw._tab_cell_types) else None
+        ct = tw._current_ct()
         if ct is None:
             return
+        from behav3d.preprocessing.segmentation.apoc_train import SHARED_CLASSIFIER
+        # The shared classifier's tab runs every cell type (one forest pass each timepoint).
+        run_cts = [c for c in tw.all_cell_types] if ct == SHARED_CLASSIFIER else [ct]
+        run_name = "All Cell Types" if ct == SHARED_CLASSIFIER else ct.capitalize()
 
         md = self.metadata_loader.metadata
         if md is None:
@@ -7441,23 +7508,23 @@ class APOCWidget(QWidget):
 
         # Per-sample status of this cell type's outputs (the dead cell type lives in
         # ``<sn>_mask_dead.zarr``; the scan knows the naming).
-        items = scan_segmentation_items(md, output_dir, [ct], include_mask=True)
+        items = scan_segmentation_items(md, output_dir, run_cts, include_mask=True)
         plan = None
         from behav3d.napari._overwrite_prompt import plan_needs_prompt, prompt_run_plan
         if plan_needs_prompt(items):
             choice, plan = prompt_run_plan(
-                self, f"Run {ct.capitalize()} Segmentation", items,
+                self, f"Run {run_name} Segmentation", items,
             )
             if choice == "cancel":
                 return
             if not plan.any_work():
-                self.log(f"{ct}: everything is already complete — nothing to do.")
+                self.log(f"{run_name}: everything is already complete — nothing to do.")
                 return
 
         # Run segmentation for this cell type only.  Use the background
         # path (``block=False``) so napari remains interactive.
         self._on_run_segmentation(
-            interactive=True, only_cell_types=[ct], block=False, plan=plan,
+            interactive=True, only_cell_types=run_cts, block=False, plan=plan,
         )
 
     def _update_global_run_btn_label(self, tab_index):
@@ -7466,8 +7533,15 @@ class APOCWidget(QWidget):
         btn = getattr(self, "_global_run_instance_btn", None)
         if tw is None or btn is None:
             return
-        ct = tw._tab_cell_types[tab_index] if tab_index < len(tw._tab_cell_types) else "?"
-        btn.setText(f"▶ Run {ct.capitalize()} Segmentation")
+        btn.setText(self._global_run_btn_text(tw._current_ct()))
+
+    @staticmethod
+    def _global_run_btn_text(ct):
+        from behav3d.preprocessing.segmentation.apoc_train import SHARED_CLASSIFIER
+
+        if ct == SHARED_CLASSIFIER:
+            return "▶ Run All Cell Types Segmentation"
+        return f"▶ Run {(ct or '?').capitalize()} Segmentation"
 
     # ── Helper: unify organoid settings ────────────────────────
     def _on_unify_organoids_changed(self, *_):
@@ -7493,8 +7567,7 @@ class APOCWidget(QWidget):
 
         # Determine source cell type
         if source_ct is None:
-            idx = tw.tab_widget.currentIndex()
-            source_ct = tw._tab_cell_types[idx] if idx < len(tw._tab_cell_types) else None
+            source_ct = tw._current_ct()
         if source_ct is None or source_ct not in self._organoid_types:
             return  # only sync when an organoid tab is the source
 
@@ -7661,9 +7734,15 @@ class APOCWidget(QWidget):
 
             per_ct_strategies = None
             from behav3d.preprocessing.segmentation.apoc_train import APOCTrainingWidget as _ATW
+            from behav3d.preprocessing.segmentation.apoc_train import SHARED_CLASSIFIER as _SHARED_TAB
+            classifier_mode = self._apoc_classifier_mode()
+            if classifier_mode == "shared":
+                self.log("  Classifier mode: one shared classifier for all cell types.")
             if strategy == _ATW.ADVANCED_STRATEGY and self._training_widget is not None:
                 per_ct_strategies = {}
                 for ct, tab in self._training_widget.tabs.items():
+                    if ct == _SHARED_TAB:
+                        continue  # not a cell type: the shared classifier's settings panel
                     per_tab_combo = getattr(tab, "_per_tab_strategy_combo", None)
                     per_ct_strategies[ct] = (
                         per_tab_combo.currentText() if per_tab_combo is not None
@@ -7693,6 +7772,7 @@ class APOCWidget(QWidget):
                     apoc_strategy=strategy,
                     per_ct_strategies=per_ct_strategies,
                     only_cell_types=only_cell_types,
+                    classifier_mode=classifier_mode,
                 )
                 # Multicolor overlap cleanup and the metadata CSV write are file
                 # I/O over every sample: keep them on this (worker) thread.

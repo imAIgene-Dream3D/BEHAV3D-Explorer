@@ -20,7 +20,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 KEY_SEGMENT_TYPES = "segment_types"
 KEY_POSTPROCESSING = "postprocessing"
@@ -131,6 +131,31 @@ def settings_values(cell_type: str, strategy: str, cfg: Mapping[str, object]) ->
     }
 
 
+def shared_settings_values(types: Sequence[Tuple[str, str, Mapping[str, object]]]) -> Dict[str, str]:
+    """Header values of a shared classifier: ``types`` = ``[(cell type, strategy, cfg), …]`` in label
+    order (the first is label 2, the next 3, …)."""
+    post = {str(ct): postprocessing_for(strategy, cfg) for ct, strategy, cfg in types}
+    return {
+        KEY_SEGMENT_TYPES: "|".join(str(ct).replace("|", "/") for ct, _s, _c in types),
+        KEY_POSTPROCESSING: json.dumps(post, sort_keys=True, separators=(",", ":")),
+        KEY_CREATED_BY: CREATED_BY,
+    }
+
+
+def segment_types(path_or_header) -> List[str]:
+    """The segment types a classifier file classifies, in label order (label 2, 3, …); empty when unknown."""
+    header = path_or_header if isinstance(path_or_header, Mapping) else read_header(path_or_header)
+    return [t.strip() for t in str(header.get(KEY_SEGMENT_TYPES, "")).split("|") if t.strip()]
+
+
+def _postprocessing_dict(header: Mapping[str, str]) -> Dict[str, object]:
+    try:
+        value = json.loads(header.get(KEY_POSTPROCESSING) or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def read_postprocessing(path_or_header, cell_type: str) -> Optional[Dict[str, object]]:
     """The saved strategy/post-processing of ``cell_type``, or None.
 
@@ -158,8 +183,20 @@ def write_settings_if_changed(path, cell_type: str, strategy: str, cfg: Mapping[
     path = Path(path)
     if not path.exists():
         return False
-    values = settings_values(cell_type, strategy, cfg)
     header = read_header(path)
+    types = segment_types(header)
+    if len(types) > 1:
+        # A shared classifier: replace only this cell type's entry, keep the others.
+        if str(cell_type) not in types:
+            return False
+        post = _postprocessing_dict(header)
+        post[str(cell_type)] = postprocessing_for(strategy, cfg)
+        values = {
+            KEY_POSTPROCESSING: json.dumps(post, sort_keys=True, separators=(",", ":")),
+            KEY_CREATED_BY: CREATED_BY,
+        }
+    else:
+        values = settings_values(cell_type, strategy, cfg)
     if all(header.get(k) == v for k, v in values.items()):
         return False
     write_header(path, values)
