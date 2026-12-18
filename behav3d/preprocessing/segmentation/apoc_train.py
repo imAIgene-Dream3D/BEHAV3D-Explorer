@@ -367,55 +367,13 @@ def _read_classifier_channel_metadata(opencl_path):
 
 
 def _upsert_classifier_header_values(opencl_path, values):
-    """Insert or replace metadata lines inside the header comment of a .cl file."""
+    """Insert or replace metadata lines inside the header comment of a .cl file (atomically)."""
+    from behav3d.preprocessing.segmentation.apoc_header import write_header
+
     path = Path(opencl_path)
     if not path.exists() or not values:
         return
-
-    content = path.read_text()
-    newline = "\r\n" if "\r\n" in content else "\n"
-    lines = content.splitlines(keepends=True)
-
-    header_end = None
-    for idx, line in enumerate(lines[:80]):
-        if line.strip() == "*/":
-            header_end = idx
-            break
-
-    if header_end is None:
-        header_lines = ["/*" + newline]
-        for key, value in values.items():
-            header_lines.append(f"{key} = {value}{newline}")
-        header_lines.append("*/" + newline)
-        path.write_text("".join(header_lines) + content)
-        return
-
-    new_lines = []
-    replaced = set()
-    for idx, line in enumerate(lines):
-        if idx < header_end:
-            stripped = line.strip()
-            replaced_line = False
-            for key, value in values.items():
-                prefix = f"{key} = "
-                if stripped.startswith(prefix):
-                    new_lines.append(f"{key} = {value}{newline}")
-                    replaced.add(key)
-                    replaced_line = True
-                    break
-            if replaced_line:
-                continue
-
-        if idx == header_end:
-            for key, value in values.items():
-                if key not in replaced:
-                    new_lines.append(f"{key} = {value}{newline}")
-            new_lines.append(line)
-            continue
-
-        new_lines.append(line)
-
-    path.write_text("".join(new_lines))
+    write_header(path, values)
 
 
 def _write_classifier_channel_metadata(opencl_path, channel_names):
@@ -541,6 +499,15 @@ def _load_classifier_restore_config(pixel_class_outdir, cell_type):
     channel_meta = _read_classifier_channel_metadata(clf_path)
     if channel_meta["channel_names"]:
         cfg["channels"] = channel_meta["channel_names"]
+
+    # Post-processing saved with the classifier. The tab only uses these for
+    # values its saved (YAML) config does not have: see CellTypeTab.__init__.
+    from behav3d.preprocessing.segmentation.apoc_header import POST_KEYS, read_postprocessing
+
+    saved_post = read_postprocessing(clf_path, cell_type) or {}
+    for key in POST_KEYS:
+        if saved_post.get(key) is not None:
+            cfg[key] = saved_post[key]
 
     return cfg
 
@@ -927,6 +894,20 @@ def _load_training_metadata(path_to_zip_yml_or_dir):
         return None
 
 
+def _merge_previous_training_counts(meta, previous):
+    """Keep the pixel counts of cell types not retrained this time from the previous metadata."""
+    if not previous:
+        return meta
+    td = meta.setdefault("training_data", {})
+    for ct, counts in (previous.get("training_data") or {}).items():
+        td.setdefault(ct, counts)
+    prov = meta.setdefault("provenance", {})
+    new_counts = prov.setdefault("new_pixel_counts", {})
+    for ct, n in ((previous.get("provenance") or {}).get("new_pixel_counts") or {}).items():
+        new_counts.setdefault(ct, n)
+    return meta
+
+
 def _load_training_bundle(zip_path):
     """Load a training bundle zip; returns (metadata_dict, {cell_type: (X, y)}).
 
@@ -1080,7 +1061,16 @@ class CellTypeTab(QWidget):
         saved_cfg = _extract_cell_type_config(initial_params, cell_type)
         trained_cfg = _load_classifier_restore_config(pixel_class_outdir, cell_type)
         cfg = dict(saved_cfg)
-        cfg.update({key: value for key, value in trained_cfg.items() if key != "grid_sigmas"})
+        # The classifier file is the truth for features, channels and forest
+        # settings; for post-processing the saved (YAML) config wins and the
+        # file only fills in values it does not have.
+        from behav3d.preprocessing.segmentation.apoc_header import POST_KEYS, fill_missing
+
+        cfg.update({
+            key: value for key, value in trained_cfg.items()
+            if key != "grid_sigmas" and key not in POST_KEYS
+        })
+        cfg = fill_missing(cfg, {k: trained_cfg[k] for k in POST_KEYS if k in trained_cfg})
         cfg["grid_sigmas"] = (
             saved_cfg.get("grid_sigmas")
             or trained_cfg.get("grid_sigmas")
@@ -2251,6 +2241,11 @@ class APOCTrainingWidget(QWidget):
         self._imported_metadata: dict = {}
         self._cell_type_mapping: dict = {}
         self._imported_metadata_path: str = ""
+        # Content hash of imported X/y per local cell type (part of the training signature).
+        self._imported_hashes: dict = {}
+        # Optional ``(unchanged_cell_types, single) -> "all" | "changed" | None``
+        # answering the "no changes since last training" question without a dialog.
+        self.on_unchanged = None
 
         if instance_controls_mode not in ("docked", "inline"):
             raise ValueError(
@@ -2328,6 +2323,7 @@ class APOCTrainingWidget(QWidget):
         self._imported_metadata = dict(imported_metadata)
         self._cell_type_mapping = dict(cell_type_mapping)
         self._imported_training_data = {}
+        self._imported_hashes = {}
         self._imported_metadata_path = str(source_path)
 
         features_info = imported_metadata.get("features", {})
@@ -2340,6 +2336,12 @@ class APOCTrainingWidget(QWidget):
                     imp_X.astype(np.float32),
                     imp_y.astype(np.int32),
                 )
+                import hashlib
+                digest = hashlib.blake2b(digest_size=16)
+                for arr in self._imported_training_data[local_ct]:
+                    digest.update(repr((arr.dtype.str, arr.shape)).encode())
+                    digest.update(np.ascontiguousarray(arr).data)
+                self._imported_hashes[local_ct] = digest.hexdigest()
             if local_ct in self.tabs:
                 ct_features = features_info.get(imp_ct, {})
                 feature_string = ct_features.get("feature_string", "")
@@ -2359,6 +2361,7 @@ class APOCTrainingWidget(QWidget):
     def clear_import(self):
         """Remove imported training data and unlock all feature controls."""
         self._imported_training_data = {}
+        self._imported_hashes = {}
         self._imported_metadata = {}
         self._cell_type_mapping = {}
         self._imported_metadata_path = ""
@@ -2850,59 +2853,6 @@ class APOCTrainingWidget(QWidget):
         tab = self.tabs[ct]
         return [cb.text() for cb in tab.channel_checkboxes if cb.isChecked()]
 
-    def _normalize_feature_string(self, feature_string):
-        feature_string = str(feature_string or "").replace(",", " ").replace("\t", " ").strip()
-        while "  " in feature_string:
-            feature_string = feature_string.replace("  ", " ")
-        return feature_string
-
-    def _feature_tokens(self, feature_string):
-        normalized = self._normalize_feature_string(feature_string)
-        return [tok for tok in normalized.split(" ") if tok]
-
-    def _format_feature_token_name(self, token):
-        """Convert an APOC feature token into a readable stable name."""
-        token = str(token or "").strip()
-        if not token:
-            return ""
-        if token.lower() == "original":
-            return "original"
-        if "=" not in token:
-            return token.replace(" ", "_")
-        feature_name, sigma_text = token.split("=", 1)
-        sigma_text = sigma_text.strip()
-        return f"{feature_name.strip()}_sigma{sigma_text}"
-
-    def _expanded_feature_names(self, ct, feature_string):
-        """Return one readable feature name per cached feature plane."""
-        channel_names = self._get_selected_channel_names(ct)
-        feature_tokens = self._feature_tokens(feature_string)
-        expanded = []
-        for channel_idx, _channel_name in enumerate(channel_names):
-            for token in feature_tokens:
-                feature_name = self._format_feature_token_name(token)
-                if feature_name:
-                    expanded.append(f"{feature_name}_channel{channel_idx}")
-        return expanded
-
-    def _generate_feature_list_for_timepoint(self, images, feature_string, t_idx=0, *, push_to_device=False):
-        """Generate APOC features for one timepoint without caching them on disk."""
-        import apoc
-
-        feature_tokens = self._feature_tokens(feature_string)
-        if not feature_tokens:
-            raise RuntimeError("No APOC features selected. Choose at least one feature before training.")
-
-        features = []
-        for img in images:
-            img_t = np.asarray(img[t_idx]) if getattr(img, "ndim", 0) == 4 else np.asarray(img)
-            generated = apoc.generate_feature_stack(img_t, feature_string)
-            if push_to_device:
-                features.extend(generated)
-            else:
-                features.extend(np.asarray(feat) for feat in generated)
-        return features
-
     def _set_labels_layer(self, name, data, visible=True, opacity=0.8):
         """Create or update a Napari labels layer."""
         if name in [layer.name for layer in self.viewer.layers]:
@@ -2934,15 +2884,38 @@ class APOCTrainingWidget(QWidget):
             shutil.rmtree(path)
         save_as_zarr(data, path)
 
-    def _predict_classifier_outputs(self, ct, clf=None):
-        """Predict raw labels and probability maps for the selected tab images."""
-        import apoc
-        from behav3d.preprocessing.segmentation.apoc_segment import _get_probability_classifier
+    def _classifier_input_images(self, ct, opencl_path):
+        """Image layers a trained classifier reads, in training order (from its header; else the tab's)."""
+        meta = (
+            _read_classifier_channel_metadata(opencl_path)
+            if opencl_path and Path(opencl_path).exists()
+            else {"channel_names": [], "channel_indices": []}
+        )
+        names = set(meta["channel_names"])
+        indices = set(meta["channel_indices"])
+        if names or indices:
+            layers = [
+                layer for layer in self.tabs[ct]._eligible_channel_layers()
+                if CellTypeTab._layer_is_selected(layer.name, names, indices)
+            ]
+            if layers:
+                return [layer.data for layer in layers]
+        return self._get_images_for_tab(ct)
 
-        images = self._get_images_for_tab(ct)
-        if not images:
-            raise RuntimeError(f"No image layers selected for '{ct}'.")
-        feature_string = self.tabs[ct].get_config()["feature_string"]
+    def _predict_classifier_outputs(self, ct, clf=None):
+        """Predict raw labels and probability maps on the example images.
+
+        The inputs (channels and features) come from the classifier file, so the
+        preview matches what the classifier was trained on even after the tab's
+        settings were changed without retraining.
+        """
+        import apoc
+        from behav3d.preprocessing.segmentation.apoc_features import (
+            PredictionJob,
+            predict_multi,
+            usable_feature_string,
+        )
+        from behav3d.preprocessing.segmentation.apoc_segment import _get_probability_classifier
 
         if clf is None:
             clf_path = self.tabs[ct]._get_clf_path()
@@ -2950,31 +2923,17 @@ class APOCTrainingWidget(QWidget):
                 raise FileNotFoundError(f"No trained classifier found for '{ct}'.")
             clf = apoc.ObjectSegmenter(opencl_filename=str(clf_path))
 
-        prob_clf = _get_probability_classifier(clf)
-        if getattr(images[0], "ndim", 0) == 4:
-            results = []
-            prob_results = []
-            for t in range(images[0].shape[0]):
-                feats_t = self._generate_feature_list_for_timepoint(
-                    images,
-                    feature_string,
-                    t,
-                    push_to_device=True,
-                )
-                results.append(np.asarray(clf.predict(features=feats_t)).astype(np.int16))
-                prob_results.append(np.asarray(prob_clf.predict(features=feats_t)).astype(np.float32))
-            return np.stack(results, axis=0), np.stack(prob_results, axis=0)
+        images = self._classifier_input_images(ct, getattr(clf, "opencl_file", None))
+        if not images:
+            raise RuntimeError(f"No image layers selected for '{ct}'.")
+        feature_string = getattr(clf, "feature_specification", None)
+        if not usable_feature_string(feature_string):
+            feature_string = self.tabs[ct].get_config()["feature_string"]
 
-        features = self._generate_feature_list_for_timepoint(
-            images,
-            feature_string,
-            0,
-            push_to_device=True,
-        )
-        return (
-            np.asarray(clf.predict(features=features)).astype(np.int16),
-            np.asarray(prob_clf.predict(features=features)).astype(np.float32),
-        )
+        channel_images = dict(enumerate(images))
+        job = PredictionJob(ct, clf, list(channel_images), feature_string,
+                            prob_clf=_get_probability_classifier(clf))
+        return predict_multi(channel_images, [job], log=self._log)[ct]
 
     def _update_prediction_layers(self, ct, segments_result, prob_result):
         """Push classifier preview outputs into Napari layers."""
@@ -3095,6 +3054,7 @@ class APOCTrainingWidget(QWidget):
                 self._save_preview_array(prob_path, prob_prediction)
 
             self.status_label.setText(f"✅ Instance preview updated for {ct}")
+            self._write_classifier_settings(ct)
         except Exception as exc:
             self.status_label.setText(f"❌ Instance preview failed for {ct}: {exc}")
         finally:
@@ -3170,16 +3130,122 @@ class APOCTrainingWidget(QWidget):
             self._bg, items, log, buttons=[self.save_labels_btn], viewer=self.viewer,
         )
 
+    # ------------------------------------------------------------------
+    # Skip-unchanged retrain
+    # ------------------------------------------------------------------
+
+    def _training_signature(self, ct, annotation, channel_keys, channel_images, cfg, clf_path):
+        """Hash of everything a training of ``ct`` depends on.
+
+        Labels (only the painted timepoints, as indices + values, so a dtype
+        change after save/restore does not count), the input images at those
+        timepoints (regenerated example images do count), the channels, the
+        features, the forest settings, imported training data and the
+        classifier file name. Equal signatures mean retraining would give the
+        same classifier (the forest uses a fixed random state).
+        """
+        import hashlib
+        from behav3d.preprocessing.segmentation.apoc_features import feature_tokens, painted_timepoints
+
+        h = hashlib.blake2b(digest_size=16)
+
+        def _upd(*parts):
+            for part in parts:
+                h.update(repr(part).encode("utf-8"))
+                h.update(b"\0")
+
+        ann = np.asarray(annotation)
+        painted = painted_timepoints(ann)
+        _upd("apoc-training-signature-v1", Path(clf_path).name, tuple(ann.shape), painted)
+        for t in painted:
+            flat = np.ravel(ann[t] if ann.ndim == 4 else ann)
+            idx = np.flatnonzero(flat)
+            h.update(idx.astype(np.int64).tobytes())
+            h.update(flat[idx].astype(np.int64).tobytes())
+        _upd(list(channel_keys))
+        for name in channel_keys:
+            img = channel_images[name]
+            _upd(name, str(img.dtype), tuple(img.shape))
+            for t in painted:
+                frame = np.ascontiguousarray(img[t] if img.ndim == 4 else img)
+                h.update(frame.data)
+        _upd(feature_tokens(cfg["feature_string"]), int(cfg["max_depth"]), int(cfg["num_ensembles"]))
+        _upd(self._imported_hashes.get(ct))
+        return h.hexdigest()
+
+    def _confirm_retrain_unchanged(self, unchanged, single):
+        """Ask what to do with classifiers whose training inputs did not change.
+
+        Returns ``"all"`` (retrain them anyway), ``"changed"`` (keep them, only
+        refresh their preview) or ``None`` (cancel the training). Set
+        ``self.on_unchanged`` to a callable ``(unchanged, single) -> answer`` to
+        answer without a dialog (tests, scripted use).
+        """
+        if callable(self.on_unchanged):
+            return self.on_unchanged(list(unchanged), bool(single))
+
+        names = ", ".join(ct.capitalize() for ct in unchanged)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("No changes since last training")
+        if single:
+            box.setText(f"{names} has no changes since its last training.\n\nRetrain anyway?")
+            keep_text = "Only refresh preview"
+        else:
+            box.setText(
+                f"These classifiers have no changes since their last training: {names}.\n\n"
+                "Retrain them anyway?"
+            )
+            keep_text = "Skip unchanged"
+        retrain_btn = box.addButton("Retrain anyway", QMessageBox.ActionRole)
+        keep_btn = box.addButton(keep_text, QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(keep_btn)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked is retrain_btn:
+            return "all"
+        if clicked is keep_btn:
+            return "changed"
+        return None
+
+    def _settings_strategy(self, ct):
+        """Strategy stored with a classifier (the dead mask is always used directly)."""
+        if ct == "dead":
+            return "APOC (Direct Instance Segmentation)"
+        return self._resolve_strategy(ct)
+
+    def _write_classifier_settings(self, ct):
+        """Store the tab's current strategy and post-processing in its classifier file (when changed)."""
+        from behav3d.preprocessing.segmentation.apoc_header import write_settings_if_changed
+
+        if self._bg.is_running() or ct not in self.tabs:
+            return
+        clf_path = _classifier_path(self.pixel_class_outdir, ct)
+        if clf_path is None or not clf_path.exists():
+            return
+        try:
+            if write_settings_if_changed(clf_path, ct, self._settings_strategy(ct), self.tabs[ct].get_config()):
+                self._log(f"  Saved {ct} post-processing settings in {clf_path.name}")
+        except Exception as exc:
+            self._log(f"  ⚠️ Could not save {ct} settings in {clf_path.name}: {exc}")
+
+    # ------------------------------------------------------------------
+    # Training
+    # ------------------------------------------------------------------
+
     def _run_training_bg(self, cell_types_to_train):
-        """Background-threaded version of :meth:`_run_training`.
+        """Train APOC classifiers in the background.
 
         Phase 1 (Qt thread): read viewer layers & widget values into plain
-        NumPy arrays and APOC config dicts.
-        Phase 2 (worker thread): fit classifiers, run predictions.
+        NumPy arrays and APOC config dicts; ask before retraining classifiers
+        whose inputs did not change.
+        Phase 2 (worker thread): compute the features of the labelled
+        timepoints once for all classifiers, fit, predict the previews.
         Phase 3 (Qt thread, via on_done): write result arrays to viewer layers,
         persist params, update status label.
         """
-        import apoc
+        from behav3d.preprocessing.segmentation.apoc_header import KEY_TRAINING_SIGNATURE, read_header
 
         if self._bg.is_running():
             self._log("⚠️ Training is already in progress.")
@@ -3187,28 +3253,27 @@ class APOCTrainingWidget(QWidget):
 
         cell_types_to_train = list(cell_types_to_train)
 
-        # ── Phase 1 (Qt thread): emit signal + gather all data ────────────
-        try:
-            self.training_started.emit(cell_types_to_train)
-        except Exception:
-            pass
-
-        # Copy the label layers now (GUI thread); the worker writes them first
-        # thing, so the raw labels are on disk before any training starts.
-        label_snapshot = self.snapshot_user_labels()
-
-        # Collect per-cell-type config, images, and annotation arrays.
+        # ── Phase 1a (Qt thread): gather all data; nothing emitted or written yet ──
+        # Channel images are shared between cell types (keyed by layer name), so a
+        # channel two classifiers both read is loaded once and its feature images
+        # are computed once per timepoint.
         ct_inputs = {}
+        channel_images = {}
         for ct in cell_types_to_train:
             tab = self.tabs[ct]
             cfg = tab.get_config()
             feature_string = cfg["feature_string"]
 
             # Images: convert to numpy so the worker never touches viewer layers.
-            images_np = [
-                np.asarray(img) for img in self._get_images_for_tab(ct)
-            ]
-            if not images_np:
+            channel_keys = []
+            for name in self._get_selected_channel_names(ct):
+                if name not in channel_images:
+                    try:
+                        channel_images[name] = np.asarray(self.viewer.layers[name].data)
+                    except KeyError:
+                        continue
+                channel_keys.append(name)
+            if not channel_keys:
                 self._log(f"  ⚠️ No image layers selected for '{ct}' — skipping.")
                 continue
 
@@ -3246,23 +3311,25 @@ class APOCTrainingWidget(QWidget):
             if hasattr(tab, "peak_min_ratio_spin") and tab.peak_min_ratio_spin is not None:
                 tab_params["peak_min_ratio"] = float(tab.peak_min_ratio_spin.value())
 
-            if ct == "dead":
-                clf_name = "PixelClassifier_Death.cl"
-            else:
-                clf_name = f"PixelClassifier_{ct.capitalize()}.cl"
-            clf_path = str(Path(self.pixel_class_outdir, clf_name))
+            clf_path = str(_classifier_path(self.pixel_class_outdir, ct))
 
             ct_inputs[ct] = {
                 "cfg": cfg,
                 "feature_string": feature_string,
-                "images_np": images_np,
+                "channel_keys": channel_keys,
                 "annotation": annotation,
                 "clf_path": clf_path,
                 "strategy": strategy,
+                "settings_strategy": self._settings_strategy(ct),
                 "tab_params": tab_params,
+                "fit": True,
             }
 
         if not ct_inputs:
+            try:
+                self.training_started.emit(cell_types_to_train)
+            except Exception:
+                pass
             self._log("⚠️ No cell types with valid data to train.")
             # Nothing will train, but the labels the user painted are still saved.
             self.save_user_labels_async(log=self._log)
@@ -3271,6 +3338,42 @@ class APOCTrainingWidget(QWidget):
             except Exception:
                 pass
             return
+
+        # ── Phase 1b (Qt thread): classifiers whose inputs did not change ──────
+        unchanged = []
+        for ct, inp in ct_inputs.items():
+            inp["signature"] = self._training_signature(
+                ct, inp["annotation"], inp["channel_keys"], channel_images, inp["cfg"], inp["clf_path"]
+            )
+            if (
+                Path(inp["clf_path"]).exists()
+                and read_header(inp["clf_path"]).get(KEY_TRAINING_SIGNATURE) == inp["signature"]
+            ):
+                unchanged.append(ct)
+        if unchanged:
+            choice = self._confirm_retrain_unchanged(unchanged, single=len(cell_types_to_train) == 1)
+            if choice is None:
+                self._log("Training cancelled.")
+                self.status_label.setText("Training cancelled.")
+                self.save_user_labels_async(log=self._log)
+                return
+            if choice == "changed":
+                for ct in unchanged:
+                    ct_inputs[ct]["fit"] = False
+                self._log(f"  No changes since last training, not retrained: {', '.join(unchanged)}")
+
+        fit_cts = [ct for ct, inp in ct_inputs.items() if inp["fit"]]
+        skipped_cts = [ct for ct, inp in ct_inputs.items() if not inp["fit"]]
+
+        # ── Phase 1c (Qt thread): start ────────────────────────────────────────
+        try:
+            self.training_started.emit(cell_types_to_train)
+        except Exception:
+            pass
+
+        # Copy the label layers now (GUI thread); the worker writes them first
+        # thing, so the raw labels are on disk before any training starts.
+        label_snapshot = self.snapshot_user_labels()
 
         pixel_class_outdir = Path(self.pixel_class_outdir)
         safe_log = ThreadSafeLogger(self._log)
@@ -3283,6 +3386,15 @@ class APOCTrainingWidget(QWidget):
             import apoc as _apoc
             from sklearn.ensemble import RandomForestClassifier
             from behav3d.napari._training_data import write_label_snapshot
+            from behav3d.preprocessing.segmentation.apoc_features import (
+                PredictionJob,
+                TrainingJob,
+                predict_multi,
+                sharing_summary,
+                training_pixels_multi,
+            )
+            from behav3d.preprocessing.segmentation.apoc_header import settings_values, write_header
+            from behav3d.preprocessing.segmentation.apoc_segment import _get_probability_classifier
 
             if label_snapshot:
                 if progress_cb:
@@ -3290,170 +3402,195 @@ class APOCTrainingWidget(QWidget):
                 safe_log("Auto-saving user labels before training…")
                 write_label_snapshot(label_snapshot, safe_log)
 
-            cts = list(ct_inputs.keys())
-            n = len(cts)
-            results = {}  # ct -> {"display_segments", "prob_result"}
+            classifiers = {}  # ct -> ObjectSegmenter (fitted now, or the unchanged saved one)
+            fitted = []
 
-            for i, ct in enumerate(cts):
-                if progress_cb:
-                    progress_cb(i, n, f"Training {ct}…")
-                safe_log(f"  Training {ct}…")
-
-                inp = ct_inputs[ct]
-                cfg            = inp["cfg"]
-                feature_string = inp["feature_string"]
-                images_np      = inp["images_np"]
-                annotation     = inp["annotation"]
-                clf_path       = inp["clf_path"]
-                strategy       = inp["strategy"]
-                tab_params     = inp["tab_params"]
-                max_depth      = cfg["max_depth"]
-                num_ensembles  = cfg["num_ensembles"]
-
-                # Erase existing classifier
-                if Path(clf_path).exists():
-                    _apoc.erase_classifier(clf_path)
-
-                clf = _apoc.ObjectSegmenter(
-                    opencl_filename=clf_path,
-                    max_depth=max_depth,
-                    num_ensembles=num_ensembles,
-                    positive_class_identifier=2,
+            # 1. Labelled pixels of every classifier to fit, at once: only
+            #    labelled timepoints are featurised, and a (channel, feature)
+            #    image several classifiers use is computed once.
+            if fit_cts:
+                safe_log(f"  Computing training features for: {', '.join(fit_cts)}…")
+                train_stats = {}
+                pixels = training_pixels_multi(
+                    channel_images,
+                    [
+                        TrainingJob(ct_inputs[ct]["annotation"], ct_inputs[ct]["channel_keys"],
+                                    ct_inputs[ct]["feature_string"])
+                        for ct in fit_cts
+                    ],
+                    stats=train_stats,
+                    progress_cb=progress_cb,
+                    log=safe_log,
                 )
+                safe_log(f"  {sharing_summary(train_stats, labelled=True)}")
 
-                # Build X/y arrays
-                X_parts, y_parts = [], []
-                gt_ndim = None
-                n_timepoints = annotation.shape[0] if annotation.ndim == 4 else 1
+                # 2. Fit and save one classifier per cell type.
+                for i, (ct, px) in enumerate(zip(fit_cts, pixels)):
+                    if progress_cb:
+                        progress_cb(i, len(fit_cts), f"Training {ct}…")
+                    safe_log(f"  Training {ct}…")
 
-                if annotation.ndim == 4:
-                    for t in range(n_timepoints):
-                        ann_t = annotation[t]
-                        if not np.any(ann_t):
-                            continue
-                        feats_t = self._generate_feature_list_for_timepoint(
-                            images_np, feature_string, t
+                    inp = ct_inputs[ct]
+                    cfg = inp["cfg"]
+                    clf_path = Path(inp["clf_path"])
+                    max_depth = cfg["max_depth"]
+                    num_ensembles = cfg["num_ensembles"]
+
+                    if px is None:
+                        safe_log(f"  ⚠️ No labeled pixels for '{ct}' — skipping.")
+                        continue
+                    X, y, gt_ndim = px
+
+                    # Track new-label pixel counts before import prepend
+                    new_pixel_counts[ct] = int(len(y))
+
+                    # Prepend imported training data when available for this type
+                    imp_pair = self._imported_training_data.get(ct)
+                    if imp_pair is not None:
+                        imp_X, imp_y = imp_pair
+                        safe_log(
+                            f"  {ct}: combining {len(imp_y)} imported + "
+                            f"{len(y)} new = {len(imp_y) + len(y)} total pixels"
                         )
-                        X_t, y_t = clf._to_np(feats_t, ann_t)
-                        if X_t.size == 0 or y_t.size == 0:
-                            continue
-                        X_parts.append(X_t)
-                        y_parts.append(y_t)
-                        gt_ndim = ann_t.ndim
-                else:
-                    feats_np = self._generate_feature_list_for_timepoint(
-                        images_np, feature_string, 0
+                        X = np.concatenate([imp_X, X], axis=0)
+                        y = np.concatenate([imp_y, y], axis=0)
+
+                    fitted_rf = RandomForestClassifier(
+                        max_depth=max_depth, n_estimators=num_ensembles, random_state=0
                     )
-                    X_t, y_t = clf._to_np(feats_np, annotation)
-                    if X_t.size > 0 and y_t.size > 0:
-                        X_parts.append(X_t)
-                        y_parts.append(y_t)
-                        gt_ndim = annotation.ndim
+                    fitted_rf.fit(X, y)
 
-                if not X_parts:
-                    safe_log(f"  ⚠️ No labeled pixels for '{ct}' — skipping.")
-                    continue
-
-                X = np.concatenate(X_parts, axis=0)
-                y = np.concatenate(y_parts, axis=0)
-
-                # Track new-label pixel counts before import prepend
-                new_pixel_counts[ct] = int(len(y))
-
-                # Prepend imported training data when available for this type
-                imp_pair = self._imported_training_data.get(ct)
-                if imp_pair is not None:
-                    imp_X, imp_y = imp_pair
-                    safe_log(
-                        f"  {ct}: combining {len(imp_y)} imported + "
-                        f"{len(y)} new = {len(imp_y) + len(y)} total pixels"
+                    # Write next to the classifier and move it over the old one at
+                    # the end: a failed save never leaves the cell type without a
+                    # classifier, and a running segmentation never reads half a file.
+                    tmp_path = clf_path.with_name(clf_path.name + ".training.tmp")
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                    clf = _apoc.ObjectSegmenter(
+                        opencl_filename=str(tmp_path),
+                        max_depth=max_depth,
+                        num_ensembles=num_ensembles,
+                        positive_class_identifier=2,
                     )
-                    X = np.concatenate([imp_X, X], axis=0)
-                    y = np.concatenate([imp_y, y], axis=0)
+                    clf.classifier              = fitted_rf
+                    clf._feature_importances   = fitted_rf.feature_importances_
+                    clf._X                     = X
+                    clf._y                     = y
+                    clf.num_features           = X.shape[1]
+                    clf.num_ground_truth_dimensions = gt_ndim
+                    clf.feature_specification  = inp["feature_string"]
+                    clf.to_opencl_file(str(tmp_path))
+                    _write_classifier_channel_metadata(str(tmp_path), cfg["channels"])
+                    header = settings_values(ct, inp["settings_strategy"], cfg)
+                    header[KEY_TRAINING_SIGNATURE] = inp["signature"]
+                    write_header(tmp_path, header)
+                    os.replace(tmp_path, clf_path)
+                    clf.opencl_file = str(clf_path)
+                    safe_log(f"  Saved classifier: {clf_path.name}")
 
-                fitted_rf = RandomForestClassifier(
-                    max_depth=max_depth, n_estimators=num_ensembles, random_state=0
-                )
-                fitted_rf.fit(X, y)
-                clf.classifier              = fitted_rf
-                clf._feature_importances   = fitted_rf.feature_importances_
-                clf._X                     = X
-                clf._y                     = y
-                clf.num_features           = X.shape[1]
-                clf.num_ground_truth_dimensions = gt_ndim
-                clf.feature_specification  = feature_string
-                clf.to_opencl_file(clf_path)
-                _write_classifier_channel_metadata(clf_path, cfg["channels"])
-                safe_log(f"  Saved classifier: {Path(clf_path).name}")
+                    # Save flattened training data (combined) for future import
+                    try:
+                        _save_training_data(pixel_class_outdir, ct, X, y)
+                        n_pos = int(np.sum(y == 2))
+                        n_neg = int(np.sum(y == 1))
+                        pixel_counts_by_ct[ct] = {
+                            "total":    len(y),
+                            "positive": n_pos,
+                            "negative": n_neg,
+                        }
+                    except Exception as _exc:
+                        safe_log(f"  ⚠️ Could not save training data for '{ct}': {_exc}")
 
-                # Save flattened training data (combined) for future import
+                    classifiers[ct] = clf
+                    fitted.append(ct)
+
+            for ct in skipped_cts:
+                classifiers[ct] = _apoc.ObjectSegmenter(opencl_filename=str(ct_inputs[ct]["clf_path"]))
+
+            # 3. Preview every classifier (also the unchanged ones, so their
+            #    preview uses the current post-processing) on all example
+            #    timepoints, sharing feature images between them. The
+            #    classifiers are saved: a failing preview only logs.
+            previews = {}
+            if classifiers:
+                safe_log(f"  Predicting {', '.join(classifiers)} on the example images…")
                 try:
-                    _save_training_data(pixel_class_outdir, ct, X, y)
-                    n_pos = int(np.sum(y == 2))
-                    n_neg = int(np.sum(y == 1))
-                    pixel_counts_by_ct[ct] = {
-                        "total":    len(y),
-                        "positive": n_pos,
-                        "negative": n_neg,
+                    pred_stats = {}
+                    predictions = predict_multi(
+                        channel_images,
+                        [
+                            PredictionJob(ct, clf, ct_inputs[ct]["channel_keys"],
+                                          ct_inputs[ct]["feature_string"],
+                                          prob_clf=_get_probability_classifier(clf))
+                            for ct, clf in classifiers.items()
+                        ],
+                        stats=pred_stats,
+                        progress_cb=progress_cb,
+                        log=safe_log,
+                    )
+                    safe_log(f"  Preview: {sharing_summary(pred_stats)}")
+                except Exception as exc:
+                    safe_log(f"  ⚠️ Preview failed (the classifiers are saved): {exc}")
+                    predictions = {}
+
+                # 4. Post-process and save previews per cell type.
+                for ct, (raw_prediction, prob_result) in predictions.items():
+                    strategy = ct_inputs[ct]["strategy"]
+                    tab_params = ct_inputs[ct]["tab_params"]
+                    try:
+                        # Build display segments using snapshotted tab params
+                        # (mirrors _build_display_segments but without touching Qt widgets).
+                        if ct == "dead" or strategy == "APOC (Direct Instance Segmentation)":
+                            display_segments = np.asarray(raw_prediction).astype(np.int16)
+                        elif strategy == "APOC Probability Map + Watershed":
+                            display_segments = _probability_array_to_segments(
+                                prob_result,
+                                mask_thr=tab_params.get("prob_mask_thr", 0.5),
+                                seed_thr=tab_params.get("prob_seed_thr", 0.5),
+                                opening_nr_pixels=tab_params.get("opening", 0),
+                                segment_size_min=tab_params.get("min_size", 10),
+                            )
+                        else:
+                            marker_strategy = (
+                                "peak"
+                                if strategy == "APOC Mask + Peak EDT/Watershed Resegmentation"
+                                else "threshold"
+                            )
+                            display_segments = _mask_array_to_segments(
+                                raw_prediction > 0,
+                                edt_thr=tab_params.get("edt_thr", 1.0),
+                                opening_nr_pixels=tab_params.get("opening", 0),
+                                segment_size_min=tab_params.get("min_size", 10),
+                                fill_holes=tab_params.get("fill_holes", True),
+                                marker_strategy=marker_strategy,
+                                peak_min_distance=tab_params.get("peak_min_dist"),
+                                peak_min_ratio=tab_params.get("peak_min_ratio", 0.35),
+                            )
+
+                        # Save preview arrays to disk (file I/O is fine in the worker).
+                        pred_path = _predicted_labels_path(pixel_class_outdir, ct)
+                        if pred_path is not None:
+                            self._save_preview_array(pred_path, display_segments)
+                        prob_path = _probability_map_path(pixel_class_outdir, ct)
+                        if prob_path is not None:
+                            self._save_preview_array(prob_path, prob_result)
+                    except Exception as exc:
+                        safe_log(f"  ⚠️ Preview post-processing failed for '{ct}': {exc}")
+                        continue
+
+                    previews[ct] = {
+                        "display_segments": display_segments,
+                        "prob_result": prob_result,
                     }
-                except Exception as _exc:
-                    safe_log(f"  ⚠️ Could not save training data for '{ct}': {_exc}")
 
-                # Predict (for visual confirmation in viewer).
-                if progress_cb:
-                    progress_cb(i, n, f"Predicting {ct}…")
-                raw_prediction, prob_result = self._predict_classifier_outputs(
-                    ct, clf=clf
-                )
-
-                # Build display segments using snapshotted tab params
-                # (mirrors _build_display_segments but without touching Qt widgets).
-                if ct == "dead" or strategy == "APOC (Direct Instance Segmentation)":
-                    display_segments = np.asarray(raw_prediction).astype(np.int16)
-                elif strategy == "APOC Probability Map + Watershed":
-                    display_segments = _probability_array_to_segments(
-                        prob_result,
-                        mask_thr=tab_params.get("prob_mask_thr", 0.5),
-                        seed_thr=tab_params.get("prob_seed_thr", 0.5),
-                        opening_nr_pixels=tab_params.get("opening", 0),
-                        segment_size_min=tab_params.get("min_size", 10),
-                    )
-                else:
-                    marker_strategy = (
-                        "peak"
-                        if strategy == "APOC Mask + Peak EDT/Watershed Resegmentation"
-                        else "threshold"
-                    )
-                    display_segments = _mask_array_to_segments(
-                        raw_prediction > 0,
-                        edt_thr=tab_params.get("edt_thr", 1.0),
-                        opening_nr_pixels=tab_params.get("opening", 0),
-                        segment_size_min=tab_params.get("min_size", 10),
-                        fill_holes=tab_params.get("fill_holes", True),
-                        marker_strategy=marker_strategy,
-                        peak_min_distance=tab_params.get("peak_min_dist"),
-                        peak_min_ratio=tab_params.get("peak_min_ratio", 0.35),
-                    )
-
-                # Save preview arrays to disk (file I/O is fine in the worker).
-                pred_path = _predicted_labels_path(pixel_class_outdir, ct)
-                if pred_path is not None:
-                    self._save_preview_array(pred_path, display_segments)
-                prob_path = _probability_map_path(pixel_class_outdir, ct)
-                if prob_path is not None:
-                    self._save_preview_array(prob_path, prob_result)
-
-                results[ct] = {
-                    "display_segments": display_segments,
-                    "prob_result": prob_result,
-                }
-
-            return results
+            return {"previews": previews, "fitted": fitted, "skipped": list(skipped_cts)}
 
         # ── Phase 3 (Qt thread, on_done): write results to viewer ─────────
-        def _on_done(results):
-            successes = list(results.keys())
-            for ct, r in results.items():
+        def _on_done(result):
+            previews = result["previews"]
+            fitted = result["fitted"]
+            skipped = result["skipped"]
+            for ct, r in previews.items():
                 self._update_prediction_layers(ct, r["display_segments"], r["prob_result"])
 
             # Auto-show statistics, but only once this callback has unwound.
@@ -3465,14 +3602,18 @@ class APOCTrainingWidget(QWidget):
             # queued ``finished`` handler — all while this frame is still on
             # the stack. Tearing the activity panel down underneath a user who
             # is clicking in it is how this crashes napari outright.
-            self._schedule_statistics(list(results.keys()))
+            self._schedule_statistics(list(fitted))
 
             elapsed_s   = time.time() - training_start
             elapsed_txt = f"{elapsed_s:.1f}s"
-            if successes:
-                self.status_label.setText(
-                    f"✅ Trained: {', '.join(successes)} ({elapsed_txt})"
-                )
+            parts = []
+            if skipped:
+                parts.append(f"Up to date: {', '.join(skipped)}")
+            if fitted:
+                parts.append(f"trained: {', '.join(fitted)}")
+            if parts:
+                summary = "; ".join(parts)
+                self.status_label.setText(f"✅ {summary[0].upper()}{summary[1:]} ({elapsed_txt})")
                 self._log(f"✅ Training finished in {elapsed_txt}")
             else:
                 self.status_label.setText(
@@ -3483,7 +3624,7 @@ class APOCTrainingWidget(QWidget):
             self._persist_params()
 
             # Save training metadata YAML when at least one cell type was trained
-            if successes:
+            if fitted:
                 try:
                     params_per_ct = {}
                     for ct in list(self.all_cell_types) + (["dead"] if self.has_death else []):
@@ -3515,13 +3656,16 @@ class APOCTrainingWidget(QWidget):
                         imported_counts=imported_counts if imported_counts else None,
                         new_counts=new_pixel_counts if new_pixel_counts else None,
                     )
+                    _merge_previous_training_counts(
+                        meta, _load_training_metadata(_training_bundle_path(self.pixel_class_outdir)),
+                    )
                     _save_training_metadata(self.pixel_class_outdir, meta)
                     self._log("📄 Training data bundle saved to PixelClassifier_TrainingData.zip")
                 except Exception as _exc:
                     self._log(f"  ⚠️ Could not save training metadata: {_exc}")
 
             try:
-                self.training_finished.emit(cell_types_to_train, successes)
+                self.training_finished.emit(cell_types_to_train, list(fitted))
             except Exception:
                 pass
 
@@ -3543,243 +3687,6 @@ class APOCTrainingWidget(QWidget):
             inject_progress=True,
             indeterminate=False,
         )
-
-    def _run_training(self, cell_types_to_train):
-        """Train (and apply) APOC classifiers for the given list of cell types."""
-        import apoc
-        training_start = time.time()
-
-        try:
-            self.training_started.emit(list(cell_types_to_train))
-        except Exception:
-            pass
-
-        # Auto-save labels before training
-        self._log("Auto-saving user labels before training...")
-        self.save_user_labels(log=self._log)
-
-        successes = []
-        pixel_counts_by_ct: dict = {}
-        new_pixel_counts: dict = {}
-        try:
-            for ct in cell_types_to_train:
-                tab = self.tabs[ct]
-                cfg = tab.get_config()
-                feature_string = cfg["feature_string"]
-                max_depth = cfg["max_depth"]
-                num_ensembles = cfg["num_ensembles"]
-                expanded_feature_names = self._expanded_feature_names(ct, feature_string)
-                expanded_feature_spec = " ".join(expanded_feature_names)
-
-                self.status_label.setText(f"Processing {ct}...")
-                pump_events()
-
-                images = self._get_images_for_tab(ct)
-                if not images:
-                    self.status_label.setText(f"⚠️ No image layers selected for '{ct}'!")
-                    continue
-
-                # Get annotation layer (keep lazy if possible)
-                if ct == "dead":
-                    layer_name = "User Provided Labels (Dead)"
-                else:
-                    layer_name = f"User Provided Labels ({ct.capitalize()})"
-
-                try:
-                    annotation = self.viewer.layers[layer_name].data
-                except KeyError:
-                    self._log(f"Skipping '{ct}': annotation layer not found")
-                    continue
-
-                if not np.any(annotation):
-                    self._log(f"Skipping '{ct}': no labels drawn")
-                    continue
-
-                if ct == "dead":
-                    clf_name = "PixelClassifier_Death.cl"
-                else:
-                    clf_name = f"PixelClassifier_{ct.capitalize()}.cl"
-
-                clf_path = str(Path(self.pixel_class_outdir, clf_name))
-
-                # Erase existing classifier
-                if Path(clf_path).exists():
-                    apoc.erase_classifier(clf_path)
-
-                clf = apoc.ObjectSegmenter(
-                    opencl_filename=clf_path,
-                    max_depth=max_depth,
-                    num_ensembles=num_ensembles,
-                    positive_class_identifier=2,
-                )
-
-                has_trained = False
-                n_timepoints = annotation.shape[0] if annotation.ndim == 4 else 1
-
-                from sklearn.ensemble import RandomForestClassifier
-
-                X_parts = []
-                y_parts = []
-                gt_ndim = None
-
-                if annotation.ndim == 4:
-                    for t in range(n_timepoints):
-                        ann_t = np.asarray(annotation[t])
-                        if not np.any(ann_t):
-                            continue
-                        feats_t = self._generate_feature_list_for_timepoint(images, feature_string, t)
-                        X_t, y_t = clf._to_np(feats_t, ann_t)
-                        if X_t.size == 0 or y_t.size == 0:
-                            continue
-                        X_parts.append(X_t)
-                        y_parts.append(y_t)
-                        gt_ndim = ann_t.ndim
-                else:
-                    ann_np = np.asarray(annotation)
-                    feats_np = self._generate_feature_list_for_timepoint(images, feature_string, 0)
-                    X_t, y_t = clf._to_np(feats_np, ann_np)
-                    if X_t.size > 0 and y_t.size > 0:
-                        X_parts.append(X_t)
-                        y_parts.append(y_t)
-                        gt_ndim = ann_np.ndim
-
-                if X_parts:
-                    X_new = np.concatenate(X_parts, axis=0)
-                    y_new = np.concatenate(y_parts, axis=0)
-
-                    # Track new-label pixel counts before adding imported data
-                    new_pixel_counts[ct] = int(len(y_new))
-
-                    # Prepend imported training data when available for this type
-                    imp_pair = self._imported_training_data.get(ct)
-                    if imp_pair is not None:
-                        imp_X, imp_y = imp_pair
-                        X = np.concatenate([imp_X, X_new], axis=0)
-                        y = np.concatenate([imp_y, y_new], axis=0)
-                        self._log(
-                            f"  {ct}: combined {len(imp_y)} imported + "
-                            f"{len(y_new)} new = {len(y)} total pixels"
-                        )
-                    else:
-                        X, y = X_new, y_new
-
-                    fitted_rf = RandomForestClassifier(
-                        max_depth=max_depth,
-                        n_estimators=num_ensembles,
-                        random_state=0,
-                    )
-                    fitted_rf.fit(X, y)
-                    clf.classifier = fitted_rf
-                    clf._feature_importances = fitted_rf.feature_importances_
-                    clf._X = X
-                    clf._y = y
-                    clf.num_features = X.shape[1]
-                    clf.num_ground_truth_dimensions = gt_ndim
-                    clf.feature_specification = feature_string
-                    has_trained = True
-
-                    # Save flattened training data (combined) for future import
-                    try:
-                        _save_training_data(self.pixel_class_outdir, ct, X, y)
-                        n_pos = int(np.sum(y == 2))
-                        n_neg = int(np.sum(y == 1))
-                        pixel_counts_by_ct[ct] = {
-                            "total":    len(y),
-                            "positive": n_pos,
-                            "negative": n_neg,
-                        }
-                    except Exception as _exc:
-                        self._log(f"  ⚠️ Could not save training data for '{ct}': {_exc}")
-
-                if not has_trained:
-                    continue
-
-                clf.feature_specification = feature_string
-                clf.to_opencl_file(clf_path)
-                _write_classifier_channel_metadata(clf_path, cfg["channels"])
-
-                # Predict (visual confirmation)
-                raw_prediction, prob_result = self._predict_classifier_outputs(ct, clf=clf)
-                display_segments = self._build_display_segments(ct, raw_prediction, prob_result)
-                self._update_prediction_layers(ct, display_segments, prob_result)
-
-                pred_path = _predicted_labels_path(self.pixel_class_outdir, ct)
-                if pred_path is not None:
-                    self._save_preview_array(pred_path, display_segments)
-                prob_path = _probability_map_path(self.pixel_class_outdir, ct)
-                if prob_path is not None:
-                    self._save_preview_array(prob_path, prob_result)
-
-                successes.append(ct)
-
-            if successes:
-                elapsed_s = time.time() - training_start
-                elapsed_txt = f"{elapsed_s:.1f}s"
-                self.status_label.setText(f"✅ Trained: {', '.join(successes)} ({elapsed_txt})")
-                self._log(f"✅ Training finished in {elapsed_txt}")
-                for ct in successes:
-                    if ct in self.tabs:
-                        self.tabs[ct]._on_show_statistics()
-            else:
-                elapsed_s = time.time() - training_start
-                elapsed_txt = f"{elapsed_s:.1f}s"
-                self.status_label.setText(f"⚠️ No cell types were trained (check labels). ({elapsed_txt})")
-                self._log(f"⚠️ No cell types were trained. Elapsed time: {elapsed_txt}")
-
-            self._persist_params()
-
-            # Save training metadata YAML when at least one cell type was trained
-            if successes:
-                try:
-                    params_per_ct = {}
-                    for ct in list(self.all_cell_types) + (["dead"] if self.has_death else []):
-                        if ct in self.tabs:
-                            cfg = self.tabs[ct].get_config()
-                            params_per_ct[ct] = cfg
-                    image_layers = [
-                        la for la in self.viewer.layers
-                        if hasattr(la, "data") and la.name.startswith("Channel ")
-                    ]
-                    n_channels = len(image_layers) if image_layers else None
-                    ch_names = [la.name for la in image_layers]
-                    imported_counts = {}
-                    for imp_ct, local_ct in self._cell_type_mapping.items():
-                        if local_ct is None:
-                            continue
-                        imp_pair = self._imported_training_data.get(local_ct)
-                        if imp_pair is not None:
-                            imported_counts[imp_ct] = int(len(imp_pair[1]))
-                    meta = _build_training_metadata(
-                        cell_types=self.all_cell_types,
-                        has_death=self.has_death,
-                        params_per_ct=params_per_ct,
-                        n_input_channels=n_channels,
-                        channel_names=ch_names,
-                        pixel_size_xy_um=self._pixel_sizes.get("xy_um"),
-                        pixel_size_z_um=self._pixel_sizes.get("z_um"),
-                        pixel_counts_by_ct=pixel_counts_by_ct,
-                        imported_from=self._imported_metadata_path or None,
-                        imported_counts=imported_counts if imported_counts else None,
-                        new_counts=new_pixel_counts if new_pixel_counts else None,
-                    )
-                    _save_training_metadata(self.pixel_class_outdir, meta)
-                    self._log("📄 Training data bundle saved to PixelClassifier_TrainingData.zip")
-                except Exception as _exc:
-                    self._log(f"  ⚠️ Could not save training metadata: {_exc}")
-
-        except Exception as e:
-            self.status_label.setText(f"❌ Error: {e}")
-            import traceback
-            traceback.print_exc()
-        finally:
-            try:
-                self.training_finished.emit(list(cell_types_to_train), list(successes))
-            except Exception:
-                pass
-
-    # ------------------------------------------------------------------
-    # Config persistence
-    # ------------------------------------------------------------------
 
     def _collect_all_params(self):
         """Return a flat param dict for all tabs, suitable for storing in BEHAV3D config."""

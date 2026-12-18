@@ -6345,7 +6345,9 @@ class APOCWidget(QWidget):
         self._reorder_apoc_training_layers()
         try:
             pixel_class_outdir = Path(self.metadata_loader.output_dir) / "images" / "PixelClassification"
-            for ct in cell_types_to_train:
+            # Only classifiers fitted in this run: an unchanged (skipped) or failed
+            # one keeps the feature specification it was trained with.
+            for ct in list(successes or []):
                 ok, msg = self._apoc_try_migrate_from_tab_config(pixel_class_outdir, ct)
                 if not ok:
                     self.log(f"  \u26a0\ufe0f {ct}: could not normalize classifier header after training ({msg})")

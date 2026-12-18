@@ -103,6 +103,12 @@ The `0.3` and `0.5` entries in **Tune Features** are filter scales in pixels. Th
 ### 4 · Train + Preview
 
 - **▶ Train <Cell type> classifier** (the label follows the active tab) / **▶▶ Train ALL classifiers** fit the classifier(s) in the background. Labels are saved first. Tabs without any painted label are skipped. After training, the classifier is run on all loaded training frames and the result is shown in the viewer; a **Classifier Statistics** window opens for each trained cell type.
+  - Training computes image features only on the training frames you painted on. The log shows how many, e.g. *Features on 2 of 30 example timepoint(s) (those with labels)*.
+  - When cell types share a channel and a feature (e.g. T cells on channels 1 + 2 and organoids on channels 2 + 3, both with DoG σ 5), that feature is computed once and used by both classifiers, in training, in the preview and in the batch run. The log shows how many feature images were reused.
+- **No changes since last training.** If a classifier's labels, training images, channels, features and forest settings are all unchanged since it was last trained, a dialog lists it before training starts:
+  - **Retrain anyway** trains it again.
+  - **Skip unchanged** (**Only refresh preview** when training one cell type) keeps the saved classifier and only refreshes its preview with the current post-processing settings. Changed cell types are still trained.
+  - **Cancel** trains nothing; your labels are still saved.
 - **Run instance segmentation** (per cell-type tab, enabled once training data is loaded) re-applies the tab's post-processing to the classifier output on all loaded training frames, so you can iterate on EDT / Mask & Seed thresholds, Opening and Min size without retraining. With the probability strategy the stored probability map is reused (fast); with Mask + EDT the classifier is re-run first.
 - **Save User Labels** saves all label layers (see [Labeling tips](./index.md#labeling-foreground-and-background)).
 
@@ -233,7 +239,7 @@ Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch 
 | Per-cell-type instance labels | `<output_dir>/images/<sample>/<sample>_<cell_type>_segments.zarr` |
 | Per-cell-type foreground mask | `<output_dir>/images/<sample>/<sample>_<cell_type>_mask.zarr` |
 | Death mask (dead channel only) | `<output_dir>/images/<sample>/<sample>_mask_dead.zarr` |
-| Trained APOC classifiers | `<output_dir>/images/PixelClassification/PixelClassifier_<CellType>.cl` (one per cell type; `PixelClassifier_Death.cl` for the dead channel) |
+| Trained APOC classifiers | `<output_dir>/images/PixelClassification/PixelClassifier_<CellType>.cl` (one per cell type; `PixelClassifier_Death.cl` for the dead channel). Each file also stores its strategy and post-processing settings (saved at training and when you run the instance preview). |
 | Training bundle (for Import / Export) | `<output_dir>/images/PixelClassification/PixelClassifier_TrainingData.zip` |
 | Saved labels and previews | `<output_dir>/images/PixelClassification/` |
 
@@ -246,6 +252,8 @@ Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch 
 - **Workers do not speed up APOC.** APOC inference is GPU-bound and runs sample by sample, so **Workers:** has no effect here. How long each timepoint takes depends mostly on your GPU, the volume size and the number of checked channels and features, so time a short timepoint range on your own data before queuing a full batch. The setting is shared: changing it also changes it for Zarr conversion and the Pixel Classifier (see [Workers](../../plugin_essentials/running_steps.md#workers)).
 - **Several cell types (large and small)?** See [Advice: large vs small objects](./index.md#advice-large-vs-small-objects) on the overview; use **Advanced (per cell type)** when each type needs a different strategy, and **⛓ Apply same settings to all organoids** when several organoid types should share one setup.
 - **Reuse labels across experiments** with the same imaging setup via **Export Training Bundle…** / **Import Training Data** (section 5) instead of repainting from scratch.
+- **Settings travel with the classifier file.** A `.cl` file copied into another project brings its strategy and post-processing settings along; they fill in only what that project has not set itself. Settings you choose in the plugin always win, and saving them into the file does not make finished segmentations count as out of date.
+- **Sharing a channel between cell types is cheaper.** Features that several cell types compute on the same channel are computed once per timepoint. With many channels and features on large volumes this needs more GPU memory at once; if the GPU runs out, the affected timepoints automatically fall back to computing features per cell type (slower, same result) and a warning is logged.
 
 ## See also
 

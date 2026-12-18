@@ -1,0 +1,465 @@
+"""APOC feature images shared between classifiers.
+
+Every APOC classifier computes its own features from the image it is given
+(``apoc.generate_feature_stack``). When several classifiers read the same
+channel with the same feature (e.g. a T cell classifier on channels 1+2 and an
+organoid classifier on channels 2+3 that both use ``difference_of_gaussian=5``
+on channel 2), that work is repeated. :class:`FeatureCache` computes each
+(channel, feature) image of one timepoint once and hands every classifier its
+own list, in APOC's order, to pass to ``predict(features=…)`` or to train on.
+
+APOC's order for several channels (``_make_features_potentially_multichannel``)
+is channel-major: features A and B of channels I and J are A(I), B(I), A(J), B(J).
+A feature computed as part of a larger feature string is bitwise identical to
+the same feature computed alone (``generate_feature_stack`` computes every
+token independently, reusing only identical inner blurs).
+
+Each feature image is freed after its last use, and a frame falls back to
+per-classifier features when the GPU runs out of memory.
+"""
+from __future__ import annotations
+
+import gc
+from typing import Callable, Dict, Hashable, Iterable, List, NamedTuple, Optional, Sequence, Tuple
+
+import numpy as np
+
+
+# ---------------------------------------------------------------------------
+# Feature strings
+# ---------------------------------------------------------------------------
+
+def _token_key(token: str) -> str:
+    """APOC's own key of one feature (``generate_feature_stack``): ``original`` or ``op=<float>``."""
+    if token.lower() == "original":
+        return "original"
+    if "=" not in token:
+        return token
+    op, value = token.split("=", 1)
+    try:
+        return f"{op}={float(value)}"
+    except ValueError:
+        return token
+
+
+def feature_tokens(feature_string) -> List[str]:
+    """The features of an APOC feature string, normalised (``gaussian_blur=2`` and ``gaussian_blur=2.0`` match).
+
+    Tokens APOC ignores (neither ``original`` nor ``op=value``) are left out, as
+    ``generate_feature_stack`` does. Duplicates are kept: APOC keeps them too,
+    and the classifier expects one feature image per token.
+    """
+    text = str(feature_string or "").replace(",", " ").replace("\t", " ")
+    keys = (_token_key(t) for t in text.split(" ") if t)
+    return [k for k in keys if k == "original" or "=" in k]
+
+
+def usable_feature_string(feature_string) -> bool:
+    """False for a classifier without a readable feature specification (APOC reads 'Custom/unkown' then)."""
+    return bool(feature_string) and bool(feature_tokens(feature_string))
+
+
+def is_gpu_memory_error(exc: BaseException) -> bool:
+    """True for an OpenCL out-of-memory error (pyopencl ``MemoryError`` or an allocation failure)."""
+    name = type(exc).__name__
+    text = str(exc).upper()
+    return (
+        name == "MemoryError"
+        or "OUT_OF_RESOURCES" in text
+        or "MEM_OBJECT_ALLOCATION_FAILURE" in text
+        or "OUT_OF_HOST_MEMORY" in text
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cache
+# ---------------------------------------------------------------------------
+
+class FeatureCache:
+    """Feature images of one image (one timepoint), each (channel, feature) computed once.
+
+    ``images``: ``{channel key: 2D/3D image, or a zero-argument callable returning it}``;
+    the key is the channel index (batch segmentation) or the channel layer name
+    (training). An image is only read when one of its features is needed. It is
+    passed to APOC unchanged, as ``predict(image=…)`` would.
+
+    Typical use: :meth:`register` every classifier of the frame (counts who
+    needs which feature, computes nothing), then per classifier
+    :meth:`features_for` (computes only what is not held yet) and
+    :meth:`release` (frees a feature image once no later classifier needs it).
+    GPU memory then holds the current classifier's features plus the shared
+    ones a later classifier still needs, never the whole union at once.
+    """
+
+    def __init__(self, images: Dict[Hashable, object]):
+        self.images = dict(images)
+        self._features: Dict[Tuple[Hashable, str], object] = {}
+        self._uses: Dict[Tuple[Hashable, str], int] = {}
+        self.requested = 0  # feature images asked for by every classifier together
+        self.computed = 0   # feature images computed
+
+    def _image(self, key):
+        if key not in self.images:
+            raise KeyError(f"No image for channel {key!r}")
+        image = self.images[key]
+        if callable(image):
+            image = self.images[key] = image()
+        return image
+
+    def _compute(self, key, tokens: Sequence[str]) -> None:
+        import apoc
+
+        todo = list(dict.fromkeys(t for t in tokens if (key, t) not in self._features))
+        if not todo:
+            return
+        # One call per channel: APOC reuses inner filters
+        # (e.g. sobel_of_gaussian_blur=2 after gaussian_blur=2).
+        generated = apoc.generate_feature_stack(self._image(key), " ".join(todo))
+        for token, feat in zip(todo, generated):
+            self._features[(key, token)] = feat
+        self.computed += len(todo)
+
+    def register(self, requests: Iterable[Tuple[Sequence[Hashable], str]]) -> None:
+        """Record which classifiers will ask for which features: ``[(channel keys, feature string), …]``.
+
+        Computes nothing; :meth:`release` uses the counts to free a feature image
+        after its last user.
+        """
+        for keys, feature_string in requests:
+            tokens = set(feature_tokens(feature_string))
+            for key in keys:
+                for token in tokens:
+                    self._uses[(key, token)] = self._uses.get((key, token), 0) + 1
+
+    def prepare(self, requests: Iterable[Tuple[Sequence[Hashable], str]]) -> None:
+        """:meth:`register` and compute the whole union now (more GPU memory at once than lazy use)."""
+        requests = list(requests)
+        self.register(requests)
+        per_channel: Dict[Hashable, List[str]] = {}
+        for keys, feature_string in requests:
+            for key in keys:
+                per_channel.setdefault(key, []).extend(feature_tokens(feature_string))
+        for key, tokens in per_channel.items():
+            self._compute(key, tokens)
+
+    def features_for(self, channel_keys: Sequence[Hashable], feature_string: str) -> List[object]:
+        """One classifier's feature images, in APOC's channel-major order (computed now if not prepared)."""
+        tokens = feature_tokens(feature_string)
+        out = []
+        for key in channel_keys:
+            self._compute(key, tokens)
+            out.extend(self._features[(key, t)] for t in tokens)
+        self.requested += len(out)
+        return out
+
+    def release(self, channel_keys: Sequence[Hashable], feature_string: str) -> None:
+        """One classifier is done with its features: free those no other prepared classifier still needs."""
+        tokens = set(feature_tokens(feature_string))
+        for key in channel_keys:
+            for token in tokens:
+                pair = (key, token)
+                if pair not in self._uses:
+                    continue
+                self._uses[pair] -= 1
+                if self._uses[pair] <= 0:
+                    del self._uses[pair]
+                    self._features.pop(pair, None)
+
+    def clear(self) -> None:
+        """Free every feature image (and the images read from the callables)."""
+        self._features.clear()
+        self._uses.clear()
+
+    @property
+    def held(self) -> int:
+        """Feature images currently held."""
+        return len(self._features)
+
+
+def feature_overlap(requests: Iterable[Tuple[Sequence[Hashable], str]]) -> Tuple[int, int, int]:
+    """``(computed once, without sharing, shared pairs)`` for these classifiers' (channels, feature string).
+
+    "shared pairs" counts the (channel, feature) images used by more than one classifier.
+    """
+    uses: Dict[Tuple[Hashable, str], int] = {}
+    total = 0
+    for keys, feature_string in requests:
+        pairs = {(k, t) for k in keys for t in feature_tokens(feature_string)}
+        total += len(pairs)
+        for p in pairs:
+            uses[p] = uses.get(p, 0) + 1
+    return len(uses), total, sum(1 for n in uses.values() if n > 1)
+
+
+def classifier_features(cache: FeatureCache, clf, channel_keys: Sequence[Hashable]):
+    """A loaded classifier's feature images from ``cache``, or None when its file has no usable
+    feature string (the classifier then computes them itself, from the image)."""
+    spec = getattr(clf, "feature_specification", None)
+    if not usable_feature_string(spec):
+        return None
+    return cache.features_for(list(channel_keys), spec)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _image_at(image, t: int):
+    """Timepoint ``t`` of a ``(T, Z, Y, X)`` image, or the image itself when it has no time axis."""
+    return np.asarray(image[t]) if getattr(image, "ndim", 0) == 4 else np.asarray(image)
+
+
+def _frame_images(channel_images: Dict[Hashable, object], keys: Iterable[Hashable], t: int):
+    """Lazy ``{key: callable}`` for one timepoint: a channel is read only if one of its features is needed."""
+    return {k: (lambda k=k: _image_at(channel_images[k], t)) for k in keys}
+
+
+def _labels_at(labels, t: int):
+    return np.asarray(labels[t]) if labels.ndim == 4 else np.asarray(labels)
+
+
+def painted_timepoints(labels) -> List[int]:
+    """Timepoints with any painted pixel (``[0]`` for a single painted image)."""
+    labels = np.asarray(labels)
+    if labels.ndim == 4:
+        flat = labels.reshape(labels.shape[0], -1)
+        return [int(t) for t in np.flatnonzero(flat.any(axis=1))]
+    return [0] if np.any(labels) else []
+
+
+def _add_stats(total: Dict, cache: FeatureCache) -> None:
+    total["computed"] = total.get("computed", 0) + cache.computed
+    total["requested"] = total.get("requested", 0) + cache.requested
+
+
+# ---------------------------------------------------------------------------
+# Training: labelled pixels of several classifiers, features computed once
+# ---------------------------------------------------------------------------
+
+class TrainingJob(NamedTuple):
+    """One classifier to train: its painted labels, input channel keys and feature string.
+
+    ``labels``: ``(T, Z, Y, X)`` (one plane per timepoint) or a single image,
+    as in the napari label layer.
+    """
+    labels: object
+    channels: Sequence[Hashable]
+    feature_string: str
+
+
+def training_pixels_multi(
+    channel_images: Dict[Hashable, object],
+    jobs: Sequence[TrainingJob],
+    stats: Optional[Dict] = None,
+    progress_cb: Optional[Callable] = None,
+    log: Optional[Callable[[str], None]] = None,
+) -> List[Optional[Tuple[np.ndarray, np.ndarray, int]]]:
+    """Features and labels of the painted pixels of several classifiers, features computed once.
+
+    ``channel_images``: ``{channel key: (T, Z, Y, X) or single image}``.
+    Only timepoints painted in at least one job are read and featurised; at
+    those, each (channel, feature) image any painted job needs is computed
+    once, and every job takes its own features at its own painted pixels.
+
+    Returns one ``(X, y, ground-truth ndim)`` per job, or ``None`` for a job
+    with nothing painted. ``X`` equals ``ObjectSegmenter._to_np`` on the
+    features ``predict(image=…)`` would compute (same columns, order, dtype).
+    ``stats`` receives ``computed``, ``requested`` (what the jobs would have
+    computed each on their own), ``timepoints`` (featurised) and
+    ``timepoints_total`` (in the labels).
+    """
+    jobs = [TrainingJob(np.asarray(j.labels), list(j.channels), j.feature_string) for j in jobs]
+    for j in jobs:
+        missing = [c for c in j.channels if c not in channel_images]
+        if missing:
+            raise ValueError(f"No image for channel(s) {', '.join(map(str, missing))}")
+        if not feature_tokens(j.feature_string):
+            raise ValueError("No APOC features selected. Choose at least one feature before training.")
+
+    painted_by_job = [set(painted_timepoints(j.labels)) for j in jobs]
+    all_t = sorted(set().union(*painted_by_job)) if painted_by_job else []
+    n_total = max((j.labels.shape[0] if j.labels.ndim == 4 else 1 for j in jobs), default=0)
+    parts: List[Tuple[list, list]] = [([], []) for _ in jobs]
+    gt_ndims: List[Optional[int]] = [None] * len(jobs)
+    totals: Dict = {}
+    warned = False
+
+    def _take(cache, i, t):
+        ann = _labels_at(jobs[i].labels, t)
+        keep = ann > 0
+        feats = cache.features_for(jobs[i].channels, jobs[i].feature_string)
+        X_t = np.stack([np.asarray(f)[keep] for f in feats], axis=1)
+        cache.release(jobs[i].channels, jobs[i].feature_string)
+        return X_t, ann[keep], ann.ndim
+
+    for n_done, t in enumerate(all_t):
+        if progress_cb is not None:
+            progress_cb(n_done, len(all_t), f"Features: labelled timepoint {n_done + 1}/{len(all_t)}…")
+        painted = [i for i, ts in enumerate(painted_by_job) if t in ts]
+        used = {c for i in painted for c in jobs[i].channels}
+        cache = FeatureCache(_frame_images(channel_images, used, t))
+        try:
+            cache.register((jobs[i].channels, jobs[i].feature_string) for i in painted)
+            taken = {i: _take(cache, i, t) for i in painted}
+            _add_stats(totals, cache)
+        except Exception as exc:
+            if not is_gpu_memory_error(exc):
+                raise
+            cache.clear()
+            del cache
+            gc.collect()
+            if log is not None and not warned:
+                log("  ⚠️ GPU memory too small to share features; computing them per classifier.")
+                warned = True
+            taken = {}
+            for i in painted:
+                own = FeatureCache(_frame_images(channel_images, jobs[i].channels, t))
+                own.register([(jobs[i].channels, jobs[i].feature_string)])
+                taken[i] = _take(own, i, t)
+                _add_stats(totals, own)
+                own.clear()
+        else:
+            cache.clear()
+            del cache
+        for i, (X_t, y_t, nd) in taken.items():
+            parts[i][0].append(X_t)
+            parts[i][1].append(y_t)
+            gt_ndims[i] = nd
+
+    if stats is not None:
+        stats.update(
+            computed=totals.get("computed", 0),
+            requested=totals.get("requested", 0),
+            timepoints=len(all_t),
+            timepoints_total=n_total,
+        )
+
+    out: List[Optional[Tuple[np.ndarray, np.ndarray, int]]] = []
+    for (X_parts, y_parts), gt_ndim in zip(parts, gt_ndims):
+        if not X_parts:
+            out.append(None)
+            continue
+        out.append((np.concatenate(X_parts, axis=0), np.concatenate(y_parts, axis=0), int(gt_ndim)))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Prediction: several classifiers over the same images, features computed once
+# ---------------------------------------------------------------------------
+
+class PredictionJob(NamedTuple):
+    """One trained classifier to predict with: name, ObjectSegmenter, input channel keys,
+    feature string, and its probability classifier (or None for labels only)."""
+    name: str
+    clf: object
+    channels: Sequence[Hashable]
+    feature_string: str
+    prob_clf: object = None
+
+
+def predict_multi(
+    channel_images: Dict[Hashable, object],
+    jobs: Sequence[PredictionJob],
+    timepoints: Optional[Sequence[int]] = None,
+    stats: Optional[Dict] = None,
+    progress_cb: Optional[Callable] = None,
+    log: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Tuple[np.ndarray, Optional[np.ndarray]]]:
+    """Labels (and probability maps) of several classifiers, sharing feature images per timepoint.
+
+    ``channel_images``: ``{channel key: (T, Z, Y, X) or single image}``.
+    ``timepoints``: which timepoints to predict (default: all). Returns
+    ``{name: (labels int16, probability float32 or None)}``, stacked over
+    ``timepoints`` when the images have a time axis.
+    """
+    jobs = list(jobs)
+    if not jobs:
+        return {}
+    first = channel_images[jobs[0].channels[0]]
+    has_time = getattr(first, "ndim", 0) == 4
+    if timepoints is None:
+        timepoints = range(first.shape[0]) if has_time else [0]
+    timepoints = list(timepoints)
+
+    labels: Dict[str, list] = {j.name: [] for j in jobs}
+    probs: Dict[str, list] = {j.name: [] for j in jobs}
+    totals: Dict = {}
+    warned = False
+
+    def _run(cache, j):
+        feats = cache.features_for(list(j.channels), j.feature_string)
+        lab = np.asarray(j.clf.predict(features=list(feats))).astype(np.int16)
+        prb = None
+        if j.prob_clf is not None:
+            prb = np.asarray(j.prob_clf.predict(features=list(feats))).astype(np.float32)
+        feats = None
+        cache.release(list(j.channels), j.feature_string)
+        return lab, prb
+
+    for n_done, t in enumerate(timepoints):
+        if progress_cb is not None:
+            progress_cb(n_done, len(timepoints), f"Preview {n_done + 1}/{len(timepoints)}…")
+        used = {c for j in jobs for c in j.channels}
+        cache = FeatureCache(_frame_images(channel_images, used, t))
+        try:
+            cache.register((list(j.channels), j.feature_string) for j in jobs)
+            frame = {j.name: _run(cache, j) for j in jobs}
+            _add_stats(totals, cache)
+        except Exception as exc:
+            if not is_gpu_memory_error(exc):
+                raise
+            cache.clear()
+            del cache
+            gc.collect()
+            if log is not None and not warned:
+                log("  ⚠️ GPU memory too small to share features; predicting per classifier.")
+                warned = True
+            frame = {}
+            for j in jobs:
+                own = FeatureCache(_frame_images(channel_images, j.channels, t))
+                own.register([(list(j.channels), j.feature_string)])
+                frame[j.name] = _run(own, j)
+                _add_stats(totals, own)
+                own.clear()
+        else:
+            cache.clear()
+            del cache
+        for name, (lab, prb) in frame.items():
+            labels[name].append(lab)
+            if prb is not None:
+                probs[name].append(prb)
+
+    if stats is not None:
+        stats.update(
+            computed=totals.get("computed", 0),
+            requested=totals.get("requested", 0),
+            timepoints=len(timepoints),
+            timepoints_total=len(timepoints),
+        )
+
+    out = {}
+    for j in jobs:
+        lab = labels[j.name]
+        prb = probs[j.name]
+        if has_time:
+            out[j.name] = (np.stack(lab, axis=0), np.stack(prb, axis=0) if prb else None)
+        else:
+            out[j.name] = (lab[0], prb[0] if prb else None)
+    return out
+
+
+def sharing_summary(stats: Dict, labelled: bool = False) -> str:
+    """One readable line from a ``stats`` dict filled by the functions above."""
+    computed = int(stats.get("computed", 0))
+    requested = int(stats.get("requested", 0))
+    n_t = int(stats.get("timepoints", 0))
+    n_total = int(stats.get("timepoints_total", n_t))
+    saved = requested - computed
+    if labelled:
+        where = f"Features on {n_t} of {n_total} example timepoint(s) (those with labels)"
+    else:
+        where = f"Features on {n_t} timepoint(s)"
+    return (
+        f"{where}; {computed} feature images computed"
+        + (f", {saved} reused between classifiers instead of recomputed" if saved > 0 else "")
+    )

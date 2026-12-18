@@ -18,6 +18,22 @@ os.environ.setdefault("BEHAV3D_NO_BUSY_DIALOG", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "slow: long-running benchmark; skipped unless BEHAV3D_RUN_SLOW=1",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get("BEHAV3D_RUN_SLOW") == "1":
+        return
+    skip_slow = pytest.mark.skip(reason="slow benchmark: set BEHAV3D_RUN_SLOW=1 to run")
+    for item in items:
+        if "slow" in item.keywords:
+            item.add_marker(skip_slow)
+
+
 @pytest.fixture(autouse=True)
 def _wait_for_background_work_to_settle():
     def _settle(timeout_s=10.0):
