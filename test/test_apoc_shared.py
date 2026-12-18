@@ -389,3 +389,23 @@ def test_imported_shared_labels_follow_cell_type_names():
     )
     assert y2.tolist() == [1, 3, 2, 3] and dropped == 1
     assert X2.tolist() == [[0, 1], [2, 3], [4, 5], [8, 9]]
+
+
+def test_shared_label_layer_is_not_styled_as_a_binary_layer(tmp_path, monkeypatch):
+    """The APOC page caps "user_labels" layers at label 2; the shared layer needs 3, 4, …"""
+    from behav3d.napari import _training_data
+    from behav3d.preprocessing.segmentation import apoc_train
+
+    pc = tmp_path / "images" / "PixelClassification"
+    pc.mkdir(parents=True)
+    image = np.zeros((2, 4, 16, 16), np.float32)  # (C, Z, Y, X)
+    monkeypatch.setattr(apoc_train, "_load_training_images",
+                        lambda **_kw: ([image, image], pc, False, ["organoid", "tcell"]))
+    payload = _training_data.build_apoc_training_payload(
+        {"metadata": None, "output_dir": tmp_path, "examples_per_sample": 1, "organoid_types": [],
+         "immune_types": [], "other_types": [], "load_existing": True},
+        log=lambda _m: None,
+    )
+    tags = {spec["name"]: spec["tag"] for spec in payload["layers"]}
+    assert tags["User Provided Labels"] != "user_labels"
+    assert tags["User Provided Labels (Tcell)"] == "user_labels"  # per-type layers stay binary

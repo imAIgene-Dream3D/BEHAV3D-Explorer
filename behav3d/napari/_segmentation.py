@@ -6512,6 +6512,7 @@ class APOCWidget(QWidget):
             per_cell_type_strategy=True,
             extra_toolbar_widgets=toolbar_widgets,
             pixel_sizes=_pixel_sizes,
+            scrollable=False,  # the APOC page scrolls as a whole
         )
         # Pre-select the saved global strategy via the widget's combo (this
         # also propagates per-tab visibility for ``Advanced`` mode).

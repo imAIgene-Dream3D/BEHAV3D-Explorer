@@ -2455,8 +2455,12 @@ class APOCTrainingWidget(QWidget):
         strategy_resolver=None,
         extra_toolbar_widgets=None,
         pixel_sizes=None,
+        scrollable=True,
     ):
         super().__init__(parent)
+        # False when the host page already scrolls: a scroll area inside it
+        # would show the training controls in a small window of their own.
+        self._scrollable = bool(scrollable)
         self._bg = BackgroundOperation(self)
         self.viewer = viewer
         self.pixel_class_outdir = pixel_class_outdir
@@ -2854,16 +2858,18 @@ class APOCTrainingWidget(QWidget):
         layout.addStretch()
         content_widget.setLayout(layout)
 
-        # Wrap everything in a scroll area so the full widget is reachable
-        scroll = QScrollArea()
-        scroll.setWidget(content_widget)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-
         outer_layout = QVBoxLayout()
         outer_layout.setContentsMargins(0, 0, 0, 0)
-        outer_layout.addWidget(scroll)
+        if self._scrollable:
+            # Wrap everything in a scroll area so the full widget is reachable
+            scroll = QScrollArea()
+            scroll.setWidget(content_widget)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            outer_layout.addWidget(scroll)
+        else:
+            outer_layout.addWidget(content_widget)
         self.setLayout(outer_layout)
 
     def _connect_signals(self):

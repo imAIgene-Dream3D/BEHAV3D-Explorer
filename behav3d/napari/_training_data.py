@@ -416,7 +416,10 @@ def build_apoc_training_payload(snap: Dict[str, Any], log: Callable[[str], None]
         layers.append(_layer(
             "labels", UNIFIED_LABELS_LAYER_NAME,
             restore_unified_labels(pixel_class_outdir, all_cell_types, label_shape, log),
-            tag="user_labels", opacity=0.5, visible=False,
+            # Not "user_labels": that styles a binary layer (labels 0–2, and a
+            # selected label above 2 is reset to 2), but this layer has one
+            # label per cell type. Added as ConvPaint adds it.
+            opacity=0.5, visible=False,
         ))
 
     def _try_load(path: Optional[Path]):
