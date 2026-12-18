@@ -387,7 +387,9 @@ class QueueRunnersMixin:
 
         force_cpu = p.get("force_cpu", False)
         if hasattr(apoc_widget, "btn_force_cpu"):
-            apoc_widget.btn_force_cpu.setChecked(force_cpu)
+            # Without a GPU the CPU stays forced, whatever the step was saved with.
+            no_gpu = not getattr(apoc_widget, "_apoc_gpu_devices", True)
+            apoc_widget.btn_force_cpu.setChecked(bool(force_cpu) or no_gpu)
 
         # Classifier mode (one per cell type / one shared). Steps queued before
         # the mode existed have none and keep running whatever is set now.

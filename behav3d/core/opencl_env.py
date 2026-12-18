@@ -39,6 +39,15 @@ def silence_pyopencl_compiler_warnings():
     )
 
 
+def device_preference(dev):
+    """Sort key for OpenCL devices of one type: the most suitable sorts last.
+
+    A card with its own memory beats an integrated one, whatever memory size
+    each reports: integrated GPUs count shared system memory.
+    """
+    return (not dev.host_unified_memory, dev.global_mem_size)
+
+
 def configure_pyopencl():
     """Set the PyOpenCL environment BEHAV3D needs and silence build chatter."""
     # Defeat buggy PyOpenCL compiler caching that causes TypeErrors on some

@@ -28,7 +28,8 @@ Full decision tree: [How to pick a method](./index.md#how-to-pick-a-method).
 | Good on trained timepoints, poor elsewhere | Raise **Examples/sample**, generate new training data, retrain. If it still fits the painted pixels much better than the rest, the model may be overfitting: **lower Max depth** (e.g. 2–3) and retrain |
 | Mask fragmented / speckled | Switch **Preset:** to `large_preset`, or add larger σ in **Tune Features** |
 | Training/preview slow, GPU low on memory | Switch to `small_preset`/`medium_preset`, uncheck unneeded channels in **Image Channel Inputs** |
-| No GPU listed / GPU unstable | Tick **Force CPU-only processing** (needs an OpenCL CPU runtime), or use the Pixel Classifier |
+| **No GPU detected** | Update the GPU driver and restart. Without a GPU, APOC switches to **Force CPU-only processing** by itself (needs an OpenCL CPU runtime); the Pixel Classifier is an alternative |
+| GPU unstable | Tick **Force CPU-only processing** (needs an OpenCL CPU runtime), or use the Pixel Classifier |
 
 ```{tip}
 Filter rows: **Gauss** = smoothed intensity (large/soft objects), **DoG** and **LoG** = spot/line responses of about σ size (nuclei, cores, thin processes), **SoG** = edge strength in any direction (cell borders, membranes). σ scales roughly with **half the pixel-diameter** of the structure you want that filter to describe. Full table: [APOC — Tuning the parameters](apoc.md#tuning-the-parameters).

@@ -47,8 +47,8 @@ Each numbered step is described in the sections below.
 
 | Control | Default | Effect |
 |---|---|---|
-| **GPU Device:** | First OpenCL device found (your last choice is remembered) | Lists every OpenCL device the system can see. Pick a discrete GPU if you have one; integrated GPUs work but are much slower for large volumes. Shows **Auto (default OpenCL device)** (greyed out) when no device can be listed. |
-| **Force CPU-only processing** | OFF | Ignores the GPU selection and runs APOC on the CPU. Needs an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL); without one, APOC falls back to whatever OpenCL device it finds and a warning is logged. Use it when no compatible GPU is available or GPU processing is unstable. |
+| **GPU Device:** | Best GPU found (your last choice is remembered) | Lists every GPU that OpenCL can see, best first. Pick a discrete GPU if you have one; integrated GPUs work but are much slower for large volumes. Shows **No GPU detected** (greyed out) when there is none. |
+| **Force CPU-only processing** | OFF (ON if no GPU is detected) | Ignores the GPU selection and runs APOC on the CPU. Use it when GPU processing is unstable. If no GPU is detected, it is ticked and locked automatically and a warning appears below it. Needs an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL); without one, APOC falls back to whatever OpenCL device it finds and a warning is logged. |
 
 The device cannot be changed while a training or segmentation run is in progress.
 

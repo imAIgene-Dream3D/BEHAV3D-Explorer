@@ -5463,7 +5463,8 @@ class APOCWidget(QWidget):
 
         pc = _cfg_get(self.metadata_loader.behav3d_parameters, "pixel_classifier", {}) or {}
 
-        # Discover available OpenCL devices and restore last saved choice.
+        # List the GPUs, best first, and restore the last saved choice. The CPU
+        # is only reachable through the "Force CPU-only" checkbox below.
         self._apoc_gpu_devices = self._discover_apoc_gpu_devices()
 
         gpu_row = QHBoxLayout()
@@ -5476,7 +5477,7 @@ class APOCWidget(QWidget):
             if saved_gpu and saved_gpu in self._apoc_gpu_devices:
                 self.combo_gpu_device.setCurrentText(saved_gpu)
         else:
-            self.combo_gpu_device.addItem("Auto (default OpenCL device)")
+            self.combo_gpu_device.addItem("No GPU detected")
             self.combo_gpu_device.setEnabled(False)
         gpu_row.addWidget(self.combo_gpu_device, stretch=1)
         gpu_row.addStretch()
@@ -5485,21 +5486,30 @@ class APOCWidget(QWidget):
         force_cpu_row = QHBoxLayout()
         self.btn_force_cpu = QCheckBox("Force CPU-only processing")
         self.btn_force_cpu.setToolTip("Override GPU selection and run pyclesperanto on the CPU")
-        is_force_cpu = bool(pc.get("force_cpu", False))
+        # Without a GPU the CPU is the only option: tick the box and lock it.
+        is_force_cpu = bool(pc.get("force_cpu", False)) or not self._apoc_gpu_devices
         self.btn_force_cpu.setChecked(is_force_cpu)
+        self.btn_force_cpu.setEnabled(bool(self._apoc_gpu_devices))
         if is_force_cpu:
             self.combo_gpu_device.setEnabled(False)
         force_cpu_row.addWidget(self.btn_force_cpu)
         force_cpu_row.addWidget(HelpButton(
             "Force CPU-only Processing",
-            "Run the pixel classifier on the CPU instead of the GPU. Use this if you "
-            "have no compatible GPU or GPU processing is unstable.\n"
+            "Run the pixel classifier on the CPU instead of the GPU. Use this if "
+            "GPU processing is unstable. It is ticked automatically when no GPU is "
+            "detected.\n"
             "\n"
             "It needs an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL); "
             "without it the setting may have no effect."
         ))
         force_cpu_row.addStretch()
         layout.addLayout(force_cpu_row)
+
+        self.lbl_no_gpu = QLabel("⚠️ No GPU detected: APOC runs on the CPU, which is slower.")
+        self.lbl_no_gpu.setWordWrap(True)
+        self.lbl_no_gpu.setStyleSheet("color: #ffa500; font-size: 11px;")
+        self.lbl_no_gpu.setVisible(not self._apoc_gpu_devices)
+        layout.addWidget(self.lbl_no_gpu)
 
         # ── Training section (embedded APOCTrainingWidget) ──────
         self.training_group = QGroupBox("🎯 APOC Classifier Training")
@@ -5712,9 +5722,13 @@ class APOCWidget(QWidget):
         self._apply_apoc_gpu_selection(log_message=False)
 
     def _discover_apoc_gpu_devices(self):
+        """Names of the OpenCL GPUs, best first (empty if there are none)."""
         try:
             import pyclesperanto_prototype as cle
-            names = list(cle.available_device_names() or [])
+            from behav3d.core.opencl_env import device_preference
+            # pyclesperanto sorts worst first.
+            names = list(cle.available_device_names(
+                dev_type="gpu", score_key=device_preference) or [])[::-1]
         except Exception:
             names = []
 
@@ -5734,7 +5748,7 @@ class APOCWidget(QWidget):
         self._apply_apoc_gpu_selection(log_message=True)
 
     def _on_force_cpu_toggled(self, checked):
-        self.combo_gpu_device.setEnabled(not checked)
+        self.combo_gpu_device.setEnabled(not checked and bool(self._apoc_gpu_devices))
         self._save_apoc_params_to_yaml()
         self._apply_apoc_gpu_selection(log_message=True)
 
@@ -5749,20 +5763,17 @@ class APOCWidget(QWidget):
         if hasattr(self, 'btn_force_cpu') and self.btn_force_cpu.isChecked():
             try:
                 import pyclesperanto_prototype as cle
-                import warnings
-                with warnings.catch_warnings(record=True) as w:
-                    warnings.simplefilter("always")
-                    device = cle.select_device("CPU")
-                    
-                    device_name = device.name if hasattr(device, 'name') else str(device)
-                    warning_msg = str(w[-1].message) if len(w) > 0 else ""
-                    
-                    if log_message:
-                        if "CPU" not in device_name and "No OpenCL device found" in warning_msg:
-                            self.log(f"⚠️ OpenCL CPU driver missing. Fell back to: {device_name}")
-                            self.log("To run APOC on the CPU, install an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL).")
-                        else:
-                            self.log(f"APOC: Forced OpenCL device '{device_name}'")
+                # Select by type: many CPUs do not have "CPU" in their name.
+                has_cpu = bool(cle.available_device_names(dev_type="cpu"))
+                device = cle.select_device(dev_type="cpu") if has_cpu else cle.select_device()
+                device_name = device.name if hasattr(device, 'name') else str(device)
+
+                if log_message:
+                    if has_cpu:
+                        self.log(f"APOC: Forced OpenCL device '{device_name}'")
+                    else:
+                        self.log(f"⚠️ OpenCL CPU driver missing. Fell back to: {device_name}")
+                        self.log("To run APOC on the CPU, install an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL).")
                 return True
             except Exception as e:
                 if log_message:
@@ -7251,10 +7262,13 @@ class APOCWidget(QWidget):
             pc["apoc_strategy"] = self._training_widget.strategy_combo.currentText()
         if hasattr(self, 'spin_examples') and self.spin_examples is not None:
             pc["examples_per_sample"] = self.spin_examples.value()
-        if hasattr(self, 'combo_gpu_device') and self.combo_gpu_device is not None:
-            pc["gpu_device_name"] = self._selected_gpu_device_name()
-        if hasattr(self, 'btn_force_cpu') and self.btn_force_cpu is not None:
-            pc["force_cpu"] = self.btn_force_cpu.isChecked()
+        # Without a GPU the CPU is forced automatically; keep the saved choice so
+        # the project uses the GPU again on a computer that has one.
+        if getattr(self, '_apoc_gpu_devices', None):
+            if hasattr(self, 'combo_gpu_device') and self.combo_gpu_device is not None:
+                pc["gpu_device_name"] = self._selected_gpu_device_name()
+            if hasattr(self, 'btn_force_cpu') and self.btn_force_cpu is not None:
+                pc["force_cpu"] = self.btn_force_cpu.isChecked()
             
         if hasattr(self, 'spin_workers') and hasattr(self, 'check_process_all'):
             pc["workers"] = self.spin_workers.value()
