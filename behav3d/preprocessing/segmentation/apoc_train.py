@@ -29,7 +29,7 @@ from qtpy.QtWidgets import (
     QCheckBox, QGroupBox, QPlainTextEdit, QApplication, QScrollArea,
     QSizePolicy, QTabWidget, QFrame, QMessageBox,
     QDialog, QTableWidget, QTableWidgetItem, QHeaderView,
-    QListWidget, QAbstractItemView, QDialogButtonBox,
+    QListWidget, QAbstractItemView, QDialogButtonBox, QRadioButton, QButtonGroup,
 )
 from qtpy.QtCore import Qt, Signal, QTimer, QSize
 
@@ -2429,6 +2429,8 @@ class APOCTrainingWidget(QWidget):
     # Emitted when imported training data is applied or cleared.
     import_applied = Signal()
     import_cleared = Signal()
+    # Emitted with "separate" or "shared" when the classifier mode changes.
+    classifier_mode_changed = Signal(str)
 
     STRATEGIES = [
         "APOC (Direct Instance Segmentation)",
@@ -2456,8 +2458,12 @@ class APOCTrainingWidget(QWidget):
         extra_toolbar_widgets=None,
         pixel_sizes=None,
         scrollable=True,
+        external_mode_controls=False,
     ):
         super().__init__(parent)
+        # True when the host page places ``mode_box`` and ``shared_legend_box``
+        # itself (and shows the shared legend only when its session is active).
+        self._external_mode_controls = bool(external_mode_controls)
         # False when the host page already scrolls: a scroll area inside it
         # would show the training controls in a small window of their own.
         self._scrollable = bool(scrollable)
@@ -2492,10 +2498,13 @@ class APOCTrainingWidget(QWidget):
         self._classifier_mode = mode if (mode in CLASSIFIER_MODES and self._shared_available) else "separate"
         self.label_map = _shared_label_map(all_cell_types) if self._shared_available else None
         self._params_visible = True
-        self._shared_page = None
-        self.mode_combo = None
+        self.mode_box = None          # "Classifier" group with the two radio buttons
+        self.mode_buttons = {}        # mode -> QRadioButton
+        self.shared_legend_box = None  # shared legend + copy button (shared mode)
         self.legend = None
         self.copy_labels_btn = None
+        self.post_box = None          # shared mode: per-cell-type post-processing tabs
+        self.post_tab_widget = None
 
         if instance_controls_mode not in ("docked", "inline"):
             raise ValueError(
@@ -2674,32 +2683,10 @@ class APOCTrainingWidget(QWidget):
         layout.addWidget(title)
 
         if self._shared_available:
-            mode_row = QHBoxLayout()
-            mode_row.addWidget(QLabel("Classifier:"))
-            self.mode_combo = QComboBox()
-            self.mode_combo.addItem("One per cell type", "separate")
-            self.mode_combo.addItem("One shared for all cell types", "shared")
-            self.mode_combo.setCurrentIndex(CLASSIFIER_MODES.index(self._classifier_mode))
-            # Help button beside the label: the combo then ends where the Strategy combo does.
-            mode_help = HelpButton(
-                "One classifier per cell type, or one shared classifier",
-                "One per cell type: each cell type has its own classifier, trained on its own "
-                "label layer (1 = background, 2 = this cell type). Use it when cell types can "
-                "overlap: a voxel may belong to several cell types, or when cell types lie so close "
-                "together that the resolution blurs the border between them.\n\n"
-                "One shared: a single classifier tells all cell types apart, trained on the "
-                "shared 'User Provided Labels' layer (1 = background, 2, 3, … = cell types, "
-                "see the legend in the 'Shared classifier' tab). Use it when cell types are "
-                "mutually exclusive: each voxel gets one cell type or background. Every cell "
-                "type and the background must be painted. Strategy and post-processing stay per "
-                "cell type; probability thresholds may need retuning, because the other cell "
-                "types now count against each type's probability.\n\n"
-                "The dead-cell classifier always stays separate. Both label sets are kept when "
-                "you switch."
-            )
-            mode_row.addWidget(mode_help)
-            mode_row.addWidget(self.mode_combo, stretch=1)
-            layout.addLayout(mode_row)
+            self._build_mode_controls()
+            if not self._external_mode_controls:
+                layout.addWidget(self.mode_box)
+                layout.addWidget(self.shared_legend_box)
 
         # Strategy combo (only when per-cell-type strategy is enabled). Lives
         # above the tab widget so users see it before drilling into a tab.
@@ -2726,7 +2713,8 @@ class APOCTrainingWidget(QWidget):
             layout.addWidget(strat_desc)
 
             help_row = QHBoxLayout()
-            help_row.setContentsMargins(0, 0, 0, 0)
+            # Bottom gap: the tab bar below is drawn above its frame and would touch the "?".
+            help_row.setContentsMargins(0, 0, 0, 6)
             help_lbl = QLabel("Instance preview parameters")
             help_lbl.setStyleSheet("color:#888; font-size:10px;")
             self.strategy_help_button = HelpButton(
@@ -2743,24 +2731,8 @@ class APOCTrainingWidget(QWidget):
         per_tab_strategies = list(self.STRATEGIES) if self._per_cell_type_strategy else None
 
         if self._shared_available:
-            from behav3d.preprocessing.segmentation.convpaint_train import AnnotationLegendTab
-
-            page = QWidget()
-            page.cell_type = SHARED_CLASSIFIER
-            page_layout = QVBoxLayout(page)
-            page_layout.setContentsMargins(0, 0, 0, 0)
-            self.legend = AnnotationLegendTab(self.viewer, self.label_map, has_death=False)
-            page_layout.addWidget(self.legend)
-            self.copy_labels_btn = QtPushButton("Copy per-cell-type labels into the shared layer…")
-            self.copy_labels_btn.setToolTip(
-                "Fill the shared layer from the labels painted per cell type, with a priority "
-                "order for voxels painted as foreground for several cell types."
-            )
-            self.copy_labels_btn.clicked.connect(self._on_copy_labels_to_shared)
-            copy_row = QHBoxLayout()
-            copy_row.setContentsMargins(8, 0, 8, 0)  # the legend's side margins
-            copy_row.addWidget(self.copy_labels_btn)
-            page_layout.addLayout(copy_row)
+            # Shared mode: the main tabs are the classifiers ("Shared classifier", "Dead");
+            # the cell-type tabs move to ``post_tab_widget`` (see _arrange_tabs).
             shared_tab = CellTypeTab(
                 SHARED_CLASSIFIER,
                 self.viewer,
@@ -2771,10 +2743,8 @@ class APOCTrainingWidget(QWidget):
                 instance_controls_inline=(self._instance_controls_mode == "inline"),
                 pixel_sizes=self._pixel_sizes,
             )
-            page_layout.addWidget(shared_tab)
             self.tabs[SHARED_CLASSIFIER] = shared_tab
-            self.tab_widget.addTab(page, "Shared classifier")
-            self._shared_page = page
+            self.tab_widget.addTab(shared_tab, "Shared classifier")
 
         for ct in self._tab_cell_types:
             tab = CellTypeTab(
@@ -2795,6 +2765,16 @@ class APOCTrainingWidget(QWidget):
             self.tab_widget.addTab(tab, ct.capitalize())
 
         layout.addWidget(self.tab_widget)
+
+        if self._shared_available:
+            self.post_box = QWidget()
+            post_layout = QVBoxLayout(self.post_box)
+            post_layout.setContentsMargins(0, 8, 0, 0)
+            post_layout.addWidget(QLabel("<b>Instance segmentation per cell type</b>"))
+            self.post_tab_widget = _CurrentPageTabWidget()
+            post_layout.addWidget(self.post_tab_widget)
+            self.post_box.setVisible(False)
+            layout.addWidget(self.post_box)
 
         # --- Separator ---
         line = QFrame()
@@ -2872,6 +2852,62 @@ class APOCTrainingWidget(QWidget):
             outer_layout.addWidget(content_widget)
         self.setLayout(outer_layout)
 
+    def _build_mode_controls(self):
+        """Build ``mode_box`` (classifier choice) and ``shared_legend_box`` (shared legend)."""
+        from behav3d.preprocessing.segmentation.convpaint_train import AnnotationLegendTab
+
+        self.mode_box = QGroupBox("Classifier")
+        box_layout = QVBoxLayout(self.mode_box)
+        box_layout.setSpacing(2)
+        self._mode_group = QButtonGroup(self.mode_box)
+        for mode, text in (
+            ("separate", "Train one classifier per cell type"),
+            ("shared", "Train one shared classifier for all cell types"),
+        ):
+            button = QRadioButton(text)
+            button.setChecked(mode == self._classifier_mode)
+            self._mode_group.addButton(button)
+            self.mode_buttons[mode] = button
+        mode_help = HelpButton(
+            "One classifier per cell type, or one shared classifier",
+            "One classifier per cell type: each cell type has its own classifier, trained on "
+            "its own label layer (1 = background, 2 = this cell type). Use it when cell types "
+            "can overlap: a voxel may belong to several cell types, or when cell types lie so "
+            "close together that the resolution blurs the border between them.\n\n"
+            "One shared classifier: a single classifier tells all cell types apart, trained on "
+            "the shared 'User Provided Labels' layer (1 = background, 2, 3, … = cell types, "
+            "see the shared legend). Use it when cell types are mutually exclusive: each voxel "
+            "gets one cell type or background. Every cell type and the background must be "
+            "painted. Strategy and post-processing stay per cell type, under 'Instance "
+            "segmentation per cell type'; probability thresholds may need retuning, because "
+            "the other cell types now count against each type's probability.\n\n"
+            "The dead-cell classifier always stays separate. Both label sets are kept when "
+            "you switch."
+        )
+        first_row = QHBoxLayout()
+        first_row.addWidget(self.mode_buttons["separate"], stretch=1)
+        first_row.addWidget(mode_help)
+        box_layout.addLayout(first_row)
+        box_layout.addWidget(self.mode_buttons["shared"])
+
+        self.shared_legend_box = QWidget()
+        legend_layout = QVBoxLayout(self.shared_legend_box)
+        legend_layout.setContentsMargins(0, 0, 0, 0)
+        legend_layout.setSpacing(2)
+        self.legend = AnnotationLegendTab(self.viewer, self.label_map, has_death=self.has_death)
+        legend_layout.addWidget(self.legend)
+        self.copy_labels_btn = QtPushButton("Copy per-cell-type labels into the shared layer…")
+        self.copy_labels_btn.setToolTip(
+            "Fill the shared layer from the labels painted per cell type, with a priority "
+            "order for voxels painted as foreground for several cell types."
+        )
+        self.copy_labels_btn.clicked.connect(self._on_copy_labels_to_shared)
+        copy_row = QHBoxLayout()
+        copy_row.setContentsMargins(8, 0, 8, 0)  # the legend's side margins
+        copy_row.addWidget(self.copy_labels_btn)
+        legend_layout.addLayout(copy_row)
+        self.shared_legend_box.setVisible(False)
+
     def _connect_signals(self):
         self.apply_all_btn.clicked.connect(self._on_apply_to_all)
         self.train_current_btn.clicked.connect(self._on_train_current)
@@ -2885,16 +2921,20 @@ class APOCTrainingWidget(QWidget):
         # inline mode the group already lives in the tab so we do nothing.
         if self._instance_controls_mode == "docked":
             self.tab_widget.currentChanged.connect(lambda _idx: self._refresh_instance_controls())
+            if self.post_tab_widget is not None:
+                self.post_tab_widget.currentChanged.connect(lambda _idx: self._refresh_instance_controls())
         self.tab_widget.currentChanged.connect(self._update_train_current_btn_text)
         self.tab_widget.currentChanged.connect(self._fit_tab_height)
+        if self.post_tab_widget is not None:
+            self.post_tab_widget.currentChanged.connect(self._fit_tab_height)
         if self.strategy_combo is not None:
             self.strategy_combo.currentTextChanged.connect(self._on_global_strategy_changed)
-        if self.mode_combo is not None:
-            self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        for button in self.mode_buttons.values():
+            button.toggled.connect(self._on_mode_changed)
         self._update_train_current_btn_text()
 
     def _current_ct(self):
-        """Cell type of the visible tab (``SHARED_CLASSIFIER`` for the shared classifier tab)."""
+        """Cell type of the visible classifier tab (``SHARED_CLASSIFIER`` for the shared classifier)."""
         widget = self.tab_widget.currentWidget() if hasattr(self, "tab_widget") else None
         return getattr(widget, "cell_type", None)
 
@@ -2927,8 +2967,14 @@ class APOCTrainingWidget(QWidget):
     # Classifier mode (one per cell type / one shared)
     # ------------------------------------------------------------------
 
-    def _on_mode_changed(self, _index=None):
-        mode = self.mode_combo.currentData() if self.mode_combo is not None else "separate"
+    def _checked_mode(self):
+        for mode, button in self.mode_buttons.items():
+            if button.isChecked():
+                return mode
+        return "separate"
+
+    def _on_mode_changed(self, _checked=None):
+        mode = self._checked_mode()
         if mode == self._classifier_mode:
             return
         # Both label sets stay: save what was painted before switching.
@@ -2936,6 +2982,7 @@ class APOCTrainingWidget(QWidget):
         self._classifier_mode = mode
         self._apply_mode(switch_tab=True)
         self._persist_params()
+        self.classifier_mode_changed.emit(mode)
         self._log(
             "Classifier mode: one shared classifier for all cell types."
             if mode == "shared" else "Classifier mode: one classifier per cell type."
@@ -2948,45 +2995,94 @@ class APOCTrainingWidget(QWidget):
         if mode == "shared" and not self._shared_available:
             return
         self._classifier_mode = mode
-        if self.mode_combo is not None:
-            self.mode_combo.blockSignals(True)
-            self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(mode)))
-            self.mode_combo.blockSignals(False)
+        for button in self.mode_buttons.values():
+            button.blockSignals(True)
+        self.mode_buttons[mode].setChecked(True)
+        for button in self.mode_buttons.values():
+            button.blockSignals(False)
         self._apply_mode()
         self._persist_params()
+        self.classifier_mode_changed.emit(mode)
 
     def _apply_mode(self, switch_tab=False):
         """Show the widgets and label layers of the current classifier mode."""
-        shared = self.shared_mode()
-        if self._shared_page is not None:
-            idx = self.tab_widget.indexOf(self._shared_page)
-            self.tab_widget.setTabVisible(idx, shared)
-            if shared and switch_tab:
-                self.tab_widget.setCurrentIndex(idx)
-            elif not shared and self.tab_widget.currentIndex() == idx:
-                self.tab_widget.setCurrentIndex(idx + 1 if idx + 1 < self.tab_widget.count() else 0)
+        if self._shared_available:
+            self._arrange_tabs(switch_tab=switch_tab)
+            if not self._external_mode_controls:
+                self.shared_legend_box.setVisible(self.shared_mode())
+                if self.shared_mode():
+                    self.refresh_legend()
         self._apply_param_visibility()
         self._apply_label_layer_visibility()
         self._update_train_current_btn_text()
         self._fit_tab_height()
 
-    def _fit_tab_height(self, *_args):
-        """Size the tab area to the visible tab rather than the tallest one.
+    def _arrange_tabs(self, switch_tab=False):
+        """Put the tabs of the current mode in place.
 
-        A QTabWidget is as tall as its tallest page; the shared classifier's page
-        (legend + all classifier settings) would leave a large empty area under
-        the short cell-type tabs. Pages that are not shown are left out of the
-        size by giving them an ``Ignored`` vertical size policy.
+        Separate: classifier tabs are the cell types and Dead. Shared: the classifier
+        tabs are "Shared classifier" and Dead; the cell-type tabs (strategy and
+        post-processing only) move to the "Instance segmentation per cell type" tabs.
+        """
+        shared = self.shared_mode()
+        main, post = self.tab_widget, self.post_tab_widget
+        previous = main.currentWidget()
+        cell_pages = [(ct, self.tabs[ct]) for ct in self.all_cell_types]
+        shared_page = self.tabs[SHARED_CLASSIFIER]
+        main.blockSignals(True)
+        post.blockSignals(True)
+        try:
+            for page in [shared_page] + [page for _ct, page in cell_pages]:
+                for tabs in (main, post):
+                    index = tabs.indexOf(page)
+                    if index >= 0:
+                        tabs.removeTab(index)
+            if shared:
+                main.insertTab(0, shared_page, "Shared classifier")
+                for ct, page in cell_pages:
+                    post.addTab(page, ct.capitalize())
+                post.setCurrentIndex(0)
+            else:
+                for k, (ct, page) in enumerate(cell_pages):
+                    main.insertTab(k, page, ct.capitalize())
+                shared_page.hide()
+            index = main.indexOf(previous)
+            main.setCurrentIndex(0 if switch_tab or index < 0 else index)
+        finally:
+            main.blockSignals(False)
+            post.blockSignals(False)
+        self.post_box.setVisible(shared)
+        # One signal for the final state (Train/Run labels, tab height, instance controls).
+        main.currentChanged.emit(main.currentIndex())
+        post.currentChanged.emit(post.currentIndex())
+
+    def refresh_legend(self):
+        """Redraw the shared legend (counts and colours of the shared label layer)."""
+        if self.legend is not None:
+            try:
+                self.legend.refresh()
+            except Exception:
+                pass
+
+    def _fit_tab_height(self, *_args):
+        """Size each tab area to its visible tab rather than its tallest one.
+
+        A QTabWidget is as tall as its tallest page; a long classifier tab would
+        leave a large empty area under the short ones. Pages that are not shown
+        are left out of the size by giving them an ``Ignored`` vertical size policy.
         """
         own_policies = self.__dict__.setdefault("_page_vpolicy", {})  # page -> its own vertical policy
-        current = self.tab_widget.currentWidget()
-        for i in range(self.tab_widget.count()):
-            page = self.tab_widget.widget(i)
-            policy = page.sizePolicy()
-            own = own_policies.setdefault(page, policy.verticalPolicy())
-            policy.setVerticalPolicy(own if page is current else QSizePolicy.Ignored)
-            page.setSizePolicy(policy)
-        self.tab_widget.updateGeometry()
+        for tabs in (self.tab_widget, self.post_tab_widget):
+            if tabs is None:
+                continue
+            current = tabs.currentWidget()
+            for i in range(tabs.count()):
+                page = tabs.widget(i)
+                policy = page.sizePolicy()
+                own = own_policies.setdefault(page, policy.verticalPolicy())
+                policy.setVerticalPolicy(own if page is current else QSizePolicy.Ignored)
+                page.setSizePolicy(policy)
+            tabs.updateGeometry()
 
     def _apply_param_visibility(self):
         shared = self.shared_mode()
@@ -3022,11 +3118,8 @@ class APOCTrainingWidget(QWidget):
         visible = self._label_layer_visible(layer.name)
         if visible is not None:
             layer.visible = visible
-        if layer.name == UNIFIED_LABELS_LAYER and self.legend is not None:
-            try:
-                self.legend.refresh()
-            except Exception:
-                pass
+        if layer.name == UNIFIED_LABELS_LAYER:
+            self.refresh_legend()
 
     def _on_copy_labels_to_shared(self):
         """Copy the per-cell-type labels into the shared layer, with a priority order for overlaps."""
@@ -3060,8 +3153,7 @@ class APOCTrainingWidget(QWidget):
             shared, per_type, order, self.label_map["celltype_to_label"],
         )
         layer.data = merged
-        if self.legend is not None:
-            self.legend.refresh()
+        self.refresh_legend()
         self._log(
             f"Copied {stats['copied']:,} voxels into the shared labels "
             f"(priority: {' > '.join(order)}); {stats['conflicts']:,} voxels painted as foreground "
@@ -3084,6 +3176,9 @@ class APOCTrainingWidget(QWidget):
                 widget.setParent(None)
 
         current_tab = self.tabs.get(self._current_ct())
+        if self.shared_mode() and self._current_ct() == SHARED_CLASSIFIER:
+            # The shared classifier has no post-processing: show the cell type's.
+            current_tab = self.post_tab_widget.currentWidget()
         group = getattr(current_tab, "instance_group", None)
 
         if group is None:
@@ -3253,8 +3348,8 @@ class APOCTrainingWidget(QWidget):
         self.train_current_btn.setVisible(visible)
         self.train_all_btn.setVisible(visible)
         self.save_labels_btn.setVisible(visible)
-        if self.mode_combo is not None:
-            self.mode_combo.setEnabled(visible)
+        if self.mode_box is not None:
+            self.mode_box.setEnabled(visible)
         if self.copy_labels_btn is not None:
             self.copy_labels_btn.setVisible(visible)
         self._apply_param_visibility()

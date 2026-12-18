@@ -6249,8 +6249,21 @@ class APOCWidget(QWidget):
                 child.widget().deleteLater()
         legend = PerClassLegendWidget(self.viewer, all_cell_types, has_death)
         self.legend_container.layout().addWidget(legend)
-        self.legend_container.setVisible(True)
+        self._update_apoc_legend_visibility()
         return True
+
+    def _update_apoc_legend_visibility(self, *_args):
+        """Show the legend of the classifier mode: per cell type, or the shared legend."""
+        tw = self._training_widget
+        active = bool(getattr(self, "_is_session_active", False))
+        shared = tw is not None and tw.shared_mode()
+        has_legend = self.legend_container.layout().count() > 0
+        self.legend_container.setVisible(active and has_legend and not shared)
+        box = getattr(tw, "shared_legend_box", None)
+        if box is not None:
+            box.setVisible(active and shared)
+            if active and shared:
+                tw.refresh_legend()  # the shared layer may have been added after the last draw
 
     def _configure_user_label_layer(self, layer):
         """Configure a user label layer for simplified APOC usage."""
@@ -6283,6 +6296,7 @@ class APOCWidget(QWidget):
             if child.widget():
                 child.widget().deleteLater()
         self.legend_container.setVisible(False)
+        self._update_apoc_legend_visibility()
 
     def _save_apoc_user_labels(self, allow_sync_fallback=False):
         """Save APOC user labels to disk in the background.
@@ -6433,6 +6447,12 @@ class APOCWidget(QWidget):
                 self._training_widget.cleanup()
             except Exception:
                 pass
+            # The classifier choice and shared legend sit in this page's layout.
+            for box in (self._training_widget.mode_box, self._training_widget.shared_legend_box):
+                if box is not None:
+                    self.training_layout.removeWidget(box)
+                    box.hide()
+                    box.deleteLater()
             self.training_layout.removeWidget(self._training_widget)
             self._training_widget.hide()
             self._training_widget.deleteLater()
@@ -6513,6 +6533,7 @@ class APOCWidget(QWidget):
             extra_toolbar_widgets=toolbar_widgets,
             pixel_sizes=_pixel_sizes,
             scrollable=False,  # the APOC page scrolls as a whole
+            external_mode_controls=True,  # placed under Export / with the legends below
         )
         # Pre-select the saved global strategy via the widget's combo (this
         # also propagates per-tab visibility for ``Advanced`` mode).
@@ -6536,6 +6557,13 @@ class APOCWidget(QWidget):
         tw.training_finished.connect(self._on_training_finished_update_export_btn)
         tw.import_applied.connect(self._on_import_applied)
         tw.import_cleared.connect(self._on_import_cleared)
+        tw.classifier_mode_changed.connect(self._update_apoc_legend_visibility)
+        if tw.mode_box is not None:
+            # Classifier choice right under "Export Training Bundle…"; the shared
+            # legend takes the per-cell-type legend's place in shared mode.
+            layout = self.training_layout
+            layout.insertWidget(layout.indexOf(self.btn_export_bundle) + 1, tw.mode_box)
+            layout.insertWidget(layout.indexOf(self.legend_container) + 1, tw.shared_legend_box)
 
         # Add global "▶ Run [CellType] Segmentation" button below the
         # train buttons. Lives in the same APOC layout as the Train buttons.
@@ -6601,6 +6629,7 @@ class APOCWidget(QWidget):
         self.training_layout.addWidget(self._training_widget)
         self._training_widget.setVisible(True)
         self._update_training_controls_state()
+        self._update_apoc_legend_visibility()
 
         # Enable import button now that cell types are known
         self.btn_import_training.setEnabled(True)

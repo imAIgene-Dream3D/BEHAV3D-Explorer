@@ -409,3 +409,90 @@ def test_shared_label_layer_is_not_styled_as_a_binary_layer(tmp_path, monkeypatc
     tags = {spec["name"]: spec["tag"] for spec in payload["layers"]}
     assert tags["User Provided Labels"] != "user_labels"
     assert tags["User Provided Labels (Tcell)"] == "user_labels"  # per-type layers stay binary
+
+
+# ---------------------------------------------------------------------------
+# APOC page layout: classifier choice, legends and tabs per mode
+# ---------------------------------------------------------------------------
+
+def _apoc_page(tmp_path, monkeypatch):
+    """The real APOC page on a canvas-free viewer, as after "Generate Training Data"."""
+    import pandas as pd
+    from napari.components import ViewerModel
+    from qtpy.QtWidgets import QApplication
+    from behav3d.napari._segmentation import APOCWidget, PerClassLegendWidget
+
+    app = QApplication.instance() or QApplication([])
+    # Building the page selects its first listed OpenCL device for the whole process
+    # (here possibly a CPU runtime), which later GPU tests would then run on.
+    monkeypatch.setattr(APOCWidget, "_apply_apoc_gpu_selection", lambda self, log_message=True: False)
+    viewer = ViewerModel()
+    shape = (2, 4, 16, 16)
+    for i in range(2):
+        viewer.add_image(np.random.rand(*shape), name=f"Channel {i}")
+    for name in ("Tumor", "Tcell", "Dead"):
+        viewer.add_labels(np.zeros(shape, np.int16), name=f"User Provided Labels ({name})")
+    metadata = pd.DataFrame({"or_tumor_line_condition": ["a"], "im_tcell_line_condition": ["b"],
+                             "dead_channel": [2]})
+    loader = types.SimpleNamespace(metadata=metadata, output_dir=str(tmp_path),
+                                   behav3d_parameters={"apoc": {}, "pixel_classifier": {}})
+    page = APOCWidget(viewer, loader, log_callback=lambda *_: None)
+    page._on_metadata_updated()
+    page._is_session_active = True
+    page.legend_container.layout().addWidget(PerClassLegendWidget(viewer, ["tumor", "tcell"], True))
+    page._update_training_controls_state()
+    page._training_widget.set_classifier_params_visible(True)
+    page._update_apoc_legend_visibility()
+    return app, page
+
+
+def _tab_texts(tabs):
+    return [tabs.tabText(i) for i in range(tabs.count())]
+
+
+def test_apoc_page_layout_follows_the_classifier_mode(tmp_path, monkeypatch):
+    app, page = _apoc_page(tmp_path, monkeypatch)
+    tw = page._training_widget
+    layout = page.training_layout
+    # The choice sits right under "Export Training Bundle…", the shared legend under the per-type one.
+    assert layout.indexOf(tw.mode_box) == layout.indexOf(page.btn_export_bundle) + 1
+    assert layout.indexOf(tw.shared_legend_box) == layout.indexOf(page.legend_container) + 1
+
+    def state():
+        app.processEvents()
+        return (_tab_texts(tw.tab_widget), _tab_texts(tw.post_tab_widget), not tw.post_box.isHidden(),
+                not page.legend_container.isHidden(), not tw.shared_legend_box.isHidden())
+
+    assert state() == (["Tumor", "Tcell", "Dead"], [], False, True, False)
+    tw.mode_buttons["shared"].setChecked(True)
+    assert state() == (["Shared classifier", "Dead"], ["Tumor", "Tcell"], True, False, True)
+    assert tw.train_current_btn.text() == "▶ Train shared classifier"
+    assert page._global_run_instance_btn.text() == "▶ Run All Cell Types Segmentation"
+    tw.tab_widget.setCurrentIndex(1)
+    assert tw.train_current_btn.text() == "▶ Train Dead classifier"
+    tw.post_tab_widget.setCurrentIndex(1)  # post-processing tabs leave Train and Run alone
+    assert page._global_run_instance_btn.text() == "▶ Run Dead Segmentation"
+    tw.mode_buttons["separate"].setChecked(True)
+    assert state() == (["Tumor", "Tcell", "Dead"], [], False, True, False)
+    tw.set_classifier_mode("shared")  # queue replay takes the same path
+    assert state() == (["Shared classifier", "Dead"], ["Tumor", "Tcell"], True, False, True)
+    assert tw.mode_buttons["shared"].isChecked()
+
+    page.cleanup_session()
+    app.processEvents()
+    assert page.legend_container.isHidden() and tw.shared_legend_box.isHidden()
+
+
+def test_shared_legend_shows_layer_colours_once_the_layer_exists(tmp_path, monkeypatch):
+    from behav3d.preprocessing.segmentation.convpaint_train import _napari_label_color
+
+    _app, page = _apoc_page(tmp_path, monkeypatch)
+    tw = page._training_widget
+    tw.set_classifier_mode("shared")
+    grey = "rgba(160, 160, 160"
+    table = tw.legend.table
+    assert all(grey in table.cellWidget(r, 1).styleSheet() for r in range(table.rowCount()))
+    layer = page.viewer.add_labels(np.zeros((2, 4, 16, 16), np.int16), name="User Provided Labels")
+    colour = _napari_label_color(layer, 3)
+    assert f"rgba({colour.red()}, {colour.green()}, {colour.blue()}" in table.cellWidget(2, 1).styleSheet()
+    assert not any(grey in table.cellWidget(r, 1).styleSheet() for r in range(table.rowCount()))

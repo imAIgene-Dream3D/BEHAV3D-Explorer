@@ -509,6 +509,7 @@ class AnnotationLegendTab(QWidget):
         self.btn_refresh.clicked.connect(self.refresh)
         button_row.addWidget(self.btn_refresh)
         button_row.addStretch()
+        layout.addLayout(button_row)  # right under the table it refreshes
         self.note = QLabel(
             "<i>Death is a separate binary classifier — annotate it on the "
             "<b>User Provided Labels (Dead)</b> layer.</i>"
@@ -535,7 +536,6 @@ class AnnotationLegendTab(QWidget):
             dead_row.addWidget(create_button("2: Foreground", "#00ffff", layer_name, 2))
             layout.addLayout(dead_row)
 
-        layout.addLayout(button_row)
         layout.addStretch()
         self.setLayout(layout)
 
