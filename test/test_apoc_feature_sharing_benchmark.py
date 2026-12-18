@@ -2,11 +2,12 @@
 
 Synthetic spheres only (see ``_apoc_synth``): 3 channels, by default 30
 example timepoints (10 samples × 3 examples) of 32 × 192 × 192, labels painted
-on 2 of them. Three classifiers as in the user's example:
+on 2 of them. Two classifiers with the same 13 features per channel (``original``
+plus Gauss, DoG, LoG and SoG at sigma 1, 5 and 15), forests of the widget's
+default size (depth 5, 100 trees):
 
 * tcell    — channels 0 + 1
-* organoid — channels 1 + 2   (channel 1 and ``difference_of_gaussian=5`` shared with tcell)
-* dead     — channel 2         (shares channel 2 features with organoid)
+* organoid — channels 1 + 2   (all 13 channel 1 features shared with tcell)
 
 Rows (old vs new, after a warm-up, best of ``APOC_BENCH_REPEATS``):
 
@@ -23,7 +24,8 @@ Outputs are asserted equal; speeds are only printed, never asserted.
 
 Run:  BEHAV3D_RUN_SLOW=1 python -m pytest test/test_apoc_feature_sharing_benchmark.py -s
 Size: APOC_BENCH_T (30), APOC_BENCH_SHAPE ("32,192,192"), APOC_BENCH_SAMPLES (2),
-      APOC_BENCH_APPLY_T (10), APOC_BENCH_REPEATS (3).
+      APOC_BENCH_APPLY_T (10), APOC_BENCH_REPEATS (3), APOC_BENCH_DEPTH (5),
+      APOC_BENCH_TREES (100).
 """
 import os
 import shutil
@@ -33,7 +35,6 @@ import numpy as np
 import pytest
 
 from _apoc_synth import (
-    JOBS,
     opencl_available,
     paint_labels,
     read_outputs,
@@ -52,7 +53,20 @@ SHAPE = tuple(int(v) for v in os.environ.get("APOC_BENCH_SHAPE", "32,192,192").s
 N_SAMPLES = int(os.environ.get("APOC_BENCH_SAMPLES", 2))
 APPLY_T = int(os.environ.get("APOC_BENCH_APPLY_T", 10))
 REPEATS = int(os.environ.get("APOC_BENCH_REPEATS", 3))
+DEPTH = int(os.environ.get("APOC_BENCH_DEPTH", 5))
+TREES = int(os.environ.get("APOC_BENCH_TREES", 100))
 PAINTED = [3, 17] if T > 17 else [0, T - 1]
+
+FEATURES = " ".join(
+    ["original"]
+    + [f"{op}={s}" for op in ("gaussian_blur", "difference_of_gaussian",
+                              "laplace_box_of_gaussian_blur", "sobel_of_gaussian_blur")
+       for s in (1, 5, 15)]
+)
+JOBS = {
+    "tcell": ([0, 1], FEATURES),
+    "organoid": ([1, 2], FEATURES),
+}
 
 
 def _best_of(fn, repeats=REPEATS):
@@ -135,10 +149,11 @@ def bench(tmp_path_factory):
     root = tmp_path_factory.mktemp("apoc_bench")
     img, small, large = sphere_stack(T, SHAPE, seed=7)
     channel_images = {c: img[:, c] for c in range(img.shape[1])}
-    truth = {"tcell": small, "organoid": large, "dead": large}
+    truth = {"tcell": small, "organoid": large}
     labels = {ct: paint_labels(truth[ct], PAINTED, seed=i + 1) for i, ct in enumerate(JOBS)}
     pixelclass = root / "base" / "images" / "PixelClassification"
-    paths = train_synthetic_classifiers(pixelclass, img, small, large, painted=PAINTED)
+    paths = train_synthetic_classifiers(pixelclass, img, small, large, painted=PAINTED, jobs=JOBS,
+                                        max_depth=DEPTH, num_ensembles=TREES)
     classifiers = {ct: apoc.ObjectSegmenter(opencl_filename=str(p)) for ct, p in paths.items()}
     return root, channel_images, labels, classifiers
 
@@ -208,7 +223,7 @@ def test_batch_apply(bench):
         if out.exists():
             shutil.rmtree(out)
         shutil.copytree(root / "base", out)
-        md = segmentation_project(root / "raw_store", img, sample_names=samples)
+        md = segmentation_project(root / "raw_store", img, sample_names=samples, with_dead=False)
         stats = {"computed": 0, "requested": 0}
         real_clear = apoc_segment.FeatureCache.clear
 
@@ -249,6 +264,8 @@ def test_print_table(capsys):
         "",
         f"APOC feature sharing — synthetic spheres, 3 channels, {T} example timepoints of {SHAPE}, "
         f"labels on {len(PAINTED)}",
+        f"tcell ch0+1, organoid ch1+2, {len(FEATURES.split())} features per channel, "
+        f"forests depth {DEPTH} × {TREES} trees",
         f"{'':58s} {'old s':>8s} {'new s':>8s} {'speed-up':>9s} {'feature images old → new':>26s}",
     ]
     for r in ROWS:

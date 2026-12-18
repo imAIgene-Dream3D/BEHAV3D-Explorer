@@ -118,6 +118,87 @@ def test_release_keeps_only_what_a_later_classifier_needs(fake_apoc):
     assert fake_apoc.count((2.0, "difference_of_gaussian=5.0")) == 1
 
 
+# A {ch0, ch1}, B {ch2, ch3}, C {ch0, ch2}: in the given order ch0 is held through B
+# (3 at once); running C before B never holds more than one classifier's own (2).
+_ABC = [([0, 1], "gaussian_blur=1"), ([2, 3], "gaussian_blur=1"), ([0, 2], "gaussian_blur=1")]
+
+
+def test_classifier_order_holds_fewest_features():
+    from behav3d.preprocessing.segmentation.apoc_features import classifier_order, peak_held
+
+    assert peak_held(_ABC) == 3
+    order = classifier_order(_ABC)
+    assert order == [0, 2, 1]
+    assert peak_held(_ABC, order) == 2
+    # A cycle (ch0+1, ch1+2, ch2+0) holds 3 in every order: the given order is kept.
+    cycle = [([0, 1], "gaussian_blur=1"), ([1, 2], "gaussian_blur=1"), ([2, 0], "gaussian_blur=1")]
+    assert classifier_order(cycle) == [0, 1, 2]
+    assert classifier_order(_ABC[:2]) == [0, 1]
+    assert classifier_order([]) == []
+
+
+def test_classifier_order_greedy_beyond_seven():
+    from behav3d.preprocessing.segmentation.apoc_features import classifier_order, peak_held
+
+    # Eight classifiers, each its own channel plus the shared channel 99, except the
+    # first and last, which share channel 50: they should end up next to each other.
+    reqs = [([i, 99], "gaussian_blur=1") for i in range(8)]
+    reqs[0] = ([0, 50], "gaussian_blur=1")
+    reqs[7] = ([7, 50], "gaussian_blur=1")
+    order = classifier_order(reqs)
+    assert sorted(order) == list(range(8))
+    assert peak_held(reqs, order) <= peak_held(reqs)
+
+
+def _max_held_spy(monkeypatch):
+    """Record ``FeatureCache.held`` after every ``features_for`` (the peak during a classifier)."""
+    seen = []
+    real = FeatureCache.features_for
+
+    def spy(self, keys, spec):
+        out = real(self, keys, spec)
+        seen.append(self.held)
+        return out
+
+    monkeypatch.setattr(FeatureCache, "features_for", spy)
+    return seen
+
+
+def test_predict_multi_runs_in_low_memory_order(fake_apoc, monkeypatch):
+    from behav3d.preprocessing.segmentation.apoc_features import PredictionJob, predict_multi
+
+    class _Clf:
+        def __init__(self, value):
+            self.value = value
+
+        def predict(self, features):
+            return np.full(np.asarray(features[0]).shape, self.value)
+
+    images = {c: np.full((1, 2, 4, 4), float(c + 1)) for c in range(4)}
+    jobs = [PredictionJob(name, _Clf(k + 1), chs, spec)
+            for k, (name, (chs, spec)) in enumerate(zip("ABC", _ABC))]
+    seen = _max_held_spy(monkeypatch)
+    out = predict_multi(images, jobs)
+    assert max(seen) == 2
+    assert list(out) == ["A", "B", "C"]  # results keep the jobs' order
+    assert [int(out[n][0].flat[0]) for n in "ABC"] == [1, 2, 3]
+
+
+def test_training_runs_in_low_memory_order(fake_apoc, monkeypatch):
+    images = {c: np.full((1, 2, 4, 4), float(c + 1)) for c in range(4)}
+    labels = np.zeros((1, 2, 4, 4), np.uint8)
+    labels[0, 0, 0, 0] = 1
+    labels[0, 1, 2, 2] = 2
+    seen = _max_held_spy(monkeypatch)
+    data = training_pixels_multi(images, [TrainingJob(labels, chs, spec) for chs, spec in _ABC])
+    assert max(seen) == 2
+    # each job keeps its own columns: channel values × the token factor
+    factor = len(feature_tokens("gaussian_blur=1")[0]) + 1
+    for (chs, _spec), (X, y, _nd) in zip(_ABC, data):
+        assert X[0].tolist() == [float(c + 1) * factor for c in chs]
+        assert y.tolist() == [1, 2]
+
+
 class _RecordingImage:
     """A (T, Z, Y, X) image that records which timepoints were read."""
 
@@ -393,6 +474,47 @@ def test_batch_outputs_identical_with_and_without_sharing(trained_project, direc
     assert set(outs[True]) == set(outs[False]) and len(outs[True]) == 5  # 2 × (mask, segments) + dead
     for name, arr in outs[True].items():
         assert np.array_equal(arr, outs[False][name]), name
+
+
+@needs_gpu
+def test_batch_outputs_identical_in_any_classifier_order(trained_project, monkeypatch):
+    """Reversed order (death first, then the cell types backwards) gives the same outputs and
+    the same shared-feature counts as the default order."""
+    from behav3d.preprocessing.segmentation import apoc_segment
+
+    root, img = trained_project
+    seen_orders = []
+    real_order = apoc_segment.classifier_order
+
+    def reversed_order(requests):
+        requests = list(requests)
+        seen_orders.append(len(requests))
+        return list(reversed(range(len(requests))))
+
+    outs, counts = {}, {}
+    for name in ("default", "reversed"):
+        if name == "reversed":
+            monkeypatch.setattr(apoc_segment, "classifier_order", reversed_order)
+        out, md = _fresh(root, f"order_{name}", img)
+        stats = {"computed": 0, "requested": 0}
+        real_clear = apoc_segment.FeatureCache.clear
+
+        def counting_clear(self, stats=stats, real_clear=real_clear):
+            stats["computed"] += self.computed
+            stats["requested"] += self.requested
+            return real_clear(self)
+
+        monkeypatch.setattr(apoc_segment.FeatureCache, "clear", counting_clear)
+        apoc_segment.run_apoc_segmentation(out, md, "", per_ct_strategies=STRATEGIES)
+        monkeypatch.setattr(apoc_segment.FeatureCache, "clear", real_clear)
+        outs[name], counts[name] = read_outputs(out), stats
+    monkeypatch.setattr(apoc_segment, "classifier_order", real_order)
+
+    assert seen_orders and all(n == 3 for n in seen_orders)  # tcell, organoid and death were reordered
+    assert set(outs["default"]) == set(outs["reversed"]) and len(outs["default"]) == 5
+    for name, arr in outs["default"].items():
+        assert np.array_equal(arr, outs["reversed"][name]), name
+    assert counts["default"] == counts["reversed"]
 
 
 @needs_gpu

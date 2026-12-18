@@ -14,8 +14,10 @@ A feature computed as part of a larger feature string is bitwise identical to
 the same feature computed alone (``generate_feature_stack`` computes every
 token independently, reusing only identical inner blurs).
 
-Each feature image is freed after its last use, and a frame falls back to
-per-classifier features when the GPU runs out of memory.
+Each feature image is freed after its last use. Classifiers run in the order
+that holds the fewest shared feature images at once (:func:`classifier_order`),
+and a frame falls back to per-classifier features when the GPU still runs out
+of memory.
 """
 from __future__ import annotations
 
@@ -191,6 +193,61 @@ def feature_overlap(requests: Iterable[Tuple[Sequence[Hashable], str]]) -> Tuple
     return len(uses), total, sum(1 for n in uses.values() if n > 1)
 
 
+def _pair_sets(requests: Sequence[Tuple[Sequence[Hashable], str]]) -> List[frozenset]:
+    return [frozenset((k, t) for k in keys for t in feature_tokens(spec)) for keys, spec in requests]
+
+
+def _held_per_step(sets: Sequence[frozenset], order: Sequence[int]) -> List[int]:
+    """Feature images held while each classifier of ``order`` runs: its own, plus the ones an
+    earlier classifier computed that a later one still needs (what :meth:`FeatureCache.release` keeps)."""
+    held = []
+    for pos, i in enumerate(order):
+        before = frozenset().union(*(sets[j] for j in order[:pos]))
+        after = frozenset().union(*(sets[j] for j in order[pos + 1:]))
+        held.append(len(sets[i] | (before & after)))
+    return held
+
+
+def peak_held(requests: Sequence[Tuple[Sequence[Hashable], str]], order: Optional[Sequence[int]] = None) -> int:
+    """Most feature images held at once when these classifiers run in ``order`` (default: as given)."""
+    sets = _pair_sets(list(requests))
+    order = list(range(len(sets))) if order is None else list(order)
+    return max(_held_per_step(sets, order), default=0)
+
+
+def classifier_order(requests: Sequence[Tuple[Sequence[Hashable], str]]) -> List[int]:
+    """The order to run these classifiers in so that the fewest feature images are held at once.
+
+    ``requests``: ``[(channel keys, feature string), …]``, one per classifier.
+    Features a later classifier shares are kept in memory until it runs, so the
+    order decides how many images are held next to the current classifier's
+    own. Minimises the peak, then the total held over all steps; ties keep the
+    given order. Exhaustive up to 7 classifiers, greedy beyond. Every order
+    gives the same results; only memory differs.
+    """
+    from itertools import permutations
+
+    sets = _pair_sets(list(requests))
+    n = len(sets)
+    if n <= 2:
+        return list(range(n))
+
+    def cost(order):
+        held = _held_per_step(sets, order)
+        return max(held), sum(held)
+
+    if n <= 7:
+        return list(min(permutations(range(n)), key=cost))  # min keeps the first of equal costs
+
+    order: List[int] = []
+    left = list(range(n))
+    while left:
+        best = min(left, key=lambda i: cost(order + [i] + [j for j in left if j != i]))
+        order.append(best)
+        left.remove(best)
+    return order
+
+
 def classifier_features(cache: FeatureCache, clf, channel_keys: Sequence[Hashable]):
     """A loaded classifier's feature images from ``cache``, or None when its file has no usable
     feature string (the classifier then computes them itself, from the image)."""
@@ -296,10 +353,12 @@ def training_pixels_multi(
         if progress_cb is not None:
             progress_cb(n_done, len(all_t), f"Features: labelled timepoint {n_done + 1}/{len(all_t)}…")
         painted = [i for i, ts in enumerate(painted_by_job) if t in ts]
+        requests = [(jobs[i].channels, jobs[i].feature_string) for i in painted]
+        painted = [painted[k] for k in classifier_order(requests)]
         used = {c for i in painted for c in jobs[i].channels}
         cache = FeatureCache(_frame_images(channel_images, used, t))
         try:
-            cache.register((jobs[i].channels, jobs[i].feature_string) for i in painted)
+            cache.register(requests)
             taken = {i: _take(cache, i, t) for i in painted}
             _add_stats(totals, cache)
         except Exception as exc:
@@ -385,6 +444,8 @@ def predict_multi(
     probs: Dict[str, list] = {j.name: [] for j in jobs}
     totals: Dict = {}
     warned = False
+    out_order = list(jobs)
+    jobs = [jobs[k] for k in classifier_order([(list(j.channels), j.feature_string) for j in jobs])]
 
     def _run(cache, j):
         feats = cache.features_for(list(j.channels), j.feature_string)
@@ -438,7 +499,7 @@ def predict_multi(
         )
 
     out = {}
-    for j in jobs:
+    for j in out_order:
         lab = labels[j.name]
         prb = probs[j.name]
         if has_time:

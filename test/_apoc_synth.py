@@ -89,7 +89,8 @@ def fit_classifier(path, X, y, gt_ndim, feature_string, channel_names, max_depth
     return apoc.ObjectSegmenter(opencl_filename=str(path))
 
 
-def train_synthetic_classifiers(pixelclass_dir, img, small, large, painted=(0, 1), jobs=None):
+def train_synthetic_classifiers(pixelclass_dir, img, small, large, painted=(0, 1), jobs=None,
+                                max_depth=2, num_ensembles=10):
     """Train the tcell / organoid / dead classifiers on ``img`` (T, C, Z, Y, X); returns ``{ct: path}``."""
     from behav3d.preprocessing.segmentation.apoc_features import TrainingJob, training_pixels_multi
     from behav3d.preprocessing.segmentation.apoc_train import _classifier_path
@@ -108,7 +109,8 @@ def train_synthetic_classifiers(pixelclass_dir, img, small, large, painted=(0, 1
     paths = {}
     for ct, (X, y, nd) in zip(names, data):
         path = _classifier_path(pixelclass_dir, ct)
-        fit_classifier(path, X, y, nd, jobs[ct][1], [f"Channel {c}" for c in jobs[ct][0]])
+        fit_classifier(path, X, y, nd, jobs[ct][1], [f"Channel {c}" for c in jobs[ct][0]],
+                       max_depth=max_depth, num_ensembles=num_ensembles)
         paths[ct] = path
     return paths
 

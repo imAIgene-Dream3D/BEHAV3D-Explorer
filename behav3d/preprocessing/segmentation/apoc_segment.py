@@ -50,6 +50,7 @@ from behav3d.preprocessing.segmentation.segment_journal import (
 from behav3d.preprocessing.segmentation.apoc_features import (
     FeatureCache,
     classifier_features,
+    classifier_order,
     is_gpu_memory_error,
     sharing_summary,
     usable_feature_string,
@@ -251,6 +252,11 @@ def _get_probability_classifier(clf, positive_class_id=2):
 
     _get_probability_classifier._cache[cache_key] = prob_clf
     return prob_clf
+
+
+# The death classifier's place in a frame's classifier order (next to the cell type names).
+_DEATH_UNIT = object()
+
 
 def _predict_with(clf, features, image):
     """``clf.predict`` on precomputed feature images, or on the image when there are none."""
@@ -810,19 +816,27 @@ def run_apoc_segmentation(
                 #    each (channel, feature) computed once and shared between them.
                 #    Only classifiers the journals still need for this frame count.
                 cache = None
+                frame_order = list(active_cts_for_sample) + ([_DEATH_UNIT] if zarr_death is not None else [])
                 if share_features and not only_segment:
-                    requests = []
+                    requests, shared_units = [], []
                     for ct in active_cts_for_sample:
                         if t in seg_journals[ct]["done"] and t in mask_journals[ct]["done"]:
                             continue
                         spec = getattr(classifiers[ct], "feature_specification", None)
                         if usable_feature_string(spec):
                             requests.append((clf_channels[ct] or [0], spec))
+                            shared_units.append(ct)
                     if zarr_death is not None and t not in death_journal["done"]:
                         spec = getattr(clf_death, "feature_specification", None)
                         if usable_feature_string(spec):
                             requests.append((death_channels or [0], spec))
+                            shared_units.append(_DEATH_UNIT)
                     if requests:
+                        # Run the classifiers in the order that holds the fewest shared
+                        # feature images at once; the others (nothing to do, or no
+                        # readable feature string) after them, with the cache empty.
+                        shared_units = [shared_units[k] for k in classifier_order(requests)]
+                        frame_order = shared_units + [u for u in frame_order if u not in shared_units]
                         # Features are computed when a classifier first asks for them
                         # and freed after the last classifier that uses them.
                         cache = FeatureCache({ch: t_img[ch] for ch in range(t_img.shape[0])})
@@ -851,7 +865,24 @@ def run_apoc_segmentation(
                         return None
 
                 # 4. Process current timepoint (GPU-bound or CPU-bound if only_segment)
-                for ct in active_cts_for_sample:
+                for ct in frame_order:
+                    if ct is _DEATH_UNIT:
+                        if t not in death_journal["done"]:  # else already computed
+                            _t_death = time.time()
+                            indices = death_channels or [0]
+                            imgs = [t_img[i_ch] for i_ch in indices]
+                            imgs_to_pass = imgs[0] if len(imgs) == 1 else imgs
+                            feats = _shared_features(clf_death, indices)
+                            death_mask = (np.asarray(_predict_with(clf_death, feats, imgs_to_pass)) > 0).astype(np.uint16)
+                            if feats is not None:
+                                feats = None
+                                if cache is not None:
+                                    cache.release(indices, clf_death.feature_specification)
+                            zarr_death[t] = death_mask
+                            mark_done(death_journal, journal_path(death_path), t)
+                            phase_s["death"] += time.time() - _t_death
+                        continue
+
                     # The journals are authoritative: under overwrite they were
                     # started empty, so this gate covers both resume and redo.
                     need_seg = t not in seg_journals[ct]["done"]
@@ -1017,24 +1048,6 @@ def run_apoc_segmentation(
                         mark_done(mask_journals[ct], journal_path(mask_path_of(ct)), t)
                     mark_done(seg_journals[ct], journal_path(seg_path_of(ct)), t)
                     ct_s[ct] += time.time() - _t_ct
-
-                if zarr_death is not None:
-                    if t in death_journal["done"]:
-                        pass  # Skip timepoint for death mask if already computed
-                    else:
-                        _t_death = time.time()
-                        indices = death_channels or [0]
-                        imgs = [t_img[i_ch] for i_ch in indices]
-                        imgs_to_pass = imgs[0] if len(imgs) == 1 else imgs
-                        feats = _shared_features(clf_death, indices)
-                        death_mask = (np.asarray(_predict_with(clf_death, feats, imgs_to_pass)) > 0).astype(np.uint16)
-                        if feats is not None:
-                            feats = None
-                            if cache is not None:
-                                cache.release(indices, clf_death.feature_specification)
-                        zarr_death[t] = death_mask
-                        mark_done(death_journal, journal_path(death_path), t)
-                        phase_s["death"] += time.time() - _t_death
 
                 if cache is not None:
                     feat_stats["computed"] += cache.computed
