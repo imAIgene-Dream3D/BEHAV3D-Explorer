@@ -138,7 +138,7 @@ The pixel classifiers are trained by painting a few labels into the label layers
 | `1` | Background | red |
 | `2` | Foreground (the cell type you are training) | cyan |
 
-  An **Annotation legend** appears below the training controls with one row per cell type and three buttons — **0: Eraser**, **1: Background**, **2: Foreground**. Clicking a button selects that cell type's label layer, switches it to paint mode and sets the brush value.
+  An **Annotation legend** appears below the training controls with one row per cell type and three buttons — **0: Eraser**, **1: Background**, **2: Foreground**. Clicking a button selects that cell type's label layer, switches it to paint mode and sets the brush value. It also hides the layers of the other cell types (their labels, probability maps, predictions and segments) and shows the clicked cell type's label layer if it was hidden, so you only see the labels you are painting.
 
 - **ConvPaint is multi-class on a single layer**, `User Provided Labels`. Background is always `1`; each cell type gets its own value (`2`, `3`, … in the order shown in the legend). The **Annotation legend** table lists **Idx**, **Color**, **Cell type** and **Annotated voxels**; click a row to paint that class, and **Refresh counts & colors** to update the voxel counts.
 

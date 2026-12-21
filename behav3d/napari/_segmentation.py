@@ -582,42 +582,59 @@ class PerClassLegendWidget(QWidget):
         layout.setSpacing(6)
 
         intro = QLabel(
-            "<b>Annotation legend.</b> Click a button to select the target layer and set the active brush (Eraser, Background, or Foreground)."
+            "<b>Annotation legend.</b> Click a button to select the target layer and set the active "
+            "brush (Eraser, Background, or Foreground). The layers of the other classes are hidden."
         )
         intro.setWordWrap(True)
         intro.setStyleSheet("color: #888; font-size: 11px;")
         layout.addWidget(intro)
 
-        def create_button(text, color_hex, layer_name, label_idx):
+        def create_button(text, color_hex, group, label_idx):
             btn = QPushButton(text)
             text_color = "white" if color_hex not in ("none", "white", "#ffffff", "transparent") else "black"
             bg_color = "transparent" if color_hex == "none" else color_hex
             btn.setStyleSheet(f"background-color: {bg_color}; color: {text_color}; font-size: 11px; padding: 4px; border: 1px solid #555; border-radius: 2px;")
-            btn.clicked.connect(lambda _, ln=layer_name, idx=label_idx: self._select_brush(ln, idx))
+            btn.clicked.connect(lambda _, g=group, idx=label_idx: self._select_brush(g, idx))
             return btn
 
-        if self.has_death:
+        # One row per class; a class is named as in its layer names ("Tumor", "Dead").
+        self.groups = (["Dead"] if self.has_death else []) + [ct.capitalize() for ct in self.all_cell_types]
+        for group in self.groups:
             row_layout = QHBoxLayout()
-            row_layout.addWidget(QLabel("<b>Dead</b>"), stretch=1)
-            layer_name = 'User Provided Labels (Dead)'
-            row_layout.addWidget(create_button("0: Eraser", "none", layer_name, 0))
-            row_layout.addWidget(create_button("1: Background", "#8b3a26", layer_name, 1))
-            row_layout.addWidget(create_button("2: Foreground", "#00ffff", layer_name, 2))
-            layout.addLayout(row_layout)
-
-        for ct in self.all_cell_types:
-            row_layout = QHBoxLayout()
-            row_layout.addWidget(QLabel(f"<b>{ct.capitalize()}</b>"), stretch=1)
-            layer_name = f'User Provided Labels ({ct.capitalize()})'
-            row_layout.addWidget(create_button("0: Eraser", "none", layer_name, 0))
-            row_layout.addWidget(create_button("1: Background", "#8b3a26", layer_name, 1))
-            row_layout.addWidget(create_button("2: Foreground", "#00ffff", layer_name, 2))
+            row_layout.addWidget(QLabel(f"<b>{group}</b>"), stretch=1)
+            row_layout.addWidget(create_button("0: Eraser", "none", group, 0))
+            row_layout.addWidget(create_button("1: Background", "#8b3a26", group, 1))
+            row_layout.addWidget(create_button("2: Foreground", "#00ffff", group, 2))
             layout.addLayout(row_layout)
 
         layout.addStretch()
         self.setLayout(layout)
 
-    def _select_brush(self, layer_name, label_idx):
+    @staticmethod
+    def _class_layer_names(group):
+        """Names of the layers that belong to one class (labels, prediction, segments)."""
+        return {
+            f"User Provided Labels ({group})",
+            f"Probability Map ({group})",
+            f"Pixel Classification ({group})",
+            f"{group} Segments",
+        }
+
+    def _focus_class(self, group):
+        """Hide the layers of the other classes and show this class's user labels."""
+        others = set()
+        for other in self.groups:
+            if other != group:
+                others |= self._class_layer_names(other)
+        own_labels = f"User Provided Labels ({group})"
+        for lyr in self.viewer.layers:
+            if lyr.name in others:
+                lyr.visible = False
+            elif lyr.name == own_labels:
+                lyr.visible = True
+
+    def _select_brush(self, group, label_idx):
+        layer_name = f"User Provided Labels ({group})"
         layer = None
         for lyr in self.viewer.layers:
             if lyr.name == layer_name:
@@ -625,7 +642,8 @@ class PerClassLegendWidget(QWidget):
                 break
         if layer is None:
             return
-        
+
+        self._focus_class(group)
         layer.selected_label = label_idx
         try:
             layer.mode = "paint"
