@@ -689,9 +689,12 @@ class CellTypeConvPaintTab(QWidget):
                  show_strategy_combo=False,
                  per_tab_strategies=None,
                  on_per_tab_strategy_changed=None,
-                 pixel_sizes=None):
+                 pixel_sizes=None,
+                 show_preview_btn=True):
         super().__init__(parent)
         self.cell_type = cell_type
+        # False when the host's "Re-run preview" button previews the active tab instead.
+        self._show_preview_btn = bool(show_preview_btn)
         self.strategy = _normalize_strategy(strategy)
         self._on_params_changed = on_params_changed
         self._run_preview_callback = run_preview_callback
@@ -730,6 +733,7 @@ class CellTypeConvPaintTab(QWidget):
             self.btn_preview = QtPushButton("Run preview (death mask)")
             self.btn_preview.clicked.connect(self._on_run_preview)
             self._root_layout.addWidget(self.btn_preview)
+            self.btn_preview.setVisible(self._show_preview_btn)
             self._root_layout.addStretch()
             self.setLayout(self._root_layout)
             self.edt_threshold_spin = None
@@ -1118,6 +1122,9 @@ class CellTypeConvPaintTab(QWidget):
         )
         self.btn_preview.clicked.connect(self._on_run_preview)
         layout.addWidget(self.btn_preview)
+        # The hint describes this button; both go when the host previews instead.
+        hint.setVisible(self._show_preview_btn)
+        self.btn_preview.setVisible(self._show_preview_btn)
 
         for spin in [
             self.edt_threshold_spin, self.opening_nr_pixels_spin,
@@ -1239,8 +1246,13 @@ class ConvPaintTrainingWidget(QWidget):
                  show_device=True,
                  external_log=None,
                  show_legend=False,
-                 pixel_sizes=None):
+                 pixel_sizes=None,
+                 external_action_buttons=False):
         super().__init__(parent)
+        # True when the host page places ``btn_train``, ``btn_rerun_preview`` and
+        # ``btn_save_labels`` itself; the tabs then show no preview button of
+        # their own ("Re-run preview" previews the active tab).
+        self._external_action_buttons = bool(external_action_buttons)
         self.viewer = viewer
         self.all_images = all_images
         self.pixel_class_outdir = Path(pixel_class_outdir)
@@ -1628,7 +1640,7 @@ class ConvPaintTrainingWidget(QWidget):
                 root.addLayout(item)
 
         # Tabs: per-cell-type segmentation params, then Dead.
-        seg_group = QGroupBox("Annotation & Segmentation")
+        seg_group = QGroupBox("Annotation && Segmentation")  # "&&": a lone "&" is a shortcut marker
         seg_layout = QVBoxLayout()
         self.tab_widget = QTabWidget()
         self.tab_widget.setElideMode(Qt.ElideRight)
@@ -1647,6 +1659,7 @@ class ConvPaintTrainingWidget(QWidget):
                 per_tab_strategies=per_tab_strategies,
                 on_per_tab_strategy_changed=self._on_per_tab_strategy_changed,
                 pixel_sizes=self._pixel_sizes,
+                show_preview_btn=not self._external_action_buttons,
             )
             self.tabs[ct] = tab
             self.tab_widget.addTab(tab, ct.capitalize())
@@ -1658,7 +1671,8 @@ class ConvPaintTrainingWidget(QWidget):
         line = QFrame()
         line.setFrameShape(QFrame.HLine)
         line.setFrameShadow(QFrame.Sunken)
-        root.addWidget(line)
+        if not self._external_action_buttons:  # it only separates the buttons below
+            root.addWidget(line)
 
         self.btn_train = QtPushButton("\u25B6 Train Classifier")
         self.btn_train.setStyleSheet(
@@ -1669,7 +1683,8 @@ class ConvPaintTrainingWidget(QWidget):
             "(and the binary death classifier if applicable)."
         )
         self.btn_train.clicked.connect(self._on_train_clicked)
-        root.addWidget(self.btn_train)
+        if not self._external_action_buttons:
+            root.addWidget(self.btn_train)
 
         # Re-run preview (uses cached unified labels / probability map, no FE)
         self.btn_rerun_preview = QtPushButton("\U0001F501 Re-run preview")
@@ -1681,7 +1696,8 @@ class ConvPaintTrainingWidget(QWidget):
             "classifier output (no feature extraction)."
         )
         self.btn_rerun_preview.clicked.connect(self._on_rerun_preview)
-        root.addWidget(self.btn_rerun_preview)
+        if not self._external_action_buttons:
+            root.addWidget(self.btn_rerun_preview)
 
         # Save labels
         self.btn_save_labels = QtPushButton("\U0001F4BE Save User Labels")
@@ -1689,7 +1705,8 @@ class ConvPaintTrainingWidget(QWidget):
             "background-color: #FF9800; color: white; font-weight: bold; padding: 6px;"
         )
         self.btn_save_labels.clicked.connect(self._on_save_labels)
-        root.addWidget(self.btn_save_labels)
+        if not self._external_action_buttons:
+            root.addWidget(self.btn_save_labels)
 
         hint = QLabel(
             "<i>Labels: 1=background, 2..N+1=one per cell type "
@@ -2649,17 +2666,12 @@ class ConvPaintTrainingWidget(QWidget):
     # ── Instance-segmentation preview (post-hoc, no feature extraction) ──
 
     def _on_rerun_preview(self):
-        idx = self.tab_widget.currentIndex()
-        # Tabs are: [0]=Legend, [1..]=cell types (+ optional dead).
-        if idx <= 0:
-            self._log(
-                "\u2139\ufe0f Switch to a cell-type tab to re-run its preview."
-            )
+        """Re-run the preview of the active tab (a cell type or Dead)."""
+        ct = getattr(self.tab_widget.currentWidget(), "cell_type", None)
+        if ct is None:
+            self._log("\u2139\ufe0f Switch to a cell-type tab to re-run its preview.")
             return
-        ct_idx = idx - 1
-        if 0 <= ct_idx < len(self._tab_cell_types):
-            ct = self._tab_cell_types[ct_idx]
-            self._run_instance_preview(ct)
+        self._run_instance_preview(ct)
 
     def _run_instance_preview(self, cell_type):
         """Re-run post-processing for ``cell_type`` from cached classifier output."""

@@ -33,11 +33,11 @@ The plugin opens on **APOC Probability Map + Watershed**: it places the split be
    2. Paint a few foreground and background pixels on the label layer of each cell type, using the **Annotation legend** buttons (see [Labeling foreground and background](./index.md#labeling-foreground-and-background)).
    3. (Optional) [Reuse training data](#5--reusing-training-data-import--export) from a previous experiment.
 5. [Review each cell-type tab](#3--per-cell-type-tab): **Image Channel Inputs**, **Preset:** / **Tune Features** and the Random Forest parameters. Defaults are sensible; the most common change is unchecking irrelevant channels. Use **⬇ Apply config to all tabs** to copy one tab's settings to the others.
-6. [Train and preview](#4--train--preview): click **▶ Train <Cell type> classifier** for the active tab, or **▶▶ Train ALL classifiers**. The prediction appears as `<Cell type> Segments` and a **Classifier Statistics** window opens.
+6. [Train and preview](#4--train--preview): in the **Training** panel at the bottom of the page, click **▶ Train <Cell type> classifier** for the active tab, or **▶▶ Train ALL classifiers**. The prediction appears as `<Cell type> Segments` and a **Classifier Statistics** window opens.
 7. [Tune the result](#tuning-the-parameters) and repeat steps 4–6 until it holds up:
-   - For the watershed strategies, adjust the **Instance Segmentation Preview** group and click **Run instance segmentation** to re-apply it without retraining.
+   - For the watershed strategies, adjust the **Instance Segmentation Preview** group and click **Rerun instance segmentation** in the **Training** panel to re-apply it without retraining.
    - With **APOC (Direct Instance Segmentation)** there is nothing to tune after the classifier; switch to a watershed strategy if you need splitting.
-8. [Batch segmentation](#6--batch-segmentation): choose the timepoint range, then click **▶ Run APOC Batch Segmentation** to run now or **+🛒** to queue. To (re)segment just one cell type, use **▶ Run <Cell type> Segmentation**.
+8. [Batch segmentation](#6--batch-segmentation): in the **Apply** panel at the bottom of the page, choose the timepoint range, then click **▶ Run APOC Batch Segmentation** to run now or **+🛒** to queue. To (re)segment just one cell type, use **▶ Run <Cell type> Segmentation**.
 
 Each numbered step is described in the sections below.
 
@@ -109,7 +109,7 @@ A tab is created for each cell type detected in the metadata (and a **Dead** tab
 
 Channel inputs, preset, features and forest parameters are only visible once training data is loaded; the **Instance Segmentation Preview** group is always visible so you can set post-processing in advance.
 
-**Instance Segmentation Preview** (cell-type tabs only, not shown for Direct strategy or on the **Dead** tab) holds a **Units:** px ⇄ µm switch, the post-processing parameters of the active strategy, and the **Run instance segmentation** button.
+**Instance Segmentation Preview** (cell-type tabs only, not shown for Direct strategy or on the **Dead** tab) holds a **Units:** px ⇄ µm switch and the post-processing parameters of the active strategy. The preview is run with **Rerun instance segmentation** in the **Training** panel.
 
 ```{seealso}
 **These instance post-processing parameters are explained once, centrally — read them there.** What each control does (EDT threshold, Mask/Seed threshold, Min size, Opening px, Fill holes, Units): [Instance post-processing parameters](./index.md#instance-post-processing-parameters). What to change when the result looks wrong: [Tuning (failure mode → fix)](./index.md#instance-post-processing-tuning). Starting points for large vs small objects: [Advice: large vs small objects](./index.md#advice-large-vs-small-objects). The table below just lists which controls each strategy shows and their APOC defaults.
@@ -134,8 +134,10 @@ The `0.3` and `0.5` entries in **Tune Features** are filter scales in pixels. Th
   - **Retrain anyway** trains it again.
   - **Skip unchanged** (**Only refresh preview** when training one cell type) keeps the saved classifier and only refreshes its preview with the current post-processing settings. Changed cell types are still trained.
   - **Cancel** trains nothing; your labels are still saved.
-- **Run instance segmentation** (per cell-type tab, enabled once training data is loaded) re-applies the tab's post-processing to the classifier output on all loaded training frames, so you can iterate on EDT / Mask & Seed thresholds, Opening and Min size without retraining. With the probability strategy the stored probability map is reused (fast); with Mask + EDT the classifier is re-run first.
+- **Rerun instance segmentation** (enabled once training data is loaded) re-applies the post-processing of the active cell-type tab (in shared-classifier mode: the visible tab under **Instance segmentation per cell type**) to the classifier output on all loaded training frames, so you can iterate on EDT / Mask & Seed thresholds, Opening and Min size without retraining. With the probability strategy the stored probability map is reused (fast); with Mask + EDT the classifier is re-run first.
 - **Save User Labels** saves all label layers (see [Labeling tips](./index.md#labeling-foreground-and-background)).
+
+These buttons sit in the **Training** panel pinned at the bottom of the page, directly above the progress bar and the log, so they stay in view while you scroll the settings. The panel is shown once training data is loaded. **Save User Labels** has the first row, **▶ Train <Cell type> classifier** and **▶▶ Train ALL classifiers** the second, and **Rerun instance segmentation** the third.
 
 Preview layers in the viewer:
 
@@ -159,7 +161,7 @@ After import, the **📦 Imported Training Data** panel shows the source and pix
 
 ## Tuning the parameters
 
-Use the per-cell-type **Run instance segmentation** button between every post-processing change, and retrain after classifier changes. Two groups of parameters matter: the **classifier** (features + random forest) and the **post-processing** (the watershed parameters of the chosen strategy).
+Use **Rerun instance segmentation** between every post-processing change, and retrain after classifier changes. Two groups of parameters matter: the **classifier** (features + random forest) and the **post-processing** (the watershed parameters of the chosen strategy).
 
 **Classifier — Preset and the Tune Features grid**
 
@@ -250,9 +252,14 @@ Start with the proposed preset and, when object scale is uncertain, a broader ca
 
 ### 6 · Batch segmentation
 
-Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch segmentation controls](./index.md#batch-segmentation-controls). The run/queue buttons here are **▶ Run APOC Batch Segmentation** and **+🛒**. The batch uses each tab's strategy, channels and post-processing parameters, and refuses to start if a classifier was trained with an incompatible feature set (retrain the listed cell types). With **Advanced (per cell type)**, queuing requires a trained classifier for every cell type.
+The **Apply** panel at the bottom of the page is always visible and holds the batch controls — see [Batch segmentation controls](./index.md#batch-segmentation-controls). From top to bottom it contains:
 
-**Segmenting a single cell type.** Below the train buttons, **▶ Run <Cell type> Segmentation** (the label follows the active tab) runs the full batch — all samples — for the **active tab only**. It has its own **Process all timepoints** checkbox (ON) with **From t:** / **to t:** fields (`0`–`0`) when unchecked, and asks about existing results for that cell type. In shared mode it follows the classifier tabs: on the **Shared classifier** tab it reads **▶ Run All Cell Types Segmentation** and segments every cell type; the **Instance segmentation per cell type** tabs do not change it.
+- **Process ALL timepoints** (ON); unticked, **From t:** / **to t:** fields (`0`–`100`) set the range.
+- **Workers:**.
+- **All cell types**: **▶ Run APOC Batch Segmentation** (green) and **+🛒**. The batch uses each tab's strategy, channels and post-processing parameters, and refuses to start if a classifier was trained with an incompatible feature set (retrain the listed cell types). With **Advanced (per cell type)**, queuing requires a trained classifier for every cell type.
+- **Current cell type**: **▶ Run <Cell type> Segmentation** (the label follows the active tab). It is shown once metadata is loaded and the cell-type tabs exist.
+
+**Segmenting a single cell type.** **▶ Run <Cell type> Segmentation** runs the full batch — all samples — for the **active tab only**. It uses the same timepoint range and **Workers:** setting as **▶ Run APOC Batch Segmentation**, and asks about existing results for that cell type. In shared mode it follows the classifier tabs: on the **Shared classifier** tab it reads **▶ Run All Cell Types Segmentation** and segments every cell type; the **Instance segmentation per cell type** tabs do not change it.
 
 - Only that cell type's classifier is used, and only its `…_segments.zarr` / `…_mask.zarr` are written. Other cell types' outputs are not touched.
 - The **Dead** tab runs only the death mask; a cell-type tab never recomputes the death mask.

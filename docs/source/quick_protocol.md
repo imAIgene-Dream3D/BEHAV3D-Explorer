@@ -43,7 +43,7 @@ The numbers below are the section numbers shown in the tab.
 | APOC's foreground mask stays wrong after more labels (subtle texture, low contrast) | **ConvPaint (DL pixel classifier)** |
 | No GPU available | **Pixel Classifier (Random Forest)** |
 
-**Pixel classifiers (APOC / ConvPaint / Pixel Classifier):** **Generate Training Data** (wait for the progress bar) → paint a few background / foreground pixels → train (**▶ Train <Cell type> classifier** in APOC) → preview with **Run instance segmentation** (**Test Segmentation Parameters** in Pixel Classifier) → tune post-processing → batch run (untick **Process ALL timepoints**, or **All timepoints** in Pixel Classifier, only to set a range). With a dead channel, also paint and train the **Dead** labels.
+**Pixel classifiers (APOC / ConvPaint / Pixel Classifier):** **Generate Training Data** (wait for the progress bar) → paint a few background / foreground pixels → train (**▶ Train <Cell type> classifier** in APOC) → preview with **Rerun instance segmentation** (**🔁 Re-run preview** in ConvPaint, **Test Segmentation Parameters** in Pixel Classifier) → tune post-processing → batch run in the **Apply** panel (untick **Process ALL timepoints**, or **All timepoints** in Pixel Classifier, only to set a range). With a dead channel, also paint and train the **Dead** labels.
 
 **Cellpose-SAM:** **Set up Cellpose-SAM environment** (once per BEHAV3D EXPLORER environment) → tick the channel(s) of each population → **👁 Preview segmentation** and set **Min size:** / **Max size:** → **▶ Run Cellpose-SAM**.
 

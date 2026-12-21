@@ -1256,9 +1256,12 @@ class CellTypeTab(QWidget):
         per_tab_strategies=None,
         on_per_tab_strategy_changed=None,
         pixel_sizes=None,
+        show_run_instance_btn=True,
     ):
         super().__init__(parent)
         self.cell_type = cell_type
+        # False when the host shows one preview button for the active tab instead.
+        self._show_run_instance_btn = bool(show_run_instance_btn)
         self.viewer = viewer
         self._pixel_class_outdir = pixel_class_outdir
         # Optional resolved pixel sizes ({"xy_um":..., "z_um":...}) for the
@@ -1834,6 +1837,7 @@ class CellTypeTab(QWidget):
         self.run_instance_btn = QtPushButton("Run instance segmentation")
         self.run_instance_btn.clicked.connect(self._on_run_instance_segmentation)
         group_layout.addWidget(self.run_instance_btn)
+        self.run_instance_btn.setVisible(self._show_run_instance_btn)
         group.setLayout(group_layout)
         self.instance_group = group
 
@@ -2459,11 +2463,16 @@ class APOCTrainingWidget(QWidget):
         pixel_sizes=None,
         scrollable=True,
         external_mode_controls=False,
+        external_action_buttons=False,
     ):
         super().__init__(parent)
         # True when the host page places ``mode_box`` and ``shared_legend_box``
         # itself (and shows the shared legend only when its session is active).
         self._external_mode_controls = bool(external_mode_controls)
+        # True when the host page places ``save_labels_btn``, ``train_current_btn``,
+        # ``train_all_btn`` and ``run_instance_current_btn`` itself; the tabs then
+        # show no "Run instance segmentation" button of their own.
+        self._external_action_buttons = bool(external_action_buttons)
         # False when the host page already scrolls: a scroll area inside it
         # would show the training controls in a small window of their own.
         self._scrollable = bool(scrollable)
@@ -2742,6 +2751,7 @@ class APOCTrainingWidget(QWidget):
                 on_params_changed=self._persist_params,
                 instance_controls_inline=(self._instance_controls_mode == "inline"),
                 pixel_sizes=self._pixel_sizes,
+                show_run_instance_btn=not self._external_action_buttons,
             )
             self.tabs[SHARED_CLASSIFIER] = shared_tab
             self.tab_widget.addTab(shared_tab, "Shared classifier")
@@ -2760,6 +2770,7 @@ class APOCTrainingWidget(QWidget):
                 per_tab_strategies=per_tab_strategies,
                 on_per_tab_strategy_changed=self._on_per_tab_strategy_changed,
                 pixel_sizes=self._pixel_sizes,
+                show_run_instance_btn=not self._external_action_buttons,
             )
             self.tabs[ct] = tab
             self.tab_widget.addTab(tab, ct.capitalize())
@@ -2804,7 +2815,8 @@ class APOCTrainingWidget(QWidget):
         )
         self.save_labels_btn.setToolTip("Save all user-provided label layers to disk")
         self.save_labels_btn.clicked.connect(lambda: self.save_user_labels_async(log=self._log))
-        global_row1.addWidget(self.save_labels_btn)
+        if not self._external_action_buttons:
+            global_row1.addWidget(self.save_labels_btn)
         layout.addLayout(global_row1)
 
         global_row2 = QHBoxLayout()
@@ -2820,7 +2832,19 @@ class APOCTrainingWidget(QWidget):
             "background-color: #2e7d32; color: white; font-weight: bold; padding: 6px 12px;"
         )
         global_row2.addWidget(self.train_all_btn)
-        layout.addLayout(global_row2)
+        if not self._external_action_buttons:
+            layout.addLayout(global_row2)
+
+        # With external action buttons: one preview button for the active tab,
+        # in place of each tab's own "Run instance segmentation".
+        self.run_instance_current_btn = None
+        if self._external_action_buttons:
+            self.run_instance_current_btn = QtPushButton("Rerun instance segmentation")
+            self.run_instance_current_btn.setToolTip(
+                "Re-run the instance segmentation preview of the active cell-type tab "
+                "with its strategy and post-processing parameters (no retraining)"
+            )
+            self.run_instance_current_btn.clicked.connect(self._on_run_instance_current)
 
         self.instance_controls_widget = QWidget()
         self.instance_controls_layout = QVBoxLayout()
@@ -2937,6 +2961,25 @@ class APOCTrainingWidget(QWidget):
         """Cell type of the visible classifier tab (``SHARED_CLASSIFIER`` for the shared classifier)."""
         widget = self.tab_widget.currentWidget() if hasattr(self, "tab_widget") else None
         return getattr(widget, "cell_type", None)
+
+    def _preview_tab(self):
+        """The cell-type tab whose preview "Rerun instance segmentation" runs.
+
+        In shared mode the main tab is the shared classifier; the previews are
+        on the cell-type tabs below it, so the visible one of those is used.
+        """
+        tab = self.tab_widget.currentWidget() if hasattr(self, "tab_widget") else None
+        if getattr(tab, "cell_type", None) == SHARED_CLASSIFIER and self.post_tab_widget is not None:
+            tab = self.post_tab_widget.currentWidget()
+        return tab
+
+    def _on_run_instance_current(self):
+        """Run the instance segmentation preview of the active cell-type tab."""
+        tab = self._preview_tab()
+        if getattr(tab, "run_instance_btn", None) is None:
+            self.status_label.setText("This tab has no instance segmentation preview.")
+            return
+        tab._on_run_instance_segmentation()
 
     def shared_mode(self):
         """True when all cell types use one shared classifier."""
@@ -3333,6 +3376,8 @@ class APOCTrainingWidget(QWidget):
         self.apply_all_btn.setEnabled(enabled)
         self.train_current_btn.setEnabled(enabled)
         self.train_all_btn.setEnabled(enabled)
+        if self.run_instance_current_btn is not None:
+            self.run_instance_current_btn.setEnabled(enabled)
         if self.copy_labels_btn is not None:
             self.copy_labels_btn.setEnabled(enabled)
         for tab in self.tabs.values():

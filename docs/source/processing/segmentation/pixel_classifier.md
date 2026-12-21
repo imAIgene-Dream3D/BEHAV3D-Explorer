@@ -18,7 +18,7 @@ For each cell type the plugin:
 
 ## Workflow at a glance
 
-The widget is organised in three numbered group-boxes: [Labeling & Training](#1--labeling--training), [Fine-tune Segmentation Parameters](#2--fine-tune-segmentation-parameters-optional--per-cell-type) and [Batch Segmentation](#3--batch-segmentation).
+The settings area has two numbered sections: [Labeling & Training](#1--labeling--training) and [Fine-tune Segmentation Parameters](#2--fine-tune-segmentation-parameters-optional--per-cell-type). The run buttons sit in two panels pinned at the bottom of the page, directly above the progress bar and the log, so they stay in view while you scroll the settings: a **Training** panel (shown once training data is loaded) and an [**Apply** panel](#apply-batch-segmentation) (always visible).
 
 1. **Open the Segmentation tab** and pick **Pixel Classifier (Random Forest)** from the **Method:** dropdown.
 2. [Generate and label the training data](#1--labeling--training):
@@ -27,9 +27,9 @@ The widget is organised in three numbered group-boxes: [Labeling & Training](#1-
    3. Click **Save Labels** to save your work to disk (do this often).
 3. [Train](#1--labeling--training): click **Train Classifier**. Labels are saved, one classifier per cell type (and dead channel) is trained, and the result on all loaded training frames appears as `Pixel Classification (<Cell type>)` (the foreground mask) and `<Cell type> Segments` (the instances, using the current parameters of step 4).
 4. [Fine-tune the segmentation parameters](#2--fine-tune-segmentation-parameters-optional--per-cell-type) for each cell type: **EDT:**, **Min size:**, **Opening:**, **Fill holes**. Defaults depend on the cell-type category (organoid / immune / other) and usually only need small adjustments (see also [Advice: large vs small objects](./index.md#advice-large-vs-small-objects)).
-5. Click **Test Segmentation Parameters** to re-segment the **currently displayed timepoint** with the new parameters (no retraining). Toggle the `<Cell type> Segments` layers on and off to compare with the raw image.
+5. Click **Test Segmentation Parameters** (in the **Training** panel) to re-segment the **currently displayed timepoint** with the new parameters (no retraining). Toggle the `<Cell type> Segments` layers on and off to compare with the raw image.
 6. [Inspect and iterate](#tuning-the-parameters): if cells are merged together, split apart, or contain noise, adjust and re-test, or paint more labels and retrain.
-7. [Batch segmentation](#3--batch-segmentation): pick the timepoint range, then click **Run Batch Segmentation** to run now, or **+🛒** to queue the step in the [Processing Queue](../../plugin_essentials/processing_queue.md).
+7. [Batch segmentation](#apply-batch-segmentation): in the **Apply** panel pick the timepoint range, then click **Run Batch Segmentation** to run now, or **+🛒** to queue the step in the [Processing Queue](../../plugin_essentials/processing_queue.md).
 
 ```{tip}
 Iteration is cheap: re-training is quick and **Test Segmentation Parameters** re-segments a single timepoint. A typical first pass is *paint → train → test → paint more on the worst-looking regions → retrain*.
@@ -47,8 +47,9 @@ Iteration is cheap: re-training is quick and **Test Segmentation Parameters** re
 | **Clear Layer** / **Clear All** | — | Erase the painted labels in the selected `User Provided Labels` layer / in all of them (**Clear All** asks for confirmation). |
 | **Train Classifier** | — | Trains one Random Forest per cell type (and one for the dead channel when it has labels) and shows the prediction and instance preview. |
 | **+🛒** (next to **Train Classifier**) | — | Queues a training step in the [Processing Queue](../../plugin_essentials/processing_queue.md). |
+| **Test Segmentation Parameters** | — | Re-segments the currently displayed timepoint with the current [fine-tune parameters](#2--fine-tune-segmentation-parameters-optional--per-cell-type), without retraining. |
 
-The buttons below **Generate Training Data** appear once training data is loaded, together with the hint *Select a 'User Provided Labels ...' layer and annotate your ground truth data in the left panel* and the **Annotation legend**.
+**Save Labels**, **Clear Layer**, **Clear All**, **Train Classifier** / **+🛒** and **Test Segmentation Parameters** sit in the **Training** panel at the bottom of the page: **Save Labels**, **Clear Layer** and **Clear All** share the first row, **Train Classifier** and **+🛒** the second, and **Test Segmentation Parameters** has the third. The panel appears once training data is loaded, together with the hint *Select a 'User Provided Labels ...' layer and annotate your ground truth data in the left panel* and the **Annotation legend**.
 
 ```{warning}
 **Generate New** discards the previously saved labels and predictions of the Pixel Classifier (not those of APOC or ConvPaint). Choose **Load Existing** to keep painting on your saved labels.
@@ -73,15 +74,15 @@ This section appears once metadata is loaded. It starts with **Workers:** (the n
 
 With pixel sizes in the metadata, **EDT:** and **Min size:** are displayed in µm / µm³ by default; switch **Units:** to **px** to see the pixel values in the table. **EDT:** works as described centrally: **higher → more splitting** of touching objects (no splitting at `1.0` px or below, so the "other" default does not split). The **Opening:** and **Fill holes** settings are also applied to the predicted mask, and to your painted foreground before training — painted foreground strokes narrower than about twice the **Opening:** radius are therefore dropped from the training labels. The dead channel has no parameter box.
 
-A **Test Segmentation Parameters** button at the bottom of this section re-segments the currently displayed timepoint with the current parameters and updates the `<Cell type> Segments` layers — useful for iterating on EDT / Min size / Opening / Fill holes without committing to a batch run.
+The **Test Segmentation Parameters** button in the **Training** panel re-segments the currently displayed timepoint with the current parameters and updates the `<Cell type> Segments` layers — useful for iterating on EDT / Min size / Opening / Fill holes without committing to a batch run.
 
-### 3 · Batch Segmentation
+### Apply: batch segmentation
 
-Standard batch run — see [Batch segmentation controls](./index.md#batch-segmentation-controls) for the shared behaviour. This method's controls differ slightly in wording/placement:
+The **Apply** panel at the bottom of the page is always visible. See [Batch segmentation controls](./index.md#batch-segmentation-controls) for the shared behaviour. This method's controls differ slightly in wording/placement:
 
 - The checkbox is labelled **All timepoints** (ON); the range is **Range: T:** start – end (`0` – `0`), editable when the box is off.
 - The run button is **Run Batch Segmentation**, next to **+🛒**.
-- **Workers:** lives in section 2 (not here). Existing results trigger the **Overwrite All / Skip Existing / Customize… / Cancel** prompt.
+- **Workers:** is in section 2 (not in the **Apply** panel). Existing results trigger the **Overwrite All / Skip Existing / Customize… / Cancel** prompt.
 
 ## Tuning the parameters
 

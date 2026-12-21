@@ -216,13 +216,13 @@ Which parameters you see depends on the strategy you pick, and default numbers d
 (batch-segmentation-controls)=
 ## Batch segmentation controls
 
-The pixel-classifier methods share the same batch-run controls (group **🚀 Batch Segmentation** in APOC and ConvPaint, **3. Batch Segmentation** in Pixel Classifier):
+The pixel-classifier methods share the same batch-run controls, in the **Apply** panel pinned at the bottom of the method page (always visible, directly above the progress bar and the log):
 
 | Control | Default | Effect |
 |---|---|---|
 | **Process ALL timepoints** (**All timepoints** in Pixel Classifier) | ON | Segment the full movie of every sample. Uncheck to set a range. |
 | **From t:** / **to t:** (Pixel Classifier: **Range: T:** start – end) | `0` / `100` (Pixel Classifier `0` / `0`) | Inclusive timepoint range, used only when the box above is unchecked (APOC/ConvPaint show it only then). |
-| **Workers:** | half of your CPU cores | The shared [Workers](../../plugin_essentials/running_steps.md#workers) setting (changing it also changes it for Zarr conversion and the other segmentation methods). Only the Pixel Classifier uses it; APOC and ConvPaint process one sample at a time on the GPU and ignore it. In Pixel Classifier it sits in section 2. |
+| **Workers:** | half of your CPU cores | The shared [Workers](../../plugin_essentials/running_steps.md#workers) setting (changing it also changes it for Zarr conversion and the other segmentation methods). Only the Pixel Classifier uses it; APOC and ConvPaint process one sample at a time on the GPU and ignore it. In Pixel Classifier it sits in section 2, not in the **Apply** panel. |
 | **▶ Run …** | — | Runs immediately [in the background](../../plugin_essentials/running_steps.md#background-execution). When done, a **Segmentation Finished** dialog offers to open the Visualization tab with the first sample. |
 | **+🛒** | — | Queues the step in the [Processing Queue](../../plugin_essentials/processing_queue.md) to run later, sequentially with the rest of the pipeline. |
 

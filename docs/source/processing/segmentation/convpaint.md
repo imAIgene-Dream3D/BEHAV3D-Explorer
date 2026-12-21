@@ -29,9 +29,9 @@ The **Strategy:** dropdown controls how the classifier output becomes instance l
    3. Paint each class on the single label layer. A few hundred pixels per class is usually enough; bias your strokes toward boundaries and confusing regions.
 5. [Set the feature extractor](#3--feature-extractor-applies-to-all-cell-types): usually leave it on **VGG16 (default)** + **Multichannel** + **Normalize stack** + Downsample `1`. Try a richer model only if the classes keep being confused.
 6. (Optional) [Set the classifier (CatBoost)](#4--classifier-catboost): start from the defaults (`100` iterations, depth `5`, learning rate `0.1`, **Balanced (default)** class weights).
-7. [Train and preview](#6--train--preview): click **▶ Train Classifier**. This trains the multi-class classifier from `User Provided Labels` (and the separate binary death classifier if dead labels are present), runs it on all loaded training frames and builds a preview for every cell type.
-8. [Inspect and tune](#5--annotation--segmentation-tabs) the post-processing in each cell-type tab and click its **Run instance segmentation**. This re-applies only the post-processing to the stored classifier output (no feature extraction), so it is fast. Retrain after changing labels or the feature-extractor or classifier settings (see [Tuning the parameters](#tuning-the-parameters)).
-9. [Batch segmentation](#7--batch-segmentation): choose the timepoint range, then click **▶ Run ConvPaint Batch Segmentation** to run now or **+🛒** to queue.
+7. [Train and preview](#6--train--preview): in the **Training** panel at the bottom of the page, click **▶ Train Classifier**. This trains the multi-class classifier from `User Provided Labels` (and the separate binary death classifier if dead labels are present), runs it on all loaded training frames and builds a preview for every cell type.
+8. [Inspect and tune](#5--annotation--segmentation-tabs) the post-processing in each cell-type tab and click **🔁 Re-run preview** in the **Training** panel. This re-applies only the post-processing to the stored classifier output (no feature extraction), so it is fast. Retrain after changing labels or the feature-extractor or classifier settings (see [Tuning the parameters](#tuning-the-parameters)).
+9. [Batch segmentation](#7--batch-segmentation): in the **Apply** panel at the bottom of the page, choose the timepoint range, then click **▶ Run ConvPaint Batch Segmentation** to run now or **+🛒** to queue.
 
 Each numbered step is described in the sections below.
 
@@ -83,7 +83,7 @@ ConvPaint uses [CatBoost](https://catboost.ai), a gradient-boosted decision-tree
 | **Class weights:** | Balanced (default), SqrtBalanced, None | Balanced | How to handle classes with far fewer painted pixels. **Balanced** boosts rare classes (inverse-frequency weights); **SqrtBalanced** is a milder version; **None** trains as-is. |
 | **Tile annotations** | checkbox | OFF | Training only: extracts features only in boxes around the painted regions instead of the whole image — faster when annotations are small/sparse. No effect on prediction. |
 
-A separate **Prediction Performance (large images)** group affects prediction (training preview, **Run preview (death mask)**, batch) and stays available even when no training images are loaded:
+A separate **Prediction Performance (large images)** group affects prediction (training preview, **🔁 Re-run preview**, batch) and stays available even when no training images are loaded:
 
 | Checkbox | Default | Effect |
 |---|---|---|
@@ -92,7 +92,7 @@ A separate **Prediction Performance (large images)** group affects prediction (t
 
 ### 5 · Annotation & Segmentation tabs
 
-The **Annotation & Segmentation** group has one tab per cell type, plus a **Dead** tab when a dead channel is declared. Each cell-type tab shows the active strategy, a **Units:** px ⇄ µm switch, the post-processing parameters of that strategy, and a **Run instance segmentation** button. With **Advanced (per cell type)**, a **↳ Cell type strategy:** dropdown appears at the top of each cell-type tab. The **Dead** tab has no post-processing parameters; its **Run preview (death mask)** button re-runs the saved death model on the training frames.
+The **Annotation & Segmentation** group has one tab per cell type, plus a **Dead** tab when a dead channel is declared. Each cell-type tab shows the active strategy, a **Units:** px ⇄ µm switch, and the post-processing parameters of that strategy. With **Advanced (per cell type)**, a **↳ Cell type strategy:** dropdown appears at the top of each cell-type tab. The **Dead** tab has no post-processing parameters. **🔁 Re-run preview** in the **Training** panel acts on the active tab.
 
 ```{seealso}
 **These instance post-processing parameters are explained once, centrally — read them there.** What each control does (EDT threshold, Mask/Seed threshold, Min size, Opening px, Fill holes, Units): [Instance post-processing parameters](./index.md#instance-post-processing-parameters). What to change when the result looks wrong: [Tuning (failure mode → fix)](./index.md#instance-post-processing-tuning). Starting points for large vs small objects: [Advice: large vs small objects](./index.md#advice-large-vs-small-objects).
@@ -108,15 +108,16 @@ With pixel sizes in the metadata, EDT threshold and Min size are displayed in µ
 ### 6 · Train + Preview
 
 - **▶ Train Classifier** fits the multi-class CatBoost classifier on the painted labels using features from the chosen extractor (plus the binary death classifier when dead labels exist). Labels are saved first. The classifier is then run on all loaded training frames and every cell type's preview is built.
-- **Run instance segmentation** (per cell-type tab) re-applies that tab's post-processing to the stored classifier output, without re-extracting features — iterate on watershed parameters with it.
-- **🔁 Re-run preview** does the same for the currently selected tab. Prefer the tab's own **Run instance segmentation** button.
+- **🔁 Re-run preview** re-applies the post-processing of the active tab (a cell-type tab or **Dead**) to the stored classifier output, without re-extracting features — iterate on watershed parameters with it.
 - **💾 Save User Labels** saves the label layers (see [Labeling foreground and background](./index.md#labeling-foreground-and-background)).
+
+These buttons sit in the **Training** panel pinned at the bottom of the page, directly above the progress bar and the log, so they stay in view while you scroll the settings. The panel is shown once training data is loaded: **💾 Save User Labels** has the first row, **▶ Train Classifier** and **🔁 Re-run preview** the second.
 
 Preview layers in the viewer: `Pixel Classification (Unified)` (the multi-class prediction), `<Cell type> Segments` (instance preview), `Probability Map (<Cell type>)` (probability strategy only; hidden by default) and `Pixel Classification (Dead)` (death mask). They are stored in the `PixelClassification` folder and restored the next time you load the training data.
 
 ## Tuning the parameters
 
-Use the per-cell-type **Run instance segmentation** button between post-processing changes, and **▶ Train Classifier** after any change to labels, the feature extractor or the classifier. There are three groups of parameters that can affect the result: **feature extractor**, **CatBoost classifier**, and **per cell-type post-processing**.
+Use **🔁 Re-run preview** between post-processing changes, and **▶ Train Classifier** after any change to labels, the feature extractor or the classifier. There are three groups of parameters that can affect the result: **feature extractor**, **CatBoost classifier**, and **per cell-type post-processing**.
 
 **Feature Extractor — Model**
 
@@ -151,7 +152,7 @@ The EDT / Mask / Seed thresholds, Opening px, Min size and Fill holes follow the
 
 ### 7 · Batch segmentation
 
-Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch segmentation controls](./index.md#batch-segmentation-controls). The run/queue buttons here are **▶ Run ConvPaint Batch Segmentation** and **+🛒**. The run needs a trained multi-class model; it uses each tab's strategy and post-processing parameters, and **Tile image** / **Use Dask** when checked. **Workers:** has no effect for ConvPaint; it is the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, so changing it here also changes it for Zarr conversion and the Pixel Classifier.
+The **Apply** panel at the bottom of the page is always visible and holds the batch controls (**Process ALL timepoints** with **From t:** / **to t:**, **Workers:**) — see [Batch segmentation controls](./index.md#batch-segmentation-controls). The run/queue buttons here are **▶ Run ConvPaint Batch Segmentation** and **+🛒**. The run needs a trained multi-class model; it uses each tab's strategy and post-processing parameters, and **Tile image** / **Use Dask** when checked. **Workers:** has no effect for ConvPaint; it is the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, so changing it here also changes it for Zarr conversion and the Pixel Classifier.
 
 ## Outputs
 
