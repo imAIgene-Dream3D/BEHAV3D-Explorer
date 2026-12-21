@@ -18,7 +18,7 @@ For each cell type the plugin:
 
 ## Workflow at a glance
 
-The settings area has two numbered sections: [Labeling & Training](#1--labeling--training) and [Fine-tune Segmentation Parameters](#2--fine-tune-segmentation-parameters-optional--per-cell-type). The run buttons sit in two panels pinned at the bottom of the page, directly above the progress bar and the log, so they stay in view while you scroll the settings: a **Training** panel (shown once training data is loaded) and an [**Apply** panel](#apply-batch-segmentation) (always visible).
+The settings area has two numbered sections: [Labeling & Training](#1--labeling--training) and [Fine-tune Parameters](#2--fine-tune-parameters-optional--per-cell-type). The run buttons sit in two panels pinned at the bottom of the page, so they stay in view while you scroll the settings: a **Training** panel (shown once training data is loaded) and an [**Apply** panel](#apply-batch-segmentation) (always visible, starts folded). See [Training and Apply panels](./index.md#training-and-apply-panels).
 
 1. **Open the Segmentation tab** and pick **Pixel Classifier (Random Forest)** from the **Method:** dropdown.
 2. [Generate and label the training data](#1--labeling--training):
@@ -26,7 +26,7 @@ The settings area has two numbered sections: [Labeling & Training](#1--labeling-
    2. Paint a few foreground (`2`) and background (`1`) pixels on the label layer of each cell type, using the **Annotation legend** buttons (see [Labeling foreground and background](./index.md#labeling-foreground-and-background)).
    3. Click **Save Labels** to save your work to disk (do this often).
 3. [Train](#1--labeling--training): click **Train Classifier**. Labels are saved, one classifier per cell type (and dead channel) is trained, and the result on all loaded training frames appears as `Pixel Classification (<Cell type>)` (the foreground mask) and `<Cell type> Segments` (the instances, using the current parameters of step 4).
-4. [Fine-tune the segmentation parameters](#2--fine-tune-segmentation-parameters-optional--per-cell-type) for each cell type: **EDT:**, **Min size:**, **Opening:**, **Fill holes**. Defaults depend on the cell-type category (organoid / immune / other) and usually only need small adjustments (see also [Advice: large vs small objects](./index.md#advice-large-vs-small-objects)).
+4. [Fine-tune the segmentation parameters](#2--fine-tune-parameters-optional--per-cell-type) for each cell type: **EDT:**, **Min size:**, **Opening:**, **Fill holes**. Defaults depend on the cell-type category (organoid / immune / other) and usually only need small adjustments (see also [Advice: large vs small objects](./index.md#advice-large-vs-small-objects)).
 5. Click **Test Segmentation Parameters** (in the **Training** panel) to re-segment the **currently displayed timepoint** with the new parameters (no retraining). Toggle the `<Cell type> Segments` layers on and off to compare with the raw image.
 6. [Inspect and iterate](#tuning-the-parameters): if cells are merged together, split apart, or contain noise, adjust and re-test, or paint more labels and retrain.
 7. [Batch segmentation](#apply-batch-segmentation): in the **Apply** panel pick the timepoint range, then click **Run Batch Segmentation** to run now, or **+🛒** to queue the step in the [Processing Queue](../../plugin_essentials/processing_queue.md).
@@ -47,9 +47,9 @@ Iteration is cheap: re-training is quick and **Test Segmentation Parameters** re
 | **Clear Layer** / **Clear All** | — | Erase the painted labels in the selected `User Provided Labels` layer / in all of them (**Clear All** asks for confirmation). |
 | **Train Classifier** | — | Trains one Random Forest per cell type (and one for the dead channel when it has labels) and shows the prediction and instance preview. |
 | **+🛒** (next to **Train Classifier**) | — | Queues a training step in the [Processing Queue](../../plugin_essentials/processing_queue.md). |
-| **Test Segmentation Parameters** | — | Re-segments the currently displayed timepoint with the current [fine-tune parameters](#2--fine-tune-segmentation-parameters-optional--per-cell-type), without retraining. |
+| **Test Segmentation Parameters** | — | Re-segments the currently displayed timepoint with the current [fine-tune parameters](#2--fine-tune-parameters-optional--per-cell-type), without retraining. |
 
-**Save Labels**, **Clear Layer**, **Clear All**, **Train Classifier** / **+🛒** and **Test Segmentation Parameters** sit in the **Training** panel at the bottom of the page: **Save Labels**, **Clear Layer** and **Clear All** share the first row, **Train Classifier** and **+🛒** the second, and **Test Segmentation Parameters** has the third. The panel appears once training data is loaded, together with the hint *Select a 'User Provided Labels ...' layer and annotate your ground truth data in the left panel* and the **Annotation legend**.
+**Save Labels**, **Clear Layer**, **Clear All**, **Train Classifier** / **+🛒** and **Test Segmentation Parameters** sit in the **Training** panel at the bottom of the page: **Save Labels**, **Clear Layer** and **Clear All** share the first row, **Train Classifier** and **+🛒** the second, and **Test Segmentation Parameters** has the third. Folded, the panel keeps the first two rows and shows **+1 more** in its title line. The panel appears once training data is loaded, together with the hint *Select a 'User Provided Labels ...' layer and annotate your ground truth data in the left panel* and the **Annotation legend**.
 
 ```{warning}
 **Generate New** discards the previously saved labels and predictions of the Pixel Classifier (not those of APOC or ConvPaint). Choose **Load Existing** to keep painting on your saved labels.
@@ -57,13 +57,13 @@ Iteration is cheap: re-training is quick and **Test Segmentation Parameters** re
 
 The painting convention (`0` = eraser, `1` = background, `2` = foreground) and labeling tips are shared across methods — see [Labeling foreground and background](./index.md#labeling-foreground-and-background).
 
-### 2 · Fine-tune Segmentation Parameters (Optional) — per cell type
+### 2 · Fine-tune Parameters (Optional) — per cell type
 
 ```{seealso}
 **These instance post-processing parameters are explained once, centrally — read them there.** What each control does (EDT threshold, Min size, Opening, Fill holes, Units): [Instance post-processing parameters](./index.md#instance-post-processing-parameters). What to change when the result looks wrong: [Tuning (failure mode → fix)](./index.md#instance-post-processing-tuning). Starting points for large vs small objects: [Advice: large vs small objects](./index.md#advice-large-vs-small-objects). The table below just lists this method's defaults.
 ```
 
-This section appears once metadata is loaded. It starts with **Workers:** (the number of CPU workers used for batch segmentation, at most one less than your CPU core count; this is the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, half of your CPU cores on a fresh project), followed by one group-box per cell type with a **Units:** px ⇄ µm switch and category-dependent defaults:
+This section appears once metadata is loaded. It has one group-box per cell type with a **Units:** px ⇄ µm switch and category-dependent defaults:
 
 | Parameter | Default for organoids | Default for immune cells | Default for "other" |
 |---|---|---|---|
@@ -78,11 +78,11 @@ The **Test Segmentation Parameters** button in the **Training** panel re-segment
 
 ### Apply: batch segmentation
 
-The **Apply** panel at the bottom of the page is always visible. See [Batch segmentation controls](./index.md#batch-segmentation-controls) for the shared behaviour. This method's controls differ slightly in wording/placement:
+The **Apply** panel at the bottom of the page is always visible and starts folded; click its title to open it. See [Batch segmentation controls](./index.md#batch-segmentation-controls) for the shared behaviour. It contains:
 
-- The checkbox is labelled **All timepoints** (ON); the range is **Range: T:** start – end (`0` – `0`), editable when the box is off.
-- The run button is **Run Batch Segmentation**, next to **+🛒**.
-- **Workers:** is in section 2 (not in the **Apply** panel). Existing results trigger the **Overwrite All / Skip Existing / Customize… / Cancel** prompt.
+- **Process ALL timepoints** (ON) with **Workers:** on the same line. **Workers:** is the number of CPU workers used for the batch, at most one less than your CPU core count (the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, half of your CPU cores on a fresh project).
+- **From t:** / **to t:** (`0` / `0`), shown when the box is unticked.
+- **Run Batch Segmentation**, next to **+🛒**. These stay visible when the panel is folded. Existing results trigger the **Overwrite All / Skip Existing / Customize… / Cancel** prompt.
 
 ## Tuning the parameters
 

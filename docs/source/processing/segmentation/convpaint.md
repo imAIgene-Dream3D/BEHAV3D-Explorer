@@ -111,7 +111,7 @@ With pixel sizes in the metadata, EDT threshold and Min size are displayed in µ
 - **🔁 Re-run preview** re-applies the post-processing of the active tab (a cell-type tab or **Dead**) to the stored classifier output, without re-extracting features — iterate on watershed parameters with it.
 - **💾 Save User Labels** saves the label layers (see [Labeling foreground and background](./index.md#labeling-foreground-and-background)).
 
-These buttons sit in the **Training** panel pinned at the bottom of the page, directly above the progress bar and the log, so they stay in view while you scroll the settings. The panel is shown once training data is loaded: **💾 Save User Labels** has the first row, **▶ Train Classifier** and **🔁 Re-run preview** the second.
+These buttons sit in the **Training** panel pinned at the bottom of the page, so they stay in view while you scroll the settings (see [Training and Apply panels](./index.md#training-and-apply-panels)). The panel is shown once training data is loaded. From top to bottom: **💾 Save User Labels**, **▶ Train Classifier** and **🔁 Re-run preview**, then a status line showing the progress of a save. Folded, the panel keeps **💾 Save User Labels**, **▶ Train Classifier** and the status line.
 
 Preview layers in the viewer: `Pixel Classification (Unified)` (the multi-class prediction), `<Cell type> Segments` (instance preview), `Probability Map (<Cell type>)` (probability strategy only; hidden by default) and `Pixel Classification (Dead)` (death mask). They are stored in the `PixelClassification` folder and restored the next time you load the training data.
 
@@ -152,7 +152,7 @@ The EDT / Mask / Seed thresholds, Opening px, Min size and Fill holes follow the
 
 ### 7 · Batch segmentation
 
-The **Apply** panel at the bottom of the page is always visible and holds the batch controls (**Process ALL timepoints** with **From t:** / **to t:**, **Workers:**) — see [Batch segmentation controls](./index.md#batch-segmentation-controls). The run/queue buttons here are **▶ Run ConvPaint Batch Segmentation** and **+🛒**. The run needs a trained multi-class model; it uses each tab's strategy and post-processing parameters, and **Tile image** / **Use Dask** when checked. **Workers:** has no effect for ConvPaint; it is the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, so changing it here also changes it for Zarr conversion and the Pixel Classifier.
+The **Apply** panel at the bottom of the page is always visible and starts folded; click its title to open it. It holds the batch controls (**Process ALL timepoints** with **Workers:** on the same line, and **From t:** / **to t:** when the box is unticked) — see [Batch segmentation controls](./index.md#batch-segmentation-controls). The run/queue buttons here are **▶ Run ConvPaint Batch Segmentation** and **+🛒**; they stay visible when the panel is folded. The run needs a trained multi-class model; it uses each tab's strategy and post-processing parameters, and **Tile image** / **Use Dask** when checked. **Workers:** has no effect for ConvPaint; it is the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, so changing it here also changes it for Zarr conversion and the Pixel Classifier.
 
 ## Outputs
 

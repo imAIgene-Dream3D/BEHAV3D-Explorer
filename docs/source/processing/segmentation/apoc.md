@@ -73,8 +73,8 @@ With two or more cell types, a **Classifier** box right under **Export Training 
 
 | Choice | What is trained | What you paint |
 |---|---|---|
-| **Train one classifier per cell type** (default) | One foreground/background classifier per cell type. | One `User Provided Labels (<Cell type>)` layer per cell type. |
-| **Train one shared classifier for all cell types** | One classifier that assigns each voxel to background or to one of the cell types. | One `User Provided Labels` layer for all cell types: `1` = background, `2`, `3`, … = the cell types, as listed in the shared legend. This is the same layer ConvPaint uses, so labels painted there serve both methods. |
+| **One classifier per cell type** (default) | One foreground/background classifier per cell type. | One `User Provided Labels (<Cell type>)` layer per cell type. |
+| **Shared classifier for all cell types** | One classifier that assigns each voxel to background or to one of the cell types. | One `User Provided Labels` layer for all cell types: `1` = background, `2`, `3`, … = the cell types, as listed in the shared legend. This is the same layer ConvPaint uses, so labels painted there serve both methods. |
 
 When to use which:
 
@@ -137,7 +137,7 @@ The `0.3` and `0.5` entries in **Tune Features** are filter scales in pixels. Th
 - **Rerun instance segmentation** (enabled once training data is loaded) re-applies the post-processing of the active cell-type tab (in shared-classifier mode: the visible tab under **Instance segmentation per cell type**) to the classifier output on all loaded training frames, so you can iterate on EDT / Mask & Seed thresholds, Opening and Min size without retraining. With the probability strategy the stored probability map is reused (fast); with Mask + EDT the classifier is re-run first.
 - **Save User Labels** saves all label layers (see [Labeling tips](./index.md#labeling-foreground-and-background)).
 
-These buttons sit in the **Training** panel pinned at the bottom of the page, directly above the progress bar and the log, so they stay in view while you scroll the settings. The panel is shown once training data is loaded. **Save User Labels** has the first row, **▶ Train <Cell type> classifier** and **▶▶ Train ALL classifiers** the second, and **Rerun instance segmentation** the third.
+These buttons sit in the **Training** panel pinned at the bottom of the page, so they stay in view while you scroll the settings (see [Training and Apply panels](./index.md#training-and-apply-panels)). The panel is shown once training data is loaded. From top to bottom: **Save User Labels**, **▶ Train <Cell type> classifier**, **▶▶ Train ALL classifiers** and **Rerun instance segmentation**, then a status line with the progress of a save and the result of the last training run or preview. Folded, the panel keeps **Save User Labels**, **▶▶ Train ALL classifiers** and the status line.
 
 Preview layers in the viewer:
 
@@ -252,12 +252,13 @@ Start with the proposed preset and, when object scale is uncertain, a broader ca
 
 ### 6 · Batch segmentation
 
-The **Apply** panel at the bottom of the page is always visible and holds the batch controls — see [Batch segmentation controls](./index.md#batch-segmentation-controls). From top to bottom it contains:
+The **Apply** panel at the bottom of the page is always visible and starts folded; click its title to open it. It holds the batch controls — see [Batch segmentation controls](./index.md#batch-segmentation-controls). From top to bottom it contains:
 
-- **Process ALL timepoints** (ON); unticked, **From t:** / **to t:** fields (`0`–`100`) set the range.
-- **Workers:**.
+- **Process ALL timepoints** (ON) with **Workers:** on the same line; unticked, **From t:** / **to t:** fields (`0`–`100`) set the range.
 - **All cell types**: **▶ Run APOC Batch Segmentation** (green) and **+🛒**. The batch uses each tab's strategy, channels and post-processing parameters, and refuses to start if a classifier was trained with an incompatible feature set (retrain the listed cell types). With **Advanced (per cell type)**, queuing requires a trained classifier for every cell type.
 - **Current cell type**: **▶ Run <Cell type> Segmentation** (the label follows the active tab). It is shown once metadata is loaded and the cell-type tabs exist.
+
+Folded, the panel shows only **▶ Run APOC Batch Segmentation** and **+🛒**, with the timepoints and workers in its title line.
 
 **Segmenting a single cell type.** **▶ Run <Cell type> Segmentation** runs the full batch — all samples — for the **active tab only**. It uses the same timepoint range and **Workers:** setting as **▶ Run APOC Batch Segmentation**, and asks about existing results for that cell type. In shared mode it follows the classifier tabs: on the **Shared classifier** tab it reads **▶ Run All Cell Types Segmentation** and segments every cell type; the **Instance segmentation per cell type** tabs do not change it.
 

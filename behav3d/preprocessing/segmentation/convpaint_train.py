@@ -57,7 +57,7 @@ from qtpy.QtGui import QColor
 
 from behav3d.io.images import load_image, load_zarr, save_as_zarr
 from behav3d.preprocessing import zeropad_image_to_match_shape
-from behav3d.core.qt_help import HelpButton, make_help_row
+from behav3d.core.qt_help import HelpButton, StatusLabel, add_pairs_one_per_line, make_help_row
 from behav3d.preprocessing.segmentation.convpaint_postprocess import (
     segment_per_z,
     predict_probas_per_z,
@@ -1291,6 +1291,13 @@ class ConvPaintTrainingWidget(QWidget):
         self.strategy_combo = None
         self.strategy_help_button = None
         self._bg = BackgroundOperation(self)
+        # Background progress ("Saving …"); the host page shows it in its "Training"
+        # panel. Standalone, progress goes to ``log_box`` instead.
+        self.status_label = StatusLabel("")
+        if self._external_action_buttons:
+            self._bg.progress.connect(
+                lambda cur, tot, lbl: self.status_label.setText(lbl), Qt.QueuedConnection
+            )
         self._build_ui()
         if self._external_log is not None and hasattr(self, "log_box"):
             self.log_box.hide()
@@ -1382,7 +1389,7 @@ class ConvPaintTrainingWidget(QWidget):
             "Switching models invalidates the trained CatBoost classifier — "
             "retrain after changing this."
         ))
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
 
         r = QHBoxLayout()
         r.addWidget(QLabel("Channels:"))
@@ -1405,7 +1412,7 @@ class ConvPaintTrainingWidget(QWidget):
             "  • RGB: exactly three channels fed together as one colour image.\n"
             "When in doubt keep 'multi' for multi-channel fluorescence."
         ))
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
 
         r = QHBoxLayout()
         r.addWidget(QLabel("Normalize:"))
@@ -1417,7 +1424,7 @@ class ConvPaintTrainingWidget(QWidget):
             self.normalize_combo.setCurrentIndex(idx)
         _compact_combo(self.normalize_combo, min_chars=8)
         r.addWidget(self.normalize_combo)
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
 
         r = QHBoxLayout()
         r.addWidget(QLabel("Downsample:"))
@@ -1443,7 +1450,7 @@ class ConvPaintTrainingWidget(QWidget):
             "each Z slice (0 and 1 = no smoothing).\n"
             "Reduces single-pixel noise but can erode thin structures."
         ))
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
         fe_group.setLayout(fe_layout)
         self.fe_group = fe_group
         root.addWidget(fe_group)
@@ -1474,7 +1481,7 @@ class ConvPaintTrainingWidget(QWidget):
             "Shallow trees (3–6) generalise better; deeper trees fit more "
             "complex decision boundaries."
         ))
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
         r = QHBoxLayout()
         r.addWidget(QLabel("Learning rate:"))
         self.lr_spin = QDoubleSpinBox()
@@ -1489,7 +1496,7 @@ class ConvPaintTrainingWidget(QWidget):
             "Lower values (e.g. 0.03) need more iterations but often generalise "
             "better; higher values train faster but may overshoot."
         ))
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
         r = QHBoxLayout()
         r.addWidget(QLabel("Class weights:"))
         self.class_weights_combo = QComboBox()
@@ -1510,7 +1517,7 @@ class ConvPaintTrainingWidget(QWidget):
             "  • Balanced: inverse-frequency weights (boost rare classes).\n"
             "  • SqrtBalanced: square root of Balanced, milder adjustment."
         ))
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
 
         # Tile annotations lives here (not in the prediction-performance
         # group below) because it only affects *training*: it crops feature
@@ -1541,7 +1548,7 @@ class ConvPaintTrainingWidget(QWidget):
             "when no training images are loaded."
         ))
         r.addStretch()
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
 
         clf_group.setLayout(clf_layout)
         self.clf_group = clf_group
@@ -1574,7 +1581,7 @@ class ConvPaintTrainingWidget(QWidget):
         # training-only and lives in clf_group instead). Never disabled by
         # disable_training_params().
         perf_group = QGroupBox("Prediction Performance (large images)")
-        perf_layout = QHBoxLayout()
+        perf_row = QHBoxLayout()
         self.tile_image_cb = QCheckBox("Tile image")
         self.tile_image_cb.setToolTip(
             "Extract features in tiles during prediction "
@@ -1583,8 +1590,8 @@ class ConvPaintTrainingWidget(QWidget):
         self.tile_image_cb.setChecked(
             bool(self.ip.get("convpaint_tile_image", False))
         )
-        perf_layout.addWidget(self.tile_image_cb)
-        perf_layout.addWidget(HelpButton(
+        perf_row.addWidget(self.tile_image_cb)
+        perf_row.addWidget(HelpButton(
             "Tile image",
             "Applies to prediction (Run instance segmentation / Re-run "
             "preview / batch processing) \u2014 available whether or not "
@@ -1611,8 +1618,8 @@ class ConvPaintTrainingWidget(QWidget):
             bool(self.ip.get("convpaint_use_dask", False))
         )
         self.use_dask_cb.toggled.connect(self._on_use_dask_toggled)
-        perf_layout.addWidget(self.use_dask_cb)
-        perf_layout.addWidget(HelpButton(
+        perf_row.addWidget(self.use_dask_cb)
+        perf_row.addWidget(HelpButton(
             "Use Dask (beta)",
             "Only takes effect when 'Tile image' is also on \u2014 checking "
             "this automatically checks 'Tile image' for you.\n\n"
@@ -1626,7 +1633,8 @@ class ConvPaintTrainingWidget(QWidget):
             "Beta feature in napari-convpaint \u2014 "
             "may not be fully optimized."
         ))
-        perf_layout.addStretch()
+        perf_layout = QVBoxLayout()
+        add_pairs_one_per_line(perf_layout, perf_row)
         perf_group.setLayout(perf_layout)
         self.perf_group = perf_group
         root.addWidget(perf_group)
@@ -1722,15 +1730,18 @@ class ConvPaintTrainingWidget(QWidget):
         root.addWidget(self.log_box)
         root.addStretch()
 
-        scroll = QScrollArea()
-        scroll.setWidget(self.content_widget)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
-        outer_layout.addWidget(scroll)
+        if self._external_action_buttons:
+            # Hosted in a page that scrolls already: no second scroll area inside it.
+            outer_layout.addWidget(self.content_widget)
+        else:
+            scroll = QScrollArea()
+            scroll.setWidget(self.content_widget)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            outer_layout.addWidget(scroll)
 
     # ── Callbacks ───────────────────────────────────────────────────
 
@@ -2969,6 +2980,8 @@ class ConvPaintTrainingWidget(QWidget):
             return False
 
         def _refresh_legend():
+            if self._external_action_buttons:
+                self.status_label.setText("✅ User labels saved.")
             if self.legend_tab is not None:
                 self.legend_tab.refresh()
 

@@ -213,16 +213,28 @@ Tune **each cell type on its own tab** (or, for the Pixel Classifier, its own gr
 Which parameters you see depends on the strategy you pick, and default numbers differ by method — see each method page. Treat built-in values as UI defaults, not biological recommendations. Always adjust for the current resolution and the **nature of your data** (big vs small, crowded vs sparse, sharp vs fuzzy boundaries).
 ```
 
+(training-and-apply-panels)=
+## Training and Apply panels
+
+APOC, ConvPaint and the Pixel Classifier keep their run buttons in two panels pinned at the bottom of the method page, directly above the log, so they stay in view while you scroll the settings:
+
+- **Training** holds the save, train and preview buttons. It is shown once training data is loaded, and starts open.
+- **Apply** holds the [batch segmentation controls](#batch-segmentation-controls). It is always shown, and starts folded.
+
+Click a panel's title to fold or unfold it. A folded panel still shows its main buttons: in **Training** the save and train-all buttons, in **Apply** the batch run button and **+🛒**. The title line says what is folded away: **+N more** for hidden buttons in **Training**, and the timepoints and workers in **Apply** (for example *all timepoints · 8 workers*, or *timepoints 5–9 · 8 workers*; shown in orange when the start is after the end). Whether each panel is open is remembered the next time you open BEHAV3D EXPLORER.
+
+In APOC and ConvPaint, the last line of the **Training** panel is a status line. It shows the progress of a save (for example *Saving death labels…*, then *User labels saved.*); in APOC it also reports training and preview results. It is empty after you load or generate training data, and also shows when the panel is folded.
+
 (batch-segmentation-controls)=
 ## Batch segmentation controls
 
-The pixel-classifier methods share the same batch-run controls, in the **Apply** panel pinned at the bottom of the method page (always visible, directly above the progress bar and the log):
+The pixel-classifier methods share the same batch-run controls, in the **Apply** panel (see [Training and Apply panels](#training-and-apply-panels)):
 
 | Control | Default | Effect |
 |---|---|---|
-| **Process ALL timepoints** (**All timepoints** in Pixel Classifier) | ON | Segment the full movie of every sample. Uncheck to set a range. |
-| **From t:** / **to t:** (Pixel Classifier: **Range: T:** start – end) | `0` / `100` (Pixel Classifier `0` / `0`) | Inclusive timepoint range, used only when the box above is unchecked (APOC/ConvPaint show it only then). |
-| **Workers:** | half of your CPU cores | The shared [Workers](../../plugin_essentials/running_steps.md#workers) setting (changing it also changes it for Zarr conversion and the other segmentation methods). Only the Pixel Classifier uses it; APOC and ConvPaint process one sample at a time on the GPU and ignore it. In Pixel Classifier it sits in section 2, not in the **Apply** panel. |
+| **Process ALL timepoints** | ON | Segment the full movie of every sample. Uncheck to set a range. |
+| **From t:** / **to t:** | `0` / `100` (Pixel Classifier `0` / `0`) | Inclusive timepoint range, shown only when the box above is unchecked. |
+| **Workers:** | half of your CPU cores | The shared [Workers](../../plugin_essentials/running_steps.md#workers) setting (changing it also changes it for Zarr conversion and the other segmentation methods). Only the Pixel Classifier uses it; APOC and ConvPaint process one sample at a time on the GPU and ignore it. |
 | **▶ Run …** | — | Runs immediately [in the background](../../plugin_essentials/running_steps.md#background-execution). When done, a **Segmentation Finished** dialog offers to open the Visualization tab with the first sample. |
 | **+🛒** | — | Queues the step in the [Processing Queue](../../plugin_essentials/processing_queue.md) to run later, sequentially with the rest of the pipeline. |
 

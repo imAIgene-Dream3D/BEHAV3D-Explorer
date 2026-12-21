@@ -41,7 +41,7 @@ import pyclesperanto_prototype as cle
 
 from behav3d.io.images import load_image, load_zarr, save_as_zarr
 from behav3d.preprocessing import zeropad_image_to_match_shape
-from behav3d.core.qt_help import HelpButton, make_help_row
+from behav3d.core.qt_help import HelpButton, StatusLabel, add_pairs_one_per_line, make_help_row
 from behav3d.core.utils import rmtree_ignore_missing
 
 # ---------------------------------------------------------------------------
@@ -400,6 +400,12 @@ def _write_classifier_channel_metadata(opencl_path, channel_names):
 SHARED_CLASSIFIER = "shared"
 CLASSIFIER_MODES = ("separate", "shared")
 UNIFIED_LABELS_LAYER = "User Provided Labels"  # == convpaint_train.UNIFIED_LABELS_LAYER_NAME
+
+
+def _shrinkable_combo(combo, min_chars=12):
+    """Let a combo box get narrower than its longest item (the dock is narrow)."""
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(min_chars)
 
 
 def _shared_label_map(all_cell_types):
@@ -1346,6 +1352,7 @@ class CellTypeTab(QWidget):
             per_tab_lay.setContentsMargins(0, 2, 0, 4)
             per_tab_lay.addWidget(QLabel("\u21b3 Cell type strategy:"))
             self._per_tab_strategy_combo = QComboBox()
+            _shrinkable_combo(self._per_tab_strategy_combo)
             self._per_tab_strategy_combo.addItems(self._per_tab_strategies)
             self._per_tab_strategy_combo.setCurrentText(saved_per_tab)
             self._per_tab_strategy_combo.currentTextChanged.connect(
@@ -1363,6 +1370,7 @@ class CellTypeTab(QWidget):
             self._hint_label.setWordWrap(True)
         else:
             self._hint_label = QLabel("Labels: <b>1</b> = background&nbsp;&nbsp; <b>2</b> = foreground")
+        self._hint_label.setWordWrap(True)
         self._hint_label.setStyleSheet("color: #666; font-style: italic;")
         layout.addWidget(self._hint_label)
 
@@ -1461,8 +1469,7 @@ class CellTypeTab(QWidget):
 
         # ── RF parameters ────────────────────────────────────────────────────
         self._rf_row_widget = QWidget()
-        rf_row = QHBoxLayout(self._rf_row_widget)
-        rf_row.setContentsMargins(0, 0, 0, 0)
+        rf_row = QHBoxLayout()
         rf_row.addWidget(QLabel("Max depth:"))
         self.max_depth_spin = QSpinBox()
         self.max_depth_spin.setRange(1, 20)
@@ -1486,7 +1493,9 @@ class CellTypeTab(QWidget):
             "More trees → smoother predictions but slower training and inference.\n"
             "Default (100) is a good starting point."
         ))
-        rf_row.addStretch()
+        rf_lay = QVBoxLayout(self._rf_row_widget)
+        rf_lay.setContentsMargins(0, 0, 0, 0)
+        add_pairs_one_per_line(rf_lay, rf_row)  # one per line: fits a narrow dock
         layout.addWidget(self._rf_row_widget)
 
         self.run_instance_btn = None
@@ -1690,7 +1699,7 @@ class CellTypeTab(QWidget):
                 "Mask + EDT/Watershed strategy (there, higher values also split "
                 "more) — identical behaviour in APOC and ConvPaint."
             ))
-            group_layout.addLayout(row1)
+            add_pairs_one_per_line(group_layout, row1)
 
             self.opening_nr_pixels_spin = QSpinBox()
             self.opening_nr_pixels_spin.setRange(0, 10)
@@ -1718,7 +1727,7 @@ class CellTypeTab(QWidget):
                 "Segments with fewer voxels than this are discarded after watershed.\n"
                 "Use to filter out noise / debris."
             ))
-            group_layout.addLayout(row2)
+            add_pairs_one_per_line(group_layout, row2)
 
         elif effective_strategy in {
             "APOC Mask + EDT/Watershed Resegmentation",
@@ -1773,7 +1782,7 @@ class CellTypeTab(QWidget):
                 "Radius (in pixels) of the disk used to open the mask, slice by slice in Z.\n"
                 "Smooths boundaries and removes small speckles. Set to 0 to disable."
             ))
-            group_layout.addLayout(row1)
+            add_pairs_one_per_line(group_layout, row1)
 
             self.segment_size_min_spin = QSpinBox()
             self.segment_size_min_spin.setRange(0, 1000000000)
@@ -1799,7 +1808,7 @@ class CellTypeTab(QWidget):
                 "Fill internal gaps in segmented objects before watershed.\n"
                 "Useful for hollow nuclei or partial-volume effects."
             ))
-            group_layout.addLayout(row2)
+            add_pairs_one_per_line(group_layout, row2)
 
             if effective_strategy == "APOC Mask + Peak EDT/Watershed Resegmentation":
                 row3 = QHBoxLayout()
@@ -1832,7 +1841,7 @@ class CellTypeTab(QWidget):
                     "Minimum EDT peak height as a fraction of the local maximum (0–1).\n"
                     "Higher values suppress weak peaks (fewer seeds)."
                 ))
-                group_layout.addLayout(row3)
+                add_pairs_one_per_line(group_layout, row3)
 
         self.run_instance_btn = QtPushButton("Run instance segmentation")
         self.run_instance_btn.clicked.connect(self._on_run_instance_segmentation)
@@ -1950,6 +1959,8 @@ class CellTypeTab(QWidget):
             self._grid_widget.deleteLater()
 
         self._grid_widget = QWidget()
+        # A wide sigma grid clips itself instead of widening (and clipping) the whole page.
+        self._grid_widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         grid = QGridLayout()
         grid.setSpacing(2)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -2705,6 +2716,7 @@ class APOCTrainingWidget(QWidget):
             strat_row = QHBoxLayout()
             strat_row.addWidget(QLabel("Strategy:"))
             self.strategy_combo = QComboBox()
+            _shrinkable_combo(self.strategy_combo)
             strategies = list(self.STRATEGIES) + [self.ADVANCED_STRATEGY]
             self.strategy_combo.addItems(strategies)
             initial_strategy = self._apoc_strategy if self._apoc_strategy in strategies else strategies[0]
@@ -2854,10 +2866,11 @@ class APOCTrainingWidget(QWidget):
         self.instance_controls_widget.setVisible(False)
         layout.addWidget(self.instance_controls_widget)
 
-        # --- Status label ---
-        self.status_label = QLabel("")
-        self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
+        # --- Status label (with external action buttons the host page shows it
+        # next to those buttons) ---
+        self.status_label = StatusLabel("")
+        if not self._external_action_buttons:
+            layout.addWidget(self.status_label)
 
         layout.addStretch()
         content_widget.setLayout(layout)
@@ -2885,8 +2898,8 @@ class APOCTrainingWidget(QWidget):
         box_layout.setSpacing(2)
         self._mode_group = QButtonGroup(self.mode_box)
         for mode, text in (
-            ("separate", "Train one classifier per cell type"),
-            ("shared", "Train one shared classifier for all cell types"),
+            ("separate", "One classifier per cell type"),
+            ("shared", "Shared classifier for all cell types"),
         ):
             button = QRadioButton(text)
             button.setChecked(mode == self._classifier_mode)
@@ -2909,12 +2922,15 @@ class APOCTrainingWidget(QWidget):
             "you switch."
         )
         first_row = QHBoxLayout()
-        first_row.addWidget(self.mode_buttons["separate"], stretch=1)
-        first_row.addWidget(mode_help)
+        first_row.addWidget(self.mode_buttons["separate"])
+        first_row.addWidget(mode_help)  # right after the text, not at the far edge
+        first_row.addStretch(1)
         box_layout.addLayout(first_row)
         box_layout.addWidget(self.mode_buttons["shared"])
 
         self.shared_legend_box = QWidget()
+        # A wide legend clips itself instead of widening (and clipping) the whole page.
+        self.shared_legend_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         legend_layout = QVBoxLayout(self.shared_legend_box)
         legend_layout.setContentsMargins(0, 0, 0, 0)
         legend_layout.setSpacing(2)
@@ -3811,8 +3827,12 @@ class APOCTrainingWidget(QWidget):
         if not items:
             log("No user label layers found in viewer to save.")
             return False
+        def _saved():
+            self.status_label.setText("✅ User labels saved.")
+
         return start_label_save(
             self._bg, items, log, buttons=[self.save_labels_btn], viewer=self.viewer,
+            on_done=_saved,
         )
 
     # ------------------------------------------------------------------

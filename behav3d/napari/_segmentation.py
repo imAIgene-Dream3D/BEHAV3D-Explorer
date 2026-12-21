@@ -26,7 +26,7 @@ from qtpy.QtWidgets import (
     QSpinBox, QDoubleSpinBox, QCheckBox, QFileDialog, QScrollArea,
     QLineEdit, QPlainTextEdit, QTextEdit, QMessageBox, QFrame, QGridLayout,
     QDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem, QHeaderView,
-    QSizePolicy,
+    QSizePolicy, QLayout,
 )
 from qtpy.QtCore import Qt
 import pandas as pd
@@ -179,9 +179,10 @@ class SegmentationTab(QWidget):
         # sub-widgets can capture a reference during construction.
         self.progress_row = ProgressBarRow()
 
-        # Method Selection
-        method_group = QGroupBox("Segmentation Method")
+        # Method Selection: one row, no titled box (more height for the settings)
+        method_group = QWidget()
         method_layout = QHBoxLayout()
+        method_layout.setContentsMargins(6, 2, 6, 2)
         self.method_combo = QComboBox()
 
         # NOTE: this list is positionally coupled to _SEG_METHOD_MAP in
@@ -274,7 +275,7 @@ class SegmentationTab(QWidget):
         # Log Window
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(120)
+        self.log.setMaximumHeight(120)  # same log as the other tabs
         self.log.setStyleSheet("font-family: monospace; font-size: 11px;")
         layout.addWidget(QLabel("Log"))
         layout.addWidget(self.log)
@@ -572,53 +573,343 @@ def _remove_segmentation_layers(viewer) -> int:
 # ── "Training" / "Apply" panels pinned under a classifier page ──────────
 # The pixel-classifier pages (APOC, ConvPaint, Pixel Classifier) keep their
 # settings in a scroll area and their run buttons in two panels below it, so
-# the buttons stay in view while scrolling through the settings.
+# the buttons stay in view while scrolling through the settings. Each panel
+# folds down to its main button so the settings keep most of the height.
 
-def _pinned_panel(title):
-    """A titled panel for under a page's scroll area; returns ``(box, layout)``."""
-    box = QGroupBox(title)
-    lay = QVBoxLayout(box)
-    # The title sits on the top border: keep the first row clear of it.
-    lay.setContentsMargins(10, 18, 10, 10)
-    lay.setSpacing(6)
-    return box, lay
+_ACTION_PANEL_QSS = (
+    "QFrame#actionPanel { border: 1px solid #5a5f6a; border-radius: 4px; background: #2b2e36; }"
+    "QFrame#actionPanel QLabel, QFrame#actionPanel QCheckBox,"
+    " QWidget#panelRow, QWidget#panelHeader { background: transparent; }"
+    "QFrame#actionPanel QPushButton { border: none; border-radius: 4px; }"
+)
+_PANEL_BUTTON_HEIGHT = 28
+
+# napari gives every spin box a minimum of about 124 px (min-width 70 plus padding
+# and arrows); two of them on one row do not fit the ~270 px settings area.
+_NARROW_SETTINGS_QSS = "QAbstractSpinBox { min-width: 36px; }"
 
 
-def _button_row(*buttons):
-    """One row of buttons sharing the width; fixed-size buttons (e.g. "+🛒") keep theirs."""
-    row = QHBoxLayout()
-    row.setSpacing(6)
-    for btn in buttons:
-        fixed = btn.sizePolicy().horizontalPolicy() == QSizePolicy.Fixed
-        row.addWidget(btn, stretch=0 if fixed else 1)
-    return row
+def _panel_settings():
+    """Per-user store for whether each panel is open (no experiment data).
+
+    ``BEHAV3D_UI_SETTINGS_FILE`` points it at an ini file instead: a test hook
+    (see test/conftest.py) so tests never touch the user's own settings.
+    """
+    from qtpy.QtCore import QSettings
+    path = os.environ.get("BEHAV3D_UI_SETTINGS_FILE")
+    if path:
+        return QSettings(path, QSettings.IniFormat)
+    return QSettings("BEHAV3D", "Explorer")
+
+
+def _is_fixed_width(widget):
+    return (widget.sizePolicy().horizontalPolicy() == QSizePolicy.Fixed
+            or widget.minimumWidth() == widget.maximumWidth())
+
+
+def _compact_spin(spin, width):
+    """A narrow spin box without arrows (type a value or use the scroll wheel)."""
+    from qtpy.QtWidgets import QAbstractSpinBox
+    spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+    spin.setAlignment(Qt.AlignCenter)
+    spin.setFixedWidth(width)
+    spin.setStyleSheet("QSpinBox { min-width: 0px; padding: 0px 2px; }")
+
+
+class _PanelRow(QWidget):
+    """One row of an :class:`_ActionPanel`.
+
+    Buttons sit side by side when their labels fit and are stacked otherwise,
+    so no label is cut off. *main* rows stay visible while the panel is
+    folded. The row hides itself while everything in it is hidden.
+    """
+
+    def __init__(self, *widgets, main=False, parent=None):
+        super().__init__(parent)
+        from qtpy.QtWidgets import QAbstractButton, QBoxLayout
+        self.setObjectName("panelRow")
+        self._lay = QBoxLayout(QBoxLayout.LeftToRight, self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(4)
+        # The row may get narrower than its buttons side by side: it then stacks them.
+        self._lay.setSizeConstraint(QLayout.SetNoConstraint)
+        self.main = main
+        self._panel_open = True
+        self._widgets = list(widgets)
+        for w in self._widgets:
+            fixed = _is_fixed_width(w)
+            if isinstance(w, QAbstractButton) and not fixed:
+                w.setMinimumHeight(_PANEL_BUTTON_HEIGHT)
+            # A fixed-size button ("+🛒") stays at the right when the row stacks.
+            if fixed:
+                self._lay.addWidget(w, 0, Qt.AlignRight)
+            else:
+                self._lay.addWidget(w, 1)
+            w.installEventFilter(self)
+        self._sync()
+
+    @staticmethod
+    def _shown(w):
+        return not (w.isHidden() and w.testAttribute(Qt.WA_WState_ExplicitShowHide))
+
+    def set_panel_open(self, is_open):
+        self._panel_open = bool(is_open)
+        self._sync()
+
+    def detach(self):
+        """Stop following the row's widgets (before the row is deleted)."""
+        for w in self._widgets:
+            w.removeEventFilter(self)
+        self._widgets = []
+
+    def _sync(self):
+        if self.parent() is None:  # never show the row as a window of its own
+            return
+        has_content = any(self._shown(w) for w in self._widgets)
+        self.setVisible(has_content and (self.main or self._panel_open))
+        self._adapt()
+        panel = self.parentWidget()
+        if isinstance(panel, _ActionPanel):  # keep its "+N more" count current
+            panel._refresh_summary()
+
+    def eventFilter(self, obj, event):
+        from qtpy.QtCore import QEvent
+        if event.type() in (QEvent.ShowToParent, QEvent.HideToParent):
+            self._sync()
+        return False
+
+    def minimumSizeHint(self):
+        # As narrow as the widest single widget (the buttons then stack).
+        from qtpy.QtCore import QSize
+        shown = [w for w in self._widgets if self._shown(w)]
+        width = max((max(w.minimumSizeHint().width(), w.minimumWidth()) for w in shown), default=0)
+        return QSize(width, self._lay.minimumSize().height())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._adapt()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._adapt()
+
+    def event(self, event):
+        from qtpy.QtCore import QEvent
+        if event.type() == QEvent.LayoutRequest:  # e.g. a button's text changed
+            self._adapt()
+        return super().event(event)
+
+    def _adapt(self):
+        from qtpy.QtWidgets import QAbstractButton, QBoxLayout
+        buttons = [w for w in self._widgets if isinstance(w, QAbstractButton) and self._shown(w)]
+        need = sum(b.maximumWidth() if _is_fixed_width(b) else b.sizeHint().width() for b in buttons)
+        need += self._lay.spacing() * (len(buttons) - 1)
+        side_by_side = len(buttons) < 2 or need <= self.width()
+        direction = QBoxLayout.LeftToRight if side_by_side else QBoxLayout.TopToBottom
+        if self._lay.direction() != direction:
+            self._lay.setDirection(direction)
+            self.updateGeometry()
+
+
+class _PanelHeader(QWidget):
+    """The clickable header row of an :class:`_ActionPanel`."""
+
+    def __init__(self, on_click, parent=None):
+        super().__init__(parent)
+        self._on_click = on_click
+        self.setObjectName("panelHeader")
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            self._on_click()
+        super().mouseReleaseEvent(event)
+
+
+class _ActionPanel(QFrame):
+    """A bordered panel pinned under a page's settings, which folds to its main rows.
+
+    Clicking the header opens or folds the panel. Text next to the title shows
+    what the main button will use (see :meth:`set_summary`), or, while folded,
+    how many buttons are tucked away. Whether the panel is open is remembered
+    per user under *settings_key*.
+    """
+
+    def __init__(self, title, settings_key, default_open=True, parent=None):
+        super().__init__(parent)
+        from qtpy.QtCore import QSize
+        from qtpy.QtWidgets import QToolButton
+        self.setObjectName("actionPanel")
+        self.setStyleSheet(_ACTION_PANEL_QSS)
+        self._key = f"segmentation_panels/{settings_key}_open"
+        self._rows = []
+        self._summary_text = ""
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 2, 4, 4)
+        lay.setSpacing(4)
+
+        self._header = _PanelHeader(lambda: self.set_open(not self._open))
+        header = QHBoxLayout(self._header)
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
+        self._toggle = QToolButton()
+        self._toggle.setText(title)
+        self._toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self._toggle.setIconSize(QSize(10, 10))
+        self._toggle.setCursor(Qt.PointingHandCursor)
+        self._toggle.setStyleSheet(
+            "QToolButton { border: none; font-weight: bold; font-size: 13px; color: #e4e6ea; "
+            "background: transparent; padding: 2px 0px; }"
+            "QToolButton:hover { color: #ffffff; }"
+        )
+        self._toggle.clicked.connect(lambda: self.set_open(not self._open))
+        header.addWidget(self._toggle)
+        self._summary = QLabel("")
+        self._summary.setStyleSheet("color: #9aa1aa; font-size: 11px;")
+        self._summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._summary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        header.addWidget(self._summary, 1)
+        lay.addWidget(self._header)
+
+        stored = _panel_settings().value(self._key, None)
+        if stored is None:
+            is_open = default_open
+        else:
+            is_open = str(stored).lower() in ("true", "1")
+        self._open = is_open
+        self._apply_open()
+
+    def is_open(self):
+        return self._open
+
+    def set_open(self, is_open, remember=True):
+        self._open = bool(is_open)
+        self._apply_open()
+        if remember:
+            _panel_settings().setValue(self._key, self._open)
+
+    def _apply_open(self):
+        self._toggle.setArrowType(Qt.DownArrow if self._open else Qt.RightArrow)
+        tip = "Click to fold this panel to its main buttons" if self._open else "Click to show all buttons"
+        self._header.setToolTip(tip)
+        self._toggle.setToolTip(tip)
+        for row in self._rows:
+            row.set_panel_open(self._open)
+        self._refresh_summary()
+
+    def _hidden_button_count(self):
+        from qtpy.QtWidgets import QAbstractButton
+        return sum(
+            1 for row in self._rows if not row.main
+            for w in row._widgets if isinstance(w, QAbstractButton) and row._shown(w)
+        )
+
+    def _refresh_summary(self):
+        text, style = self._summary_text, "color: #9aa1aa; font-size: 11px;"
+        if isinstance(text, tuple):
+            text, style = text
+        if not text and not self._open:
+            n = self._hidden_button_count()
+            text = f"+{n} more" if n else ""
+        self._summary.setText(text)
+        self._summary.setStyleSheet(style)
+        self._summary.setToolTip(text)
+
+    def set_summary(self, text, warning=False):
+        """Text next to the title, e.g. the settings the main button will use."""
+        self._summary_text = (text, "color: #f0ad4e; font-size: 11px;") if warning else text
+        self._refresh_summary()
+
+    def add_row(self, *widgets, main=False):
+        """Add a row of widgets; *main* rows stay visible while the panel is folded."""
+        row = _PanelRow(*widgets, main=main, parent=self)
+        self.layout().addWidget(row)
+        row.set_panel_open(self._open)
+        self._rows.append(row)
+        self._refresh_summary()
+        return row
+
+    def clear(self):
+        """Remove and delete every row (and the widgets in it)."""
+        for row in self._rows:
+            row.detach()
+            self.layout().removeWidget(row)
+            row.hide()
+            row.setParent(None)
+            row.deleteLater()
+        self._rows = []
+        self._refresh_summary()
 
 
 def _panel_heading(text):
-    """A sub-heading inside a pinned panel."""
-    label = QLabel(f"<b>{text}</b>")
-    label.setStyleSheet("color: #bbb; margin-top: 8px;")
+    """A small grey sub-heading inside an action panel."""
+    label = QLabel(text)
+    label.setStyleSheet("color: #9aa1aa; font-size: 11px; font-weight: bold; margin-top: 2px;")
     return label
 
 
-def _pin_panels(page_layout, *panels):
-    """Add the panels under the page's scroll area, with room between them and above the log."""
+def _timepoints_workers_row(check_process_all, spin_workers, workers_tip=""):
+    """The "process all timepoints" checkbox and "Workers: [n]" on one line, as one widget."""
+    row = QWidget()
+    row.setObjectName("panelRow")
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    lay.addWidget(check_process_all)
+    lay.addSpacing(12)
+    lay.addStretch(1)
+    label = QLabel("Workers:")
+    lay.addWidget(label)
+    _compact_spin(spin_workers, 48)
+    if workers_tip:
+        label.setToolTip(workers_tip)
+        spin_workers.setToolTip(workers_tip)
+    lay.addWidget(spin_workers)
+    return row
+
+
+def _timepoint_range_row(spin_t_start, spin_t_end):
+    """"From t: [a]  to t: [b]" as one widget (shown when not all timepoints are run)."""
+    row = QWidget()
+    row.setObjectName("panelRow")
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+    lay.addWidget(QLabel("From t:"))
+    _compact_spin(spin_t_start, 52)
+    lay.addWidget(spin_t_start)
+    lay.addSpacing(8)
+    lay.addWidget(QLabel("to t:"))
+    _compact_spin(spin_t_end, 52)
+    lay.addWidget(spin_t_end)
+    lay.addStretch(1)
+    return row
+
+
+def _bind_apply_summary(panel, check_process_all, spin_t_start, spin_t_end, spin_workers):
+    """Keep the Apply panel's header showing the timepoints and workers a run will use."""
+    def update(*_):
+        n = spin_workers.value()
+        workers = f"{n} worker{'s' if n != 1 else ''}"
+        if check_process_all.isChecked():
+            panel.set_summary(f"all timepoints · {workers}")
+            return
+        t0, t1 = spin_t_start.value(), spin_t_end.value()
+        panel.set_summary(f"timepoints {t0}–{t1} · {workers}", warning=t0 > t1)
+    check_process_all.toggled.connect(update)
+    spin_t_start.valueChanged.connect(update)
+    spin_t_end.valueChanged.connect(update)
+    spin_workers.valueChanged.connect(update)
+    update()
+
+
+def _pin_panels(page_layout, scroll, *panels):
+    """Put the panels under the page's scroll area; spare height goes to the settings."""
+    page_layout.setSpacing(6)
+    page_layout.setStretchFactor(scroll, 1)
     for panel in panels:
-        page_layout.addSpacing(10)
         page_layout.addWidget(panel)
-    page_layout.addSpacing(10)
-
-
-def _clear_layout(layout):
-    """Remove and delete everything in ``layout`` (widgets and nested layouts)."""
-    while layout.count():
-        item = layout.takeAt(0)
-        widget = item.widget()
-        if widget is not None:
-            widget.hide()
-            widget.deleteLater()
-        elif item.layout() is not None:
-            _clear_layout(item.layout())
 
 
 class PerClassLegendWidget(QWidget):
@@ -630,7 +921,7 @@ class PerClassLegendWidget(QWidget):
         self.has_death = has_death
 
         layout = QVBoxLayout()
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(0, 4, 0, 4)
         layout.setSpacing(6)
 
         intro = QLabel(
@@ -645,19 +936,30 @@ class PerClassLegendWidget(QWidget):
             btn = QPushButton(text)
             text_color = "white" if color_hex not in ("none", "white", "#ffffff", "transparent") else "black"
             bg_color = "transparent" if color_hex == "none" else color_hex
-            btn.setStyleSheet(f"background-color: {bg_color}; color: {text_color}; font-size: 11px; padding: 4px; border: 1px solid #555; border-radius: 2px;")
+            btn.setStyleSheet(f"background-color: {bg_color}; color: {text_color}; font-size: 11px; padding: 4px 3px; border: 1px solid #555; border-radius: 2px;")
+            # Never narrower than its label: in a narrow dock the legend clips at its
+            # right edge instead of cutting every label ("1: Background" stays readable).
+            btn.setMinimumWidth(btn.sizeHint().width())
             btn.clicked.connect(lambda _, g=group, idx=label_idx: self._select_brush(g, idx))
             return btn
 
-        # One row per class; a class is named as in its layer names ("Tumor", "Dead").
+        # Per class: its name, then its three brushes underneath, in shared columns.
+        # A class is named as in its layer names ("Tumor", "Dead").
         self.groups = (["Dead"] if self.has_death else []) + [ct.capitalize() for ct in self.all_cell_types]
-        for group in self.groups:
-            row_layout = QHBoxLayout()
-            row_layout.addWidget(QLabel(f"<b>{group}</b>"), stretch=1)
-            row_layout.addWidget(create_button("0: Eraser", "none", group, 0))
-            row_layout.addWidget(create_button("1: Background", "#8b3a26", group, 1))
-            row_layout.addWidget(create_button("2: Foreground", "#00ffff", group, 2))
-            layout.addLayout(row_layout)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
+        for i, group in enumerate(self.groups):
+            name = QLabel(f"<b>{group}</b>")
+            if i:
+                name.setContentsMargins(0, 6, 0, 0)  # reads as the heading of its own brushes
+            grid.addWidget(name, 2 * i, 0, 1, 3)
+            grid.addWidget(create_button("0: Eraser", "none", group, 0), 2 * i + 1, 0)
+            grid.addWidget(create_button("1: Background", "#8b3a26", group, 1), 2 * i + 1, 1)
+            grid.addWidget(create_button("2: Foreground", "#00ffff", group, 2), 2 * i + 1, 2)
+        grid.setColumnStretch(3, 1)
+        layout.addLayout(grid)
 
         layout.addStretch()
         self.setLayout(layout)
@@ -852,6 +1154,7 @@ class PixelClassifierWidget(QWidget):
         content_layout.setSpacing(4)
         content.setLayout(content_layout)
         scroll.setWidget(content)
+        content.setStyleSheet(_NARROW_SETTINGS_QSS)  # narrower spin boxes: fits the dock
         layout.addWidget(scroll)
 
         # Read saved config values
@@ -907,7 +1210,7 @@ class PixelClassifierWidget(QWidget):
 
         # +🛒 button for Train
         self.btn_queue_train = QPushButton("+🛒")
-        self.btn_queue_train.setFixedSize(36, 28)
+        self.btn_queue_train.setFixedSize(34, 28)
         self.btn_queue_train.setToolTip("Add Train Classifier to Processing Queue")
         self.btn_queue_train.setStyleSheet(
             "QPushButton { background: #1a1a2e; color: #ffc107; border: 1px solid #ffc107; "
@@ -931,6 +1234,8 @@ class PixelClassifierWidget(QWidget):
 
         # Placeholder for dynamic legend
         self.legend_container = QWidget()
+        # A wide legend clips itself instead of widening (and clipping) the whole page.
+        self.legend_container.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.legend_container.setLayout(QVBoxLayout())
         self.legend_container.layout().setContentsMargins(0, 0, 0, 0)
         self.legend_container.setVisible(False)
@@ -948,7 +1253,7 @@ class PixelClassifierWidget(QWidget):
         content_layout.addWidget(train_group)
 
         # Segmentation Parameters (Dynamic)
-        self.param_group = QGroupBox("2. Fine-tune Segmentation Parameters (Optional)")
+        self.param_group = QGroupBox("2. Fine-tune Parameters (Optional)")  # short: fits a narrow dock
         self.param_layout = QVBoxLayout()
         self.param_group.setLayout(self.param_layout)
 
@@ -960,20 +1265,13 @@ class PixelClassifierWidget(QWidget):
         default_workers = min(int(pc.get("workers", n_cores)), max_allowed)
         self.spin_workers.setValue(default_workers)
         self.spin_workers.setRange(1, max_allowed)
-        self.spin_workers.setMaximumWidth(70)
         self.spin_workers.valueChanged.connect(self._on_workers_changed)
-        self.workers_form = QFormLayout()
-        self.workers_form.setContentsMargins(6, 6, 6, 6)
-        self.workers_form.setSpacing(4)
-        n_cores = os.cpu_count() or 4
-        self.workers_form.addRow("Workers:", make_help_row(
-            self.spin_workers,
-            "Workers",
-            f"Number of parallel CPU threads to use.\n\n"
-            f"Your machine has {n_cores} cores.\n"
-            f"Recommendation: Use at most {max(1, n_cores - 1)} cores to keep the system responsive."
-        ))
-        self.param_layout.addLayout(self.workers_form)
+        # (Workers sits in the "Apply" panel, next to "All timepoints".)
+        workers_tip = (
+            f"Number of parallel CPU threads for the batch segmentation.\n"
+            f"Your machine has {n_cores} cores; use at most {max_allowed} "
+            f"to keep the system responsive."
+        )
 
         self.btn_resegment = QPushButton("Test Segmentation Parameters")
         self.btn_resegment.setToolTip("Re-segments the whole 3D volume of the currently displayed timepoint (all cell types) with the current parameters, without retraining.")
@@ -985,47 +1283,40 @@ class PixelClassifierWidget(QWidget):
         
         content_layout.addWidget(self.param_group)
         content_layout.addStretch()
+        # Settings keep their natural height and scroll instead of being squashed.
+        content_layout.setSizeConstraint(QLayout.SetMinimumSize)
 
         # ── Pinned "Training" panel: labels, training and the timepoint preview;
-        # shown while training data is loaded (the preview needs its layers) ──
-        self.training_panel, training_lay = _pinned_panel("Training")
-        training_lay.addLayout(_button_row(self.btn_save_labels, self.btn_clear_layer, self.btn_clear_all))
-        training_lay.addLayout(_button_row(self.btn_train_update, self.btn_queue_train))
-        training_lay.addLayout(_button_row(self.btn_resegment))
+        # shown while training data is loaded (the preview needs its layers).
+        # Folded, it shows only Save / Clear and "Train Classifier". ──
+        self.training_panel = _ActionPanel("Training", "pixel_classifier_training")
+        self.training_panel.add_row(self.btn_save_labels, self.btn_clear_layer, self.btn_clear_all, main=True)
+        self.training_panel.add_row(self.btn_train_update, self.btn_queue_train, main=True)
+        self.training_panel.add_row(self.btn_resegment)
         self.training_panel.setVisible(False)
 
-        # ── Pinned "Apply" panel: batch segmentation ──
-        self.apply_panel, apply_lay = _pinned_panel("Apply")
-        seg_form = QFormLayout()
-        seg_form.setContentsMargins(0, 0, 0, 0)
-        seg_form.setSpacing(4)
-        seg_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        
-        self.check_process_all = QCheckBox("All timepoints")
+        # ── Pinned "Apply" panel: batch segmentation. Folded, it shows only
+        # "Run Batch Segmentation"; its header lists the timepoints and workers. ──
+        self.apply_panel = _ActionPanel("Apply", "pixel_classifier_apply", default_open=False)
+
+        self.check_process_all = QCheckBox("Process ALL timepoints")
         self.check_process_all.setChecked(bool(pc.get("use_all_timepoints", True)))
         self.check_process_all.toggled.connect(self._on_process_all_toggled)
-        seg_form.addRow(self.check_process_all)
+        self.apply_panel.add_row(
+            _timepoints_workers_row(self.check_process_all, self.spin_workers, workers_tip)
+        )
         
         use_all = bool(pc.get("use_all_timepoints", True))
         self.spin_t_start = QSpinBox()
         self.spin_t_start.setRange(0, 9999)
         self.spin_t_start.setValue(int(pc.get("tp_start", 0)))
-        self.spin_t_start.setEnabled(not use_all)
-        self.spin_t_start.setMaximumWidth(60)
         self.spin_t_end = QSpinBox()
         self.spin_t_end.setRange(0, 9999)
         self.spin_t_end.setValue(int(pc.get("tp_end", 0)))
-        self.spin_t_end.setEnabled(not use_all)
-        self.spin_t_end.setMaximumWidth(60)
         
-        t_range_layout = QHBoxLayout()
-        t_range_layout.setSpacing(4)
-        t_range_layout.addWidget(QLabel("T:"))
-        t_range_layout.addWidget(self.spin_t_start)
-        t_range_layout.addWidget(QLabel("–"))
-        t_range_layout.addWidget(self.spin_t_end)
-        t_range_layout.addStretch()
-        seg_form.addRow("Range:", t_range_layout)
+        self.tp_widget = _timepoint_range_row(self.spin_t_start, self.spin_t_end)
+        self.tp_widget.setVisible(not use_all)
+        self.apply_panel.add_row(self.tp_widget)
         
         self.btn_run_segmentation = QPushButton("Run Batch Segmentation")
         self.btn_run_segmentation.setStyleSheet("background-color: #28a745; color: white; font-weight: bold; border-radius: 4px; padding: 6px;")
@@ -1033,7 +1324,7 @@ class PixelClassifierWidget(QWidget):
 
         # +🛒 button for Batch Segmentation
         self.btn_queue_segment = QPushButton("+🛒")
-        self.btn_queue_segment.setFixedSize(36, 28)
+        self.btn_queue_segment.setFixedSize(34, 28)
         self.btn_queue_segment.setToolTip("Add Batch Segmentation to Processing Queue")
         self.btn_queue_segment.setStyleSheet(
             "QPushButton { background: #1a1a2e; color: #ffc107; border: 1px solid #ffc107; "
@@ -1042,10 +1333,11 @@ class PixelClassifierWidget(QWidget):
         )
         self.btn_queue_segment.setVisible(False)
 
-        apply_lay.addLayout(seg_form)
-        apply_lay.addLayout(_button_row(self.btn_run_segmentation, self.btn_queue_segment))
+        self.apply_panel.add_row(self.btn_run_segmentation, self.btn_queue_segment, main=True)
+        _bind_apply_summary(self.apply_panel, self.check_process_all,
+                            self.spin_t_start, self.spin_t_end, self.spin_workers)
 
-        _pin_panels(layout, self.training_panel, self.apply_panel)
+        _pin_panels(layout, scroll, self.training_panel, self.apply_panel)
 
     def _on_metadata_updated(self):
         self.log("Metadata updated, refreshing Segmentation Tab...")
@@ -1060,22 +1352,17 @@ class PixelClassifierWidget(QWidget):
         while self.param_layout.count():
             items.append(self.param_layout.takeAt(0))
         
-        # Delete dynamic items, keep workers_form
+        # Delete the dynamic items
         for item in items:
             widget = item.widget()
             layout = item.layout()
-            if layout and layout is self.workers_form:
-                pass  # keep it
-            elif widget:
+            if widget:
                 widget.deleteLater()
             elif layout:
                 while layout.count():
                     child = layout.takeAt(0)
                     if child.widget():
                         child.widget().deleteLater()
-
-        # Re-add the preserved workers row first
-        self.param_layout.addLayout(self.workers_form)
         
         self.param_widgets = {}
 
@@ -1089,6 +1376,7 @@ class PixelClassifierWidget(QWidget):
         for cell_type in self.all_cell_types:
             ct_group = QGroupBox(f"{cell_type.capitalize()}")
             ct_form = QFormLayout()
+            ct_form.setRowWrapPolicy(QFormLayout.WrapLongRows)  # field under its label when narrow
             ct_form.setContentsMargins(6, 4, 6, 4)
             ct_form.setSpacing(3)
             ct_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -1389,8 +1677,7 @@ class PixelClassifierWidget(QWidget):
         self.log(f"Cleared labels in {cleared} layer(s).")
 
     def _on_process_all_toggled(self, checked):
-        self.spin_t_start.setEnabled(not checked)
-        self.spin_t_end.setEnabled(not checked)
+        self.tp_widget.setVisible(not checked)
 
     def _on_workers_changed(self, value):
         import os
@@ -5589,10 +5876,10 @@ class APOCWidget(QWidget):
         self.btn_load_training.setToolTip("Clears viewer and loads selected timepoints for labeling")
         self.btn_load_training.setStyleSheet("background-color: #007bff; color: white; font-weight: bold; border-radius: 4px; padding: 6px;")
         self.btn_load_training.clicked.connect(lambda _: self._on_load_training_clicked(interactive=True))
-        train_ctrl_lay.addWidget(self.btn_load_training)
         train_ctrl_lay.addStretch()
-        
         self.training_layout.addLayout(train_ctrl_lay)
+        # On its own line so the page fits a narrow dock.
+        self.training_layout.addWidget(self.btn_load_training)
 
         # ── Import Training Data row ──────────────────────────────────
         import_ctrl_lay = QHBoxLayout()
@@ -5670,6 +5957,8 @@ class APOCWidget(QWidget):
 
         # Legend container for APOC
         self.legend_container = QWidget()
+        # A wide legend clips itself instead of widening (and clipping) the whole page.
+        self.legend_container.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.legend_container.setLayout(QVBoxLayout())
         self.legend_container.layout().setContentsMargins(0, 0, 0, 0)
         self.legend_container.setVisible(False)
@@ -5686,35 +5975,27 @@ class APOCWidget(QWidget):
         # ── Pinned "Training" panel: filled with the training widget's
         # Save / Train / preview buttons once it exists (see
         # _fill_training_panel); shown while training data is loaded.
-        self.training_panel, self._training_panel_layout = _pinned_panel("Training")
+        # Folded, it shows only "Save User Labels" and "▶▶ Train ALL classifiers".
+        self.training_panel = _ActionPanel("Training", "apoc_training")
         self.training_panel.setVisible(False)
 
         # ── Pinned "Apply" panel: one timepoint range and worker count for
-        # both run buttons (all cell types / the active tab's cell type) ──
-        self.apply_panel, batch_lay = _pinned_panel("Apply")
+        # both run buttons (all cell types / the active tab's cell type).
+        # Folded, it shows only the all-cell-types run; its header lists the
+        # timepoints and workers. ──
+        self.apply_panel = _ActionPanel("Apply", "apoc_apply", default_open=False)
 
         # Timepoint range
         self.check_process_all = QCheckBox("Process ALL timepoints")
         self.check_process_all.setChecked(True)
-        batch_lay.addWidget(self.check_process_all)
 
-        tp_row = QHBoxLayout()
-        tp_row.addWidget(QLabel("From t:"))
         self.spin_t_start = QSpinBox()
         self.spin_t_start.setRange(0, 99999)
         self.spin_t_start.setValue(0)
-        self.spin_t_start.setMaximumWidth(70)
-        tp_row.addWidget(self.spin_t_start)
-        tp_row.addWidget(QLabel("to t:"))
         self.spin_t_end = QSpinBox()
         self.spin_t_end.setRange(0, 99999)
         self.spin_t_end.setValue(100)
-        self.spin_t_end.setMaximumWidth(70)
-        tp_row.addWidget(self.spin_t_end)
-        tp_row.addStretch()
-        self.tp_widget = QWidget()
-        self.tp_widget.setLayout(tp_row)
-        batch_lay.addWidget(self.tp_widget)
+        self.tp_widget = _timepoint_range_row(self.spin_t_start, self.spin_t_end)
 
         def _toggle_tp(state):
             self.tp_widget.setVisible(not self.check_process_all.isChecked())
@@ -5726,11 +6007,11 @@ class APOCWidget(QWidget):
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, max(1, n_cores - 1))
         self.spin_workers.setValue(1)
-        self.spin_workers.setMaximumWidth(60)
-        w_form = QFormLayout()
-        w_form.setContentsMargins(0, 0, 0, 0)
-        w_form.addRow("Workers:", self.spin_workers)
-        batch_lay.addLayout(w_form)
+        self.apply_panel.add_row(_timepoints_workers_row(
+            self.check_process_all, self.spin_workers,
+            "Number of samples segmented in parallel by the batch run(s) below.",
+        ))
+        self.apply_panel.add_row(self.tp_widget)
 
         # Overwrite is decided by the Run confirmation dialog (interactive) or
         # by the queue's skip_existing setting -- no redundant checkbox.
@@ -5740,14 +6021,14 @@ class APOCWidget(QWidget):
         self.btn_run_segmentation = QPushButton("▶ Run APOC Batch Segmentation")
         self.btn_run_segmentation.setStyleSheet(
             "QPushButton { background: #28a745; color: white; font-weight: bold; "
-            "border-radius: 4px; padding: 10px; } "
+            "border-radius: 4px; padding: 6px; } "
             "QPushButton:hover { background: #218838; }"
         )
         self.btn_run_segmentation.clicked.connect(lambda _: self._on_run_segmentation(interactive=True, block=False))
 
         # Add-to-queue button
         self.btn_queue_apoc_segment = QPushButton("+🛒")
-        self.btn_queue_apoc_segment.setFixedSize(36, 36)
+        self.btn_queue_apoc_segment.setFixedSize(34, 28)
         self.btn_queue_apoc_segment.setToolTip("Add APOC Segmentation to Queue")
         self.btn_queue_apoc_segment.setStyleSheet(
             "QPushButton { background: #1a1a2e; color: #ffc107; border: 1px solid #ffc107; "
@@ -5755,8 +6036,8 @@ class APOCWidget(QWidget):
             "QPushButton:hover { background: #ffc107; color: #1a1a2e; }"
         )
 
-        batch_lay.addWidget(_panel_heading("All cell types"))
-        batch_lay.addLayout(_button_row(self.btn_run_segmentation, self.btn_queue_apoc_segment))
+        self.apply_panel.add_row(_panel_heading("All cell types"))
+        self.apply_panel.add_row(self.btn_run_segmentation, self.btn_queue_apoc_segment, main=True)
 
         # "▶ Run <CellType> Segmentation": the active training tab's cell type
         # only. Shown once the training widget (and so its tabs) exists.
@@ -5775,15 +6056,18 @@ class APOCWidget(QWidget):
         self._global_run_instance_btn.clicked.connect(self._on_global_run_instance)
         for w in (self._current_ct_heading, self._global_run_instance_btn):
             w.setVisible(False)
-            batch_lay.addWidget(w)
+            self.apply_panel.add_row(w)
+        _bind_apply_summary(self.apply_panel, self.check_process_all,
+                            self.spin_t_start, self.spin_t_end, self.spin_workers)
 
         layout.addStretch()
         scroll.setWidget(content)
+        content.setStyleSheet(_NARROW_SETTINGS_QSS)  # narrower spin boxes: fits the dock
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
-        _pin_panels(outer, self.training_panel, self.apply_panel)
+        _pin_panels(outer, scroll, self.training_panel, self.apply_panel)
 
         # ── Auto-save bindings ─────────────────────────────────────
         self.spin_examples.valueChanged.connect(lambda _: self._save_apoc_params_to_yaml())
@@ -6334,6 +6618,8 @@ class APOCWidget(QWidget):
 
         self.log("✅ Training data generated/loaded in viewer!")
         self._is_session_active = True
+        if self._training_widget is not None:
+            self._training_widget.status_label.setText("")  # nothing from before this session
         self._update_training_controls_state()
 
         # Update and show legend
@@ -6548,7 +6834,7 @@ class APOCWidget(QWidget):
                     self.training_layout.removeWidget(box)
                     box.hide()
                     box.deleteLater()
-            _clear_layout(self._training_panel_layout)
+            self.training_panel.clear()
             self.training_panel.setVisible(False)
             for w in (self._current_ct_heading, self._global_run_instance_btn):
                 w.setVisible(False)
@@ -6695,10 +6981,13 @@ class APOCWidget(QWidget):
 
     def _fill_training_panel(self, tw):
         """Put the training widget's Save / Train / preview buttons in the "Training" panel."""
-        lay = self._training_panel_layout
-        lay.addLayout(_button_row(tw.save_labels_btn))
-        lay.addLayout(_button_row(tw.train_current_btn, tw.train_all_btn))
-        lay.addLayout(_button_row(tw.run_instance_current_btn))
+        panel = self.training_panel
+        panel.add_row(tw.save_labels_btn, main=True)
+        panel.add_row(tw.train_current_btn)
+        panel.add_row(tw.train_all_btn, main=True)
+        panel.add_row(tw.run_instance_current_btn)
+        # What Save / Train / preview is doing or just did; stays visible when folded.
+        panel.add_row(tw.status_label, main=True)
 
     # ── Import training data ────────────────────────────────────
 
@@ -7969,7 +8258,7 @@ class ConvPaintWidget(QWidget):
     def _init_ui(self):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setMinimumWidth(0)
 
         content = QWidget()
@@ -8030,12 +8319,15 @@ class ConvPaintWidget(QWidget):
         self.btn_load_training.clicked.connect(
             lambda _: self._on_load_training_clicked(interactive=True)
         )
-        train_ctrl_lay.addWidget(self.btn_load_training)
         train_ctrl_lay.addStretch()
         self.training_layout.addLayout(train_ctrl_lay)
+        # On its own line so the page fits a narrow dock.
+        self.training_layout.addWidget(self.btn_load_training)
 
         # Legend container for ConvPaint
         self.legend_container = QWidget()
+        # A wide legend clips itself instead of widening (and clipping) the whole page.
+        self.legend_container.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.legend_container.setLayout(QVBoxLayout())
         self.legend_container.layout().setContentsMargins(0, 0, 0, 0)
         self.legend_container.setVisible(False)
@@ -8053,33 +8345,24 @@ class ConvPaintWidget(QWidget):
 
         # ── Pinned "Training" panel: filled with the training widget's
         # Train / Re-run preview / Save buttons once it exists ──
-        self.training_panel, self._training_panel_layout = _pinned_panel("Training")
+        # Folded, it shows only "💾 Save User Labels" and "▶ Train Classifier".
+        self.training_panel = _ActionPanel("Training", "convpaint_training")
         self.training_panel.setVisible(False)
 
-        # ── Pinned "Apply" panel: batch segmentation ──
-        self.apply_panel, batch_lay = _pinned_panel("Apply")
+        # ── Pinned "Apply" panel: batch segmentation. Folded, it shows only the
+        # run button; its header lists the timepoints and workers. ──
+        self.apply_panel = _ActionPanel("Apply", "convpaint_apply", default_open=False)
 
         self.check_process_all = QCheckBox("Process ALL timepoints")
         self.check_process_all.setChecked(True)
-        batch_lay.addWidget(self.check_process_all)
 
-        tp_row = QHBoxLayout()
-        tp_row.addWidget(QLabel("From t:"))
         self.spin_t_start = QSpinBox()
         self.spin_t_start.setRange(0, 99999)
         self.spin_t_start.setValue(0)
-        self.spin_t_start.setMaximumWidth(70)
-        tp_row.addWidget(self.spin_t_start)
-        tp_row.addWidget(QLabel("to t:"))
         self.spin_t_end = QSpinBox()
         self.spin_t_end.setRange(0, 99999)
         self.spin_t_end.setValue(100)
-        self.spin_t_end.setMaximumWidth(70)
-        tp_row.addWidget(self.spin_t_end)
-        tp_row.addStretch()
-        self.tp_widget = QWidget()
-        self.tp_widget.setLayout(tp_row)
-        batch_lay.addWidget(self.tp_widget)
+        self.tp_widget = _timepoint_range_row(self.spin_t_start, self.spin_t_end)
 
         def _toggle_tp(_state):
             self.tp_widget.setVisible(not self.check_process_all.isChecked())
@@ -8090,11 +8373,11 @@ class ConvPaintWidget(QWidget):
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, max(1, n_cores - 1))
         self.spin_workers.setValue(1)
-        self.spin_workers.setMaximumWidth(60)
-        w_form = QFormLayout()
-        w_form.setContentsMargins(0, 0, 0, 0)
-        w_form.addRow("Workers:", self.spin_workers)
-        batch_lay.addLayout(w_form)
+        self.apply_panel.add_row(_timepoints_workers_row(
+            self.check_process_all, self.spin_workers,
+            "Number of samples segmented in parallel by the batch run(s) below.",
+        ))
+        self.apply_panel.add_row(self.tp_widget)
 
         # Overwrite is decided by the Run confirmation dialog (interactive) or
         # by the queue's skip_existing setting -- no redundant checkbox.
@@ -8103,13 +8386,13 @@ class ConvPaintWidget(QWidget):
         self.btn_run_segmentation = QPushButton("▶ Run ConvPaint Batch Segmentation")
         self.btn_run_segmentation.setStyleSheet(
             "QPushButton { background: #007bff; color: white; font-weight: bold; "
-            "border-radius: 4px; padding: 6px; } "
+            "font-size: 12px; border-radius: 4px; padding: 6px 3px; } "  # fits beside "+🛒"
             "QPushButton:hover { background: #0069d9; }"
         )
         self.btn_run_segmentation.clicked.connect(lambda _: self._on_run_segmentation(interactive=True, block=False))
 
         self.btn_queue_segment = QPushButton("+🛒")
-        self.btn_queue_segment.setFixedSize(36, 36)
+        self.btn_queue_segment.setFixedSize(34, 28)
         self.btn_queue_segment.setToolTip("Add ConvPaint Segmentation to Queue")
         self.btn_queue_segment.setStyleSheet(
             "QPushButton { background: #1a1a2e; color: #ffc107; border: 1px solid #ffc107; "
@@ -8117,15 +8400,18 @@ class ConvPaintWidget(QWidget):
             "QPushButton:hover { background: #ffc107; color: #1a1a2e; }"
         )
 
-        batch_lay.addLayout(_button_row(self.btn_run_segmentation, self.btn_queue_segment))
+        self.apply_panel.add_row(self.btn_run_segmentation, self.btn_queue_segment, main=True)
+        _bind_apply_summary(self.apply_panel, self.check_process_all,
+                            self.spin_t_start, self.spin_t_end, self.spin_workers)
 
         layout.addStretch()
         scroll.setWidget(content)
+        content.setStyleSheet(_NARROW_SETTINGS_QSS)  # narrower spin boxes: fits the dock
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
-        _pin_panels(outer, self.training_panel, self.apply_panel)
+        _pin_panels(outer, scroll, self.training_panel, self.apply_panel)
 
         # ── Auto-save bindings ───────────────────────────────────
         self.spin_examples.valueChanged.connect(lambda _: self._save_params_to_yaml())
@@ -8237,7 +8523,7 @@ class ConvPaintWidget(QWidget):
             except Exception:
                 pass
             # Its Train / Re-run preview / Save buttons sit in the "Training" panel.
-            _clear_layout(self._training_panel_layout)
+            self.training_panel.clear()
             self.training_panel.setVisible(False)
             self.training_layout.removeWidget(self._training_widget)
             self._training_widget.hide()
@@ -8525,7 +8811,7 @@ class ConvPaintWidget(QWidget):
             except Exception:
                 pass
             # Its Train / Re-run preview / Save buttons sit in the "Training" panel.
-            _clear_layout(self._training_panel_layout)
+            self.training_panel.clear()
             self.training_panel.setVisible(False)
             self.training_layout.removeWidget(self._training_widget)
             self._training_widget.hide()
@@ -8636,9 +8922,11 @@ class ConvPaintWidget(QWidget):
         The panel is shown once training data is loaded (the parameter-only
         widget built before that has these buttons disabled).
         """
-        lay = self._training_panel_layout
-        lay.addLayout(_button_row(tw.btn_save_labels))
-        lay.addLayout(_button_row(tw.btn_train, tw.btn_rerun_preview))
+        panel = self.training_panel
+        panel.add_row(tw.btn_save_labels, main=True)
+        panel.add_row(tw.btn_train, main=True)
+        panel.add_row(tw.btn_rerun_preview)
+        panel.add_row(tw.status_label, main=True)
 
     def cleanup_session(self):
         """Remove ConvPaint training layers and tear down the training widget.

@@ -35,6 +35,13 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_ui_settings(tmp_path, monkeypatch):
+    """UI state (e.g. which segmentation panels are open) goes to a per-test file,
+    never to the user's own settings."""
+    monkeypatch.setenv("BEHAV3D_UI_SETTINGS_FILE", str(tmp_path / "ui_settings.ini"))
+
+
+@pytest.fixture(autouse=True)
 def _wait_for_background_work_to_settle():
     def _settle(timeout_s=10.0):
         try:
