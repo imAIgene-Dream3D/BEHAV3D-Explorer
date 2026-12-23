@@ -718,6 +718,27 @@ def test_scan_segmentation_items(tmp_path):
     }
 
 
+def test_dialog_explains_unverified_outputs_once(tmp_path):
+    """Outputs without a progress record get a plain row text plus one note below."""
+    from behav3d.core.run_plan import scan_segmentation_items
+    from behav3d.napari._overwrite_prompt import _describe_items
+    from behav3d.preprocessing.segmentation.segment_journal import UNVERIFIED_NOTE
+
+    md = pd.DataFrame({"sample_name": ["Img001", "Img002", "Img003"]})
+    _write_seg(tmp_path, "Img001", CT)                       # journal complete
+    _write_seg(tmp_path, "Img002", CT, journal=None)         # legacy, no journal
+    _write_seg(tmp_path, "Img003", CT, journal=None)         # legacy, no journal
+    lines = _describe_items(scan_segmentation_items(md, tmp_path, [CT]))
+    text = "\n".join(lines)
+    assert "no journal" not in text
+    assert sum("not verified (no progress record)" in ln for ln in lines) == 2
+    assert text.count(UNVERIFIED_NOTE) == 1
+
+    # Only journalled outputs: no note.
+    lines = _describe_items(scan_segmentation_items(md.iloc[:1], tmp_path, [CT]))
+    assert UNVERIFIED_NOTE not in "\n".join(lines)
+
+
 def test_segmentation_status_requires_complete_mask_when_asked(tmp_path):
     from behav3d.core.run_plan import segmentation_status
 

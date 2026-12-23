@@ -28,6 +28,8 @@ When you start a step and some of its results are already on disk, BEHAV3D EXPLO
 | ◐ | Incomplete | Results exist only partly (for example, an interrupted run). |
 | ○ | Missing | No results yet. Missing items are always run. |
 
+Segmentation results made by an older version of BEHAV3D EXPLORER have no progress record. They show ✔ with *not verified (no progress record)*, and a note under the list explains it. They count as complete, but nothing confirms that every timepoint was finished or which model and settings made them. Choose **Skip Existing** to keep them as they are, or **Overwrite All** (or **Customize…**) to redo them with the current model and settings. Results you make from now on have a progress record.
+
 You then choose:
 
 | Button | What it does |

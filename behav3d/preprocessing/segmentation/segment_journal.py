@@ -229,6 +229,27 @@ def journal_state(out_zarr):
     return ("partial", n_done, t_total)
 
 
+#: Row text for an array that exists but has no (readable) journal. Usually it was
+#: written before journalling existed. Shared so the overwrite dialog can recognise
+#: such rows and explain them once below the list.
+UNVERIFIED_DETAIL = "not verified (no progress record)"
+
+#: The explanation shown once under a list that has an :data:`UNVERIFIED_DETAIL` row.
+#: Pre-wrapped because the dialog label does not word-wrap.
+UNVERIFIED_NOTE = (
+    "Not verified: these outputs have no progress record, usually because an\n"
+    "older version of BEHAV3D made them. They count as complete, but it cannot\n"
+    "be checked that every timepoint was finished, or with which model and\n"
+    "settings. Skipping keeps them as they are; overwriting redoes them with\n"
+    "the current model and settings."
+)
+
+
+def is_unverified(detail: str) -> bool:
+    """True when a status *detail* text contains :data:`UNVERIFIED_DETAIL`."""
+    return UNVERIFIED_DETAIL in (detail or "")
+
+
 def describe_state(state: str, n_done: int, t_total: int) -> str:
     """Human-readable suffix for one entry in the overwrite prompt."""
     if state == "complete":
@@ -236,7 +257,7 @@ def describe_state(state: str, n_done: int, t_total: int) -> str:
     if state == "partial":
         return f"INCOMPLETE ({n_done}/{t_total})"
     if state == "unknown":
-        return "unknown (no journal)"
+        return UNVERIFIED_DETAIL
     return "not present"
 
 

@@ -163,7 +163,7 @@ def test_state_partial_then_complete(case_dir):
 def test_describe_state_wording():
     assert describe_state("partial", 47, 120) == "INCOMPLETE (47/120)"
     assert describe_state("complete", 120, 120) == "complete (120/120)"
-    assert describe_state("unknown", 0, 0) == "unknown (no journal)"
+    assert describe_state("unknown", 0, 0) == "not verified (no progress record)"
 
 
 # ── should_recreate ──────────────────────────────────────────────────────────

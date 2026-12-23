@@ -36,6 +36,7 @@ from qtpy.QtWidgets import (
 
 from behav3d.core.run_plan import ALL_ORGANOIDS, Action, PlanItem, RunPlan, Status
 from behav3d.napari._scrollable_box import ScrollableChoiceBox, available_height
+from behav3d.preprocessing.segmentation.segment_journal import UNVERIFIED_NOTE, is_unverified
 
 
 def prompt_overwrite(
@@ -205,6 +206,8 @@ def _describe_items(items: Sequence[PlanItem]) -> List[str]:
     n_missing = sum(1 for it in items if it.status is Status.MISSING)
     if n_missing:
         lines.append(f"  ○ {n_missing} item(s) have no data yet and will always be run")
+    if any(is_unverified(it.detail) for it in existing):
+        lines += ["", UNVERIFIED_NOTE]
     return lines
 
 
