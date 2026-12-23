@@ -14,6 +14,7 @@ import sys
 import time
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor
 
@@ -22,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from behav3d.core.opencl_env import configure_pyopencl
 configure_pyopencl()
 
+import dask
 import numpy as np
 import pandas as pd
 import zarr
@@ -29,6 +31,7 @@ import apoc
 import pyclesperanto_prototype as cle
 
 from behav3d.io.images import _ensure_zarr, load_image, save_as_zarr
+from behav3d.core.live_run import NULL_EVENTS, SampleStart
 from behav3d.core.metadata import (
     detect_organoid_types_from_metadata,
     detect_immune_cell_types_from_metadata,
@@ -37,6 +40,7 @@ from behav3d.core.metadata import (
 )
 from behav3d.core.run_plan import Action, resolve_action
 from behav3d.preprocessing.segmentation.segment_journal import (
+    fill_complete_output_paths,
     journal_path,
     mark_done,
     new_journal,
@@ -402,6 +406,69 @@ def _requested_timepoints(n_timepoints, timepoint_range):
 
 
 # ---------------------------------------------------------------------------
+# Live run helpers (events for the live preview, metadata paths after a stop)
+# ---------------------------------------------------------------------------
+
+def _quiet(*_args, **_kwargs):
+    """``print`` stand-in for the silent pass that counts the samples with work."""
+    return None
+
+
+def _segments_path_column(ct, organoid_types, immune_types, other_types):
+    """Metadata column holding the segments path of cell type ``ct`` (None when unknown)."""
+    if ct in organoid_types:
+        prefix = 'or'
+    elif ct in immune_types:
+        prefix = 'im'
+    elif ct in other_types:
+        prefix = 'ot'
+    else:
+        return None
+    return f'{prefix}_{ct}_segments_image_path'
+
+
+def _clear_metadata_path(metadata, row_idx, column):
+    """Empty ``column`` in row ``row_idx``: its output is being recreated (R-14).
+
+    The old path would otherwise point at an array that has lost its frames if the run
+    stops or fails before the sample completes. A completed sample gets its path back
+    when the sample ends.
+    """
+    if not column or column not in metadata.columns:
+        return
+    try:
+        has_path = not pd.isna(metadata.at[row_idx, column])
+    except (TypeError, ValueError):  # not a single value (duplicate index labels)
+        has_path = True
+    if has_path:
+        metadata.at[row_idx, column] = pd.NA
+
+
+def _done_in_every(requested, done_lists):
+    """Requested timepoints already done in every output array of a sample (its journals)."""
+    if not done_lists:
+        return frozenset()
+    done = set(requested)
+    for d in done_lists:
+        done.intersection_update(d)
+    return frozenset(done)
+
+
+def _frame_array(img, t):
+    """Frame ``t`` of ``img`` as a numpy array (the prefetch thread's read).
+
+    A dask frame is computed without dask's process-wide callbacks (``Callback.active``).
+    napari registers its opportunistic dask cache there while it slices a dask layer on the GUI
+    thread (any dask layer in the viewer), and that cache is not thread-safe: taken over by
+    this thread, it raised KeyError in ``Cache._posttask`` and failed the run (F1).
+    """
+    frame = img[t]
+    if dask.is_dask_collection(frame):
+        return np.asarray(frame.compute(callbacks=()))
+    return np.asarray(frame)
+
+
+# ---------------------------------------------------------------------------
 # Resume fingerprints
 # ---------------------------------------------------------------------------
 #
@@ -482,10 +549,26 @@ def run_apoc_segmentation(
     only_cell_types=None,    # list of cell-type strings to process; None = process all
     share_features=True,     # compute each (channel, feature) image once per frame for all classifiers
     classifier_mode="separate",  # "shared": one PixelClassifier_Shared.cl for all cell types
+    events=None,             # RunEvents for the live preview; None = NULL_EVENTS
+    stop=None,               # StopRequest; None = the run never stops early
     **_kwargs,  # absorb unused CPU-specific params (EDT, opening, fill_holes etc.)
 ):
     """
     Fully independent APOC ObjectSegmenter inference queue.
+
+    ``events`` (a :class:`behav3d.core.live_run.RunEvents`) hears, on this worker
+    thread, ``sample_started`` for each sample with work in this run and
+    ``timepoint_done`` once every array of a timepoint (all cell types and the
+    death mask) is written and journalled, in timepoint order; ``sample_finished``
+    after the sample's metadata paths are set. ``stop`` (a
+    :class:`behav3d.core.live_run.StopRequest`) is checked after the classifiers
+    are loaded, before each sample and after each timepoint: the timepoint in
+    progress finishes, finished timepoints stay journalled (Skip & Resume continues
+    from them), and the run returns normally; the caller reads ``stop.is_set()``.
+    A sample stopped part-way gets no metadata path, and when this run recreates
+    an output its path column (or ``dead_mask_path``) in ``metadata`` is cleared
+    until the sample completes. With ``events=None`` and ``stop=None`` the outputs
+    are the same as without them.
 
     With ``share_features`` (default) every (channel, feature) image a frame
     needs is computed once and shared by all classifiers (and the death
@@ -631,6 +714,12 @@ def run_apoc_segmentation(
                       for ct in active_cell_types}
     n_death_channels = _header_n_channels(getattr(clf_death, "opencl_file", None)) if clf_death else None
 
+    # --- Live run: events for the preview, and the stop request ---
+    events = NULL_EVENTS if events is None else events
+    stop_requested = stop.is_set if stop is not None else (lambda: False)
+    # First stop check, now that the classifiers are loaded: nothing is touched yet.
+    stopped = stop_requested()
+
     # --- Process each sample ---
     sample_names = metadata['sample_name'].unique()
 
@@ -639,7 +728,7 @@ def run_apoc_segmentation(
     # ------------------------------------------------------------------
     # Every mismatch is knowable before any frame is written, so find them all now
     # and fail once rather than aborting the batch half-way through.
-    if plan is not None or not overwrite_existing:
+    if not stopped and (plan is not None or not overwrite_existing):
         conflicts = []
         for sample_name in sample_names:
             row = metadata[metadata['sample_name'] == sample_name].iloc[0]
@@ -692,9 +781,17 @@ def run_apoc_segmentation(
             ))
         raise_for_conflicts(conflicts, "APOC")
 
-    for sample_name in sample_names:
-        t0 = time.time()
- 
+    def _sample_work(sample_name, verbose=True):
+        """This run's resume / skip / overwrite decision for one sample, per output array.
+
+        None when the sample has nothing to do (no raw image, or every selected output is
+        skipped by the plan or already complete); else a namespace with the decisions and
+        the lazy image. It only reads (the image header, the output arrays' shapes and
+        journals), so the live preview can count the samples with work up front
+        (``verbose=False`` prints nothing).
+        """
+        say = print if verbose else _quiet
+
         # Output directory
         img_outdir = output_dir / "images" / sample_name
 
@@ -702,12 +799,12 @@ def run_apoc_segmentation(
         sample_row = metadata[metadata['sample_name'] == sample_name].iloc[0]
         raw_image_path = sample_row.get('raw_image_path')
         if not raw_image_path:
-            print(f"  ⚠️ No raw_image_path found in metadata for {sample_name}")
-            continue
+            say(f"  ⚠️ No raw_image_path found in metadata for {sample_name}")
+            return None
         raw_image_path = Path(raw_image_path)
         if not raw_image_path.exists():
-            print(f"  ⚠️ Raw image not found for {sample_name}: {raw_image_path}")
-            continue
+            say(f"  ⚠️ Raw image not found for {sample_name}: {raw_image_path}")
+            return None
 
         # Get dimension order from metadata for this sample
         axis_order = sample_row.get('dimension_order', "TCZYX")
@@ -716,7 +813,6 @@ def run_apoc_segmentation(
 
         img = load_image(raw_image_path, axis_order=axis_order)             # lazy load via metadata path
         n_timepoints = img.shape[0]
-        n_image_channels = img.shape[1]
 
         # Timepoint progress via tqdm (per-sample)
         t_range = _requested_timepoints(n_timepoints, timepoint_range)
@@ -742,7 +838,7 @@ def run_apoc_segmentation(
         for ct in active_cts_for_sample:
             action = resolve_action(plan, overwrite_existing, sample_name, ct)
             if action is Action.SKIP:
-                print(f"  ⏭️ {sample_name}/{ct}: skipped by the run plan")
+                say(f"  ⏭️ {sample_name}/{ct}: skipped by the run plan")
                 continue
             ow = action is Action.OVERWRITE
             channels = clf_channels[ct] or [0]
@@ -769,12 +865,13 @@ def run_apoc_segmentation(
             )
             mask_complete = only_segment or mask_plans[ct].complete
             if seg_plans[ct].complete and mask_complete:
-                print(f"  ⏭️ {sample_name}/{ct}: already complete — skipping")
+                say(f"  ⏭️ {sample_name}/{ct}: already complete — skipping")
                 continue  # nothing left to do for this cell type
             remaining_cts.append(ct)
         active_cts_for_sample = remaining_cts
 
         death_plan = None
+        death_fp = None
         death_action = resolve_action(plan, overwrite_existing, sample_name, "dead")
         if has_death_for_sample and clf_death and not only_segment and death_action is not Action.SKIP:
             death_fp = _death_fingerprint(clf_death, death_channels)
@@ -792,8 +889,49 @@ def run_apoc_segmentation(
             has_death_for_sample = False
 
         if not active_cts_for_sample and not has_death_for_sample:
-            print(f"  ⏭️ Skipping {sample_name} (all selected outputs already complete)")
+            say(f"  ⏭️ Skipping {sample_name} (all selected outputs already complete)")
+            return None
+        return SimpleNamespace(
+            img_outdir=img_outdir, raw_image_path=raw_image_path, axis_order=axis_order,
+            img=img, t_range=t_range, out_shape=out_shape,
+            seg_path_of=seg_path_of, mask_path_of=mask_path_of, death_path=death_path,
+            active_cts=active_cts_for_sample, has_death=has_death_for_sample,
+            seg_fps=seg_fps, mask_fps=mask_fps, seg_plans=seg_plans, mask_plans=mask_plans,
+            death_plan=death_plan, death_fp=death_fp,
+        )
+
+    def _has_work(sample_name):
+        """Whether the sample has work in this run (numbers the samples for the preview)."""
+        try:
+            return _sample_work(sample_name, verbose=False) is not None
+        except Exception:
+            return True  # the main loop meets (and reports) the same problem in its turn
+
+    # Samples with work, for the "<sample> (i/n)" progress text. Counted only when
+    # someone listens; it reads the same headers and journals as the loop below.
+    n_with_work = len(sample_names)
+    if events is not NULL_EVENTS and not stopped:
+        n_with_work = sum(1 for s in sample_names if _has_work(s))
+    n_started = 0
+
+    for sample_name in sample_names:
+        # Stop before the next sample: it is not started and nothing of it is touched.
+        if stop_requested():
+            stopped = True
+            break
+        t0 = time.time()
+
+        work = _sample_work(sample_name)
+        if work is None:
             continue
+        img_outdir, raw_image_path, img = work.img_outdir, work.raw_image_path, work.img
+        n_image_channels = img.shape[1]
+        t_range, out_shape = work.t_range, work.out_shape
+        seg_path_of, mask_path_of, death_path = work.seg_path_of, work.mask_path_of, work.death_path
+        active_cts_for_sample, has_death_for_sample = work.active_cts, work.has_death
+        seg_fps, mask_fps = work.seg_fps, work.mask_fps
+        seg_plans, mask_plans = work.seg_plans, work.mask_plans
+        death_plan, death_fp = work.death_plan, work.death_fp
 
         _ensure_zarr(raw_image_path, label=f"Raw image for '{sample_name}'")
 
@@ -804,13 +942,20 @@ def run_apoc_segmentation(
             _check_n_channels(n_death_channels, n_image_channels, "Death classifier")
 
         img_outdir.mkdir(parents=True, exist_ok=True)
+        row_idx = metadata.index[metadata['sample_name'] == sample_name].tolist()[0]
 
-        # Create output zarr arrays and their journals
+        # Create output zarr arrays and their journals. A recreated array loses its
+        # frames, so its metadata path is cleared until the sample completes (R-14).
         zarr_segs = {}
         zarr_masks = {}
         seg_journals = {}
         mask_journals = {}
         for ct in active_cts_for_sample:
+            if seg_plans[ct].recreate:
+                _clear_metadata_path(
+                    metadata, row_idx,
+                    _segments_path_column(ct, organoid_types, immune_types, other_types),
+                )
             zarr_segs[ct] = open_output_zarr(
                 seg_path_of(ct), "uint16", out_shape, seg_plans[ct].recreate,
             )
@@ -837,6 +982,8 @@ def run_apoc_segmentation(
         zarr_death = None
         death_journal = None
         if has_death_for_sample:
+            if death_plan.recreate:
+                _clear_metadata_path(metadata, row_idx, 'dead_mask_path')
             zarr_death = open_output_zarr(
                 death_path, "uint16", out_shape, death_plan.recreate,
             )
@@ -845,8 +992,25 @@ def run_apoc_segmentation(
             )
             write_journal(journal_path(death_path), death_journal)
 
+        # The sample starts (live preview): its label arrays exist, and a timepoint
+        # counts as done before this run only when every array it writes has it.
+        label_paths = {ct: seg_path_of(ct) for ct in active_cts_for_sample}
+        done_lists = [seg_journals[ct]["done"] for ct in active_cts_for_sample]
+        done_lists += [mask_journals[ct]["done"] for ct in mask_journals]
+        if zarr_death is not None:
+            label_paths["dead mask"] = death_path
+            done_lists.append(death_journal["done"])
+        start = SampleStart(
+            sample=sample_name, raw_path=raw_image_path, axis_order=work.axis_order,
+            t_range=(min(t_range), max(t_range)) if t_range else (0, -1),
+            label_paths=label_paths, done=_done_in_every(t_range, done_lists),
+            index=n_started, n_samples=max(n_with_work, n_started + 1),
+        )
+        n_started += 1
+        events.sample_started(start)
+
         def _load_tp(img_obj, t_idx):
-            return np.asarray(img_obj[t_idx])
+            return _frame_array(img_obj, t_idx)
 
         pbar = tqdm(t_range, desc=f"  ⏱️ {sample_name}", leave=True, unit="tp", file=sys.stdout, dynamic_ncols=True)
         
@@ -858,6 +1022,7 @@ def run_apoc_segmentation(
         ct_s = {ct: 0.0 for ct in active_cts_for_sample}
         feat_stats = {"computed": 0, "requested": 0, "timepoints": 0}
         sharing_warned = False
+        stopped_in_sample = False
         with ThreadPoolExecutor(max_workers=1) as executor:
             # Prefetch the first timepoint
             future = executor.submit(_load_tp, img, t_range[0])
@@ -1185,6 +1350,18 @@ def run_apoc_segmentation(
                     cache.clear()  # release this frame's feature images (GPU memory)
                     cache = None
 
+                # Every array of t (each cell type and the death mask) is written and
+                # journalled. Frames done before this run are not announced again.
+                if t not in start.done:
+                    events.timepoint_done(sample_name, t)
+                # Stop after this timepoint; its frames and the earlier ones stay
+                # journalled. After the last one the sample is complete and ends as usual.
+                if i + 1 < len(t_range) and stop_requested():
+                    stopped_in_sample = True
+                    break
+        if stopped_in_sample:
+            pbar.close()
+
         per_ct = ", ".join(f"{ct} {s:.1f}s" for ct, s in ct_s.items())
         print(
             f"  ⏱ {sample_name} phases: frame read wait {phase_s['read_wait']:.1f}s"
@@ -1194,15 +1371,17 @@ def run_apoc_segmentation(
         if feat_stats["requested"]:
             print(f"  🧮 {sample_name}: {sharing_summary(feat_stats)}")
 
+        if stopped_in_sample:
+            # A partial sample gets no metadata path; Skip & Resume continues it later.
+            stopped = True
+            print(f"  ⏹ {sample_name}: stopped after t {t}; its finished timepoints are kept")
+            break
+
         # Update metadata with output paths
-        row_idx = metadata.index[metadata['sample_name'] == sample_name].tolist()[0]
         for ct in active_cts_for_sample:
-            if ct in organoid_types: prefix = 'or'
-            elif ct in immune_types: prefix = 'im'
-            elif ct in other_types: prefix = 'ot'
-            else: continue
-            
-            path_col = f'{prefix}_{ct}_segments_image_path'
+            path_col = _segments_path_column(ct, organoid_types, immune_types, other_types)
+            if path_col is None:
+                continue
             seg_path = img_outdir / f"{sample_name}_{ct}_segments.zarr"
             if seg_path.exists():
                 # Ensure column exists and has object dtype to prevent warnings
@@ -1221,10 +1400,26 @@ def run_apoc_segmentation(
                      metadata['dead_mask_path'] = metadata['dead_mask_path'].astype('object')
                  metadata.at[row_idx, 'dead_mask_path'] = str(death_path)
 
+        events.sample_finished(sample_name)
         elapsed = time.time() - t0
         print(f"  ✅ {sample_name} done in {elapsed:.1f}s")
 
-    print("\n✅ APOC queue finished successfully.")
+    if stopped:
+        print("\n⏹ APOC run stopped by the user. Finished samples and timepoints are kept.")
+    else:
+        print("\n✅ APOC queue finished successfully.")
+
+    # Samples this run skipped as complete keep (or get back) their paths: a run whose
+    # metadata was never saved (app closed during a Stop) left them without one (F6).
+    filled = fill_complete_output_paths(
+        metadata, output_dir,
+        {ct: _segments_path_column(ct, organoid_types, immune_types, other_types)
+         for ct in active_cell_types},
+        dead_mask=bool(has_death and clf_death and not only_segment),
+    )
+    if filled:
+        print(f"  Restored {len(filled)} missing metadata path(s) of complete outputs: "
+              + ", ".join(sorted({s for s, _c in filled})))
 
     # Tag metadata
     new_md = metadata.copy()

@@ -141,6 +141,43 @@ def test_for_cell_type_filters():
     assert not plan.any_work()
 
 
+# ── explicit user exclusions ("Skip edited samples", B3/B25) ─────────────
+def test_excluding_skips_items_whatever_their_status():
+    base = RunPlan.overwrite_all(_items())
+    plan = base.excluding({("Img001", CT), ("Img003", CT)})
+    assert plan.action("Img001", CT) is Action.SKIP          # MISSING
+    assert plan.action("Img003", CT) is Action.SKIP          # PARTIAL
+    assert plan.action("Img002", CT) is Action.OVERWRITE
+    assert plan.is_excluded(("Img001", CT)) and plan.is_excluded("Img003", CT)
+    assert not plan.is_excluded(("Img002", CT))
+    assert plan.excluded == frozenset({("Img001", CT), ("Img003", CT)})
+    assert plan.counts()[Action.SKIP] == 2
+    assert resolve_action(plan, True, "Img001", CT) is Action.SKIP
+    # immutable: the original plan is unchanged
+    assert base.action("Img001", CT) is Action.OVERWRITE and not base.excluded
+    # exclusions add up and survive a second excluding()
+    both = plan.excluding([("Img002", CT)])
+    assert not both.any_work() and both.excluded == plan.excluded | {("Img002", CT)}
+
+
+def test_excluding_a_key_without_an_item_and_an_empty_custom_plan():
+    plan = RunPlan.custom([], {}).excluding({("S2", "tcell")})
+    assert plan.action("S2", "tcell") is Action.SKIP
+    assert plan.action("S1", "tcell") is Action.RUN          # unknown keys still run
+    assert RunPlan.custom(_items(), {}).excluding([PlanItem("Img001", CT, Status.MISSING)]) \
+        .action("Img001", CT) is Action.SKIP
+
+
+def test_excluded_items_count_as_no_work_and_for_cell_type_keeps_them():
+    items = _items() + [PlanItem("Img001", "other", Status.MISSING)]
+    plan = RunPlan.skip_existing(items).excluding({("Img001", CT), ("Img003", CT)})
+    sub = plan.for_cell_type(CT)
+    assert not sub.any_work()
+    assert sub.action("Img003", CT) is Action.SKIP and sub.excluded == {("Img001", CT), ("Img003", CT)}
+    other = plan.for_cell_type("other")
+    assert other.any_work() and not other.excluded
+
+
 # ── prepare_tracking_sample (the shared backend decision) ────────────────
 def _prepare(root, sn, **kw):
     z, c = tracking_paths(root, sn, CT)
@@ -369,6 +406,27 @@ def test_merge_rebuilt_when_a_channel_is_retracked():
     merge = merge_plan_for_multicolor(plan, channels, "grp_merged")
     assert merge.action("S1", "grp_merged") is Action.RUN      # channel changed
     assert merge.action("S2", "grp_merged") is Action.SKIP     # untouched
+
+
+def test_merge_keeps_an_excluded_merged_item_and_carries_exclusions():
+    """B25: an excluded merged file stays Skip while a channel runs; an excluded
+    channel does not force the merge."""
+    channels = ["ch1", "ch2"]
+    items = [PlanItem(s, c, Status.COMPLETE) for s in ("S1", "S2", "S3") for c in channels + ["grp_merged"]]
+    plan = RunPlan.custom(
+        items, {**{it.key: Action.SKIP for it in items}, ("S1", "ch1"): Action.OVERWRITE,
+                ("S3", "ch2"): Action.OVERWRITE},
+    ).excluding({("S1", "grp_merged"), ("S2", "ch1"), ("S3", "ch2")})
+    merge = merge_plan_for_multicolor(plan, channels, "grp_merged")
+    assert merge.action("S1", "grp_merged") is Action.SKIP     # excluded, channel ch1 runs
+    assert merge.is_excluded(("S1", "grp_merged"))
+    assert merge.action("S2", "grp_merged") is Action.SKIP     # nothing runs in S2
+    assert merge.action("S3", "grp_merged") is Action.SKIP     # the only changed channel is excluded
+    assert merge.excluded == plan.excluded
+    # a PARTIAL merged item excluded stays Skip too
+    partial = [PlanItem("S1", c, Status.COMPLETE) for c in channels] + [PlanItem("S1", "grp_merged", Status.PARTIAL)]
+    p2 = RunPlan.overwrite_all(partial).excluding({("S1", "grp_merged")})
+    assert merge_plan_for_multicolor(p2, channels, "grp_merged").action("S1", "grp_merged") is Action.SKIP
 
 
 def test_multicolor_merge_with_plan_does_not_raise_on_existing(tmp_path):
@@ -754,6 +812,30 @@ def test_cascade_leaves_independent_items_alone():
     trk = RunPlan.skip_existing([PlanItem("S1", "other", Status.COMPLETE)])
     plans, notes = cascade_plans([seg, trk])
     assert plans[1].action("S1", "other") is Action.SKIP and not notes
+
+
+def test_cascade_never_turns_an_exclusion_into_work():
+    """B3: a stale but excluded item stays Skip, also when it is not complete."""
+    from behav3d.core.run_plan import cascade_plans
+
+    members = {"grp_merged": ["ch1", "ch2"]}
+    seg = RunPlan.overwrite_all(
+        [PlanItem(s, c, Status.COMPLETE) for s in ("S1", "S2") for c in ("T", "ch1")]
+    ).excluding({("S2", "T")})
+    trk = RunPlan.skip_existing(
+        [PlanItem("S1", "T", Status.COMPLETE), PlanItem("S2", "T", Status.PARTIAL),
+         PlanItem("S1", "grp_merged", Status.COMPLETE)]
+    ).excluding({("S1", "T"), ("S2", "T"), ("S1", "grp_merged")})
+    feat = RunPlan.skip_existing([PlanItem("S1", "T", Status.COMPLETE), PlanItem("S2", "T", Status.COMPLETE)])
+    plans, notes = cascade_plans([seg, trk, feat], members)
+    assert plans[0].action("S2", "T") is Action.SKIP and plans[0].is_excluded(("S2", "T"))
+    assert plans[1].action("S1", "T") is Action.SKIP          # stale (S1 T re-segmented) but excluded
+    assert plans[1].action("S2", "T") is Action.SKIP          # PARTIAL and excluded
+    assert plans[1].action("S1", "grp_merged") is Action.SKIP  # member ch1 changed, merged excluded
+    assert plans[1].excluded == trk.excluded
+    assert plans[2].action("S1", "T") is Action.OVERWRITE      # segments changed upstream
+    assert plans[2].action("S2", "T") is Action.SKIP           # nothing upstream touched S2
+    assert notes == ["S1 / T will be re-run because an earlier step changes its input"]
 
 
 # ── queue planning ───────────────────────────────────────────────────────

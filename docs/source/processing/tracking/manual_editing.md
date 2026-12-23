@@ -85,6 +85,22 @@ There is **no undo/redo**. Every applied edit is kept in memory until you save; 
 - **✗ Discard all changes** — after a **Discard all edits?** confirmation, reverts everything since the last save. This cannot be undone.
 - **Stop editing** (panel footer) or **⏹ Stop editing** (Visualization tab) — closes the editor. With unsaved edits, an **Unsaved tracked-segment edits** dialog offers **Save and close**, **Discard and close** or **Cancel**. The same happens if you switch to another tab while editing. The editor cannot be closed while an operation is still running.
 
+(manual-edit-warning-tracking)=
+## Warning before your edits are replaced
+
+Every save is recorded with the tracked zarr (frames edited, number of saves, time of the last save). Before an action replaces an edited tracked zarr, or rewrites the segments it was made from, a dialog lists the edited samples (sample · cell type · frames edited · last saved). It appears for segmentation runs, tracking runs (single cell type, All Organoids and multicolor), [importing a tracked zarr](import.md) and **🔁 Rebuild merged** in Visualization, and once at **▶ Run Queue** for the whole queue. Its buttons:
+
+- **Overwrite anyway**: continue; the edits are lost (after a segmentation run they no longer match the new segments, and the next tracking run replaces them).
+- **Skip edited samples**: leave the edited samples out; everything else runs. If nothing is left, nothing runs.
+- **Cancel** (default, also **Esc**): nothing happens.
+
+Good to know:
+
+- Edits saved before this feature existed are not detected, so they get no warning.
+- Unsaved edits in an open Segment editor count as edited (listed as *unsaved edits*); the editor's own save prompt comes first.
+- Notebook widgets do not show the warning.
+- **Skip & Resume** on a finished tracking item does not replace the tracked zarr and does not warn.
+
 ## Tips & best practices
 
 - **Track first, then edit.** Editing the segmentation before tracking gives you back the same broken IDs after tracking.

@@ -151,6 +151,17 @@ Zero-shot — no model to load or train. Tuning means the two thresholds, do_3D 
 
 ---
 
+## Live preview
+
+| Symptom | Fix |
+|---|---|
+| Label ends *· no preview (see log)* | The run went on without a live preview. Read the log line: *no live preview: unsaved work* means a labeling session or Segment editor edit appeared after you clicked Run. Save or close it and run again with **Skip & Resume**. |
+| Preview does not start when run from the queue | A queue step shows a preview only if the viewer is empty or holds just an earlier preview (*no live preview: viewer in use*). Clear the viewer before the queue reaches the step. |
+| Viewer stays on an old sample | **Follow latest** is unticked (you moved the slider). Tick it again. |
+| Run stopped or failed part-way | Finished timepoints are kept. Run again and choose **Skip & Resume**. |
+
+---
+
 (common-post-processing-problems-any-method)=
 ## Common post-processing problems (any method)
 

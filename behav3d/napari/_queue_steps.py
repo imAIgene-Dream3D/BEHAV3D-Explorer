@@ -106,6 +106,34 @@ FROZEN_KEYS = frozenset({
     "needs_classifier",
 })
 
+#: Segmentation steps with a live preview, and the page whose "Show live preview"
+#: box they take their setting from when they are added (spec D7).
+PREVIEW_PAGES = {
+    StepType.SEGMENT: "pixel_classifier_page",
+    StepType.APOC_SEGMENT: "apoc_page",
+    StepType.CONVPAINT_SEGMENT: "convpaint_page",
+    StepType.CELLPOSE_SAM_SEGMENT: "cellpose_sam_page",
+}
+
+#: Segmentation steps and their method name in ``behav3d.core.manual_edits``.
+_EDIT_METHODS = {
+    StepType.APOC_SEGMENT: "apoc",
+    StepType.CONVPAINT_SEGMENT: "convpaint",
+    StepType.SEGMENT: "pixel_classifier",
+    StepType.CELLPOSE_SEGMENT: "cellpose",
+    StepType.CELLPOSE_SAM_SEGMENT: "cellpose_sam",
+}
+
+#: How a step is named in the queue's manual-edit warning (spec D23, mockup M20).
+_EDIT_STEP_NAMES = {
+    StepType.APOC_SEGMENT: "APOC segmentation",
+    StepType.CONVPAINT_SEGMENT: "ConvPaint segmentation",
+    StepType.SEGMENT: "Pixel Classifier segmentation",
+    StepType.CELLPOSE_SEGMENT: "Cellpose segmentation",
+    StepType.CELLPOSE_SAM_SEGMENT: "Cellpose-SAM segmentation",
+    StepType.TRACK: "Tracking",
+}
+
 
 @dataclass(eq=False)
 class QueueStep(QueueItem):
@@ -155,7 +183,10 @@ class QueueStep(QueueItem):
             detail = ", ".join(params.get("cell_types") or [])
         elif step_type in SINGLE_CELL_STEPS:
             detail = cell_type or ""
-        return f"{step_type.label}: {detail}" if detail else step_type.label
+        label = f"{step_type.label}: {detail}" if detail else step_type.label
+        if step_type in PREVIEW_PAGES and params.get("live_preview"):
+            label += " · live preview"  # the setting the step was added with (D7)
+        return label
 
 
 # ── cell types a step reads and writes ───────────────────────────────────
@@ -379,9 +410,26 @@ def project_context(loader) -> tuple:
     )
 
 
+def _with_live_preview(owner, step_type: StepType, params: dict | None):
+    """Freeze the page's "Show live preview" setting into a segmentation step (D7).
+
+    Steps added without it (e.g. the Pixel Classifier "+🛒", which passes no
+    params) read it from the page's ``get_queue_params()`` now, so a later change
+    of the box does not change the queued step.
+    """
+    if params is None or step_type not in PREVIEW_PAGES or "live_preview" in params:
+        return params
+    page = getattr(owner.segmentation_tab, PREVIEW_PAGES[step_type], None)
+    get = getattr(page, "get_queue_params", None)
+    if not callable(get):
+        return params
+    value = (get() or {}).get("live_preview")
+    return params if value is None else {**params, "live_preview": bool(value)}
+
+
 def build(owner, step_type: StepType, params: dict | None = None):
     """A ready-to-queue :class:`QueueStep`, or ``None`` if it cannot be added."""
-    params = _collect(owner, step_type, dict(params or {}))
+    params = _with_live_preview(owner, step_type, _collect(owner, step_type, dict(params or {})))
     if params is None:
         return None
     reads, writes = _cell_types(owner, step_type, params)
@@ -391,6 +439,110 @@ def build(owner, step_type: StepType, params: dict | None = None):
         io = replace(io, produces=written.produces)
     return QueueStep(id=0, step_id=step_type.value, params=params, io=io,
                      context=project_context(owner.metadata_loader))
+
+
+# ── manual edits (spec D23) ──────────────────────────────────────────────
+
+def touches_edits(step: QueueStep) -> bool:
+    """True for a step that can replace edited tracked segments or make them stale."""
+    return step.step_type in _EDIT_STEP_NAMES
+
+
+def edit_step_name(step: QueueStep) -> str:
+    """The step's name in the manual-edit warning rows ("APOC segmentation", "Tracking")."""
+    return _EDIT_STEP_NAMES.get(step.step_type, step.display_label)
+
+
+def edit_method(step: QueueStep) -> str | None:
+    """Method name for ``manual_edits.apply_skip`` (decides the default Skip key)."""
+    return _EDIT_METHODS.get(step.step_type)
+
+
+def _timepoint_range(owner, step: QueueStep):
+    """The step's timepoint range ``(start, end)`` (inclusive), or ``None`` (all).
+
+    Frozen in the step's params; Cellpose-SAM reads its range from the page when
+    it runs, so the page's current range is used for it.
+    """
+    params = step.params or {}
+    if step.step_type == StepType.CELLPOSE_SAM_SEGMENT:
+        page = getattr(owner.segmentation_tab, "cellpose_sam_page", None)
+        process_all = getattr(page, "check_process_all", None)
+        if process_all is None or process_all.isChecked():
+            return None
+        return int(page.spin_t_start.value()), int(page.spin_t_end.value())
+    if step.step_type in (StepType.APOC_SEGMENT, StepType.CONVPAINT_SEGMENT):
+        if params.get("process_all", True):
+            return None
+        return int(params.get("t_start", 0)), int(params.get("t_end", 100))
+    value = (params.get("run_params") or {}).get("timepoint_range")
+    return tuple(value) if value is not None else None
+
+
+def _segment_cell_types(owner, step: QueueStep):
+    """The cell types the step segments, as its page passes them (``None`` = all)."""
+    st, params = step.step_type, step.params or {}
+    seg = owner.segmentation_tab
+    if st in (StepType.APOC_SEGMENT, StepType.CONVPAINT_SEGMENT):
+        return None  # the page segments every cell type of the metadata
+    if st == StepType.SEGMENT:
+        page = getattr(seg, "pixel_classifier_page", None)
+        return list(getattr(page, "all_cell_types", None) or [])
+    if st == StepType.CELLPOSE_SAM_SEGMENT and params.get("all_cell_types"):
+        page = getattr(seg, "cellpose_sam_page", None)
+        return list(getattr(page, "all_cell_types", None) or [])
+    return [c for c in [params.get("cell_type")] if c]
+
+
+def _tracking_edit_units(tracking_tab, step: QueueStep, plan, metadata, out_dir, overwrite,
+                         unsaved):
+    """Edited tracked files the tracking step replaces, as the Tracking tab decides (D21).
+
+    Uses the tab's own batch rule (``TrackingTab._batch_edited_units``) with the
+    scope ``run_batch_tracking`` gives a queued run, so the queue and the tab
+    cannot disagree; a tab without it is treated as single-cell-type tracking.
+    """
+    from behav3d.core.manual_edits import units_for_tracking
+
+    if tracking_tab is None:
+        return []
+    only = ((step.params or {}).get("run_params") or {}).get("only")
+    panels = {ct: p for ct, p in (getattr(tracking_tab, "panels", None) or {}).items()
+              if not only or ct == only}
+    all_organoids = getattr(tracking_tab, "_all_organoids_panel", None) is not None and not only
+    multicolor = {} if only else dict(getattr(tracking_tab, "_multicolor_panels", None) or {})
+    batch = getattr(tracking_tab, "_batch_edited_units", None)
+    if callable(batch):
+        return list(batch(plan, metadata, out_dir, panels, all_organoids, multicolor, unsaved))
+    return units_for_tracking("cell_type", plan, metadata, out_dir, list(panels),
+                              overwrite=bool(overwrite), unsaved=unsaved)
+
+
+def edit_units(owner, step: QueueStep, plan, *, overwrite: bool, unsaved=None) -> list:
+    """Edited units (``manual_edits.EditedUnit``) that *step* run with *plan* touches.
+
+    Segmentation steps list the tracked files whose segments they rewrite (made
+    stale), tracking steps the tracked files they replace. ``overwrite`` stands
+    in for the plan when there is none; ``unsaved`` is the open Segment editor's
+    ``(sample, cell_type, tracked_path)`` (B10). Other steps touch none.
+    """
+    from pathlib import Path
+
+    from behav3d.core.manual_edits import units_for_segmentation
+
+    loader = owner.metadata_loader
+    metadata, out_dir = loader.metadata, loader.output_dir
+    if metadata is None or not out_dir or not touches_edits(step):
+        return []
+    out_dir = Path(out_dir)
+    if step.step_type == StepType.TRACK:
+        return _tracking_edit_units(owner.tracking_tab, step, plan, metadata, out_dir,
+                                    overwrite, unsaved)
+    run_params = {"timepoint_range": _timepoint_range(owner, step), "overwrite": bool(overwrite)}
+    return units_for_segmentation(
+        _EDIT_METHODS[step.step_type], plan, metadata, out_dir,
+        _segment_cell_types(owner, step), run_params=run_params, unsaved=unsaved,
+    )
 
 
 # ── running ──────────────────────────────────────────────────────────────

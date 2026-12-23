@@ -24,6 +24,7 @@ from scipy import ndimage
 from scipy.ndimage import binary_fill_holes, find_objects
 
 from behav3d.core.run_plan import ALL_CELL_TYPES, Action, resolve_action
+from behav3d.core.live_run import NULL_EVENTS, SampleStart
 from behav3d.core.qt_events import pump_events
 from behav3d.preprocessing.segmentation import segment_size_filter, get_border_segments, remove_boundary_segments, segment_2d_filter
 from behav3d.preprocessing import open_mask, dilate_mask, calculate_edt, zeropad_image_to_match_shape
@@ -31,12 +32,14 @@ from behav3d.io.images import load_image, get_image_shape, load_zarr, save_as_za
 
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, wait as futures_wait
 from tqdm import tqdm
 
 import joblib
 from functools import partial
 
 import zarr
+import dask
 import dask.array as da
 import gc
 
@@ -51,6 +54,21 @@ try:
     _HAS_THREADPOOLCTL = True
 except ImportError:
     _HAS_THREADPOOLCTL = False
+
+
+def _frame_array(arr, idx):
+    """Frame ``idx`` of ``arr`` as a numpy array (a worker thread's read).
+
+    A dask frame is computed without dask's process-wide callbacks (``Callback.active``).
+    napari registers its opportunistic dask cache there while it slices a dask layer on the GUI
+    thread (any dask layer the user has open), and that cache is not thread-safe: taken over by
+    a worker, it can raise KeyError in ``Cache._posttask`` and fail the run. Same fix as APOC's
+    and ConvPaint's ``_frame_array`` (F1, F3). The values are those of ``np.asarray(arr[idx])``.
+    """
+    frame = arr[idx]
+    if dask.is_dask_collection(frame):
+        return np.asarray(frame.compute(callbacks=()))
+    return np.asarray(frame)
 
 
 def _log_mem(tag, log_func=print):
@@ -1496,6 +1514,9 @@ def run_pixel_classifier_segmentation(
     log_callback=print,
     progress_cb=None,
     only_cell_types=None,   # list of cell-type strings to process; None = process all
+    events=None,            # behav3d.core.live_run.RunEvents; None = report nothing
+    stop=None,              # behav3d.core.live_run.StopRequest; None = never stops early
+    preview_cache_bytes=0,  # RAM the live preview keeps for its frames (left out of the worker estimate)
     ):
 
     """
@@ -1520,10 +1541,40 @@ def run_pixel_classifier_segmentation(
         Will be capped at available CPU count to prevent overloading
     log_callback : callable
         Function to handle log messages (default: print)
+    events : behav3d.core.live_run.RunEvents, optional
+        Live-run reports, made on this (the calling) thread: ``sample_started``
+        for each sample with work in this run, ``timepoint_done(sample, t)`` once
+        every array of ``t`` (all cell types and the death mask) and its
+        ``.seg_done_<t>`` marker are written (in completion order, so not
+        necessarily in time order), and ``sample_finished`` once a sample is
+        complete. A handler that raises never fails the run.
+    stop : behav3d.core.live_run.StopRequest, optional
+        Checked after the classifiers are loaded, before each sample and before
+        each new timepoint is handed to a worker. Once set, no new timepoint is
+        started; the timepoints in progress finish and the function returns
+        normally. The unfinished sample keeps ``.seg_processing`` and its
+        ``.seg_done_<t>`` markers, so "Skip & Resume" continues it; its metadata
+        paths stay empty until a later run completes it.
+    preview_cache_bytes : int
+        Memory held by the live preview's frame cache. It is subtracted from the
+        available RAM before the number of workers is chosen (0 = no preview).
+
+    Outputs are the same whether ``events``/``stop`` are given or not.
     """
-    
+
     # Use log_callback instead of print
     log = log_callback
+    events = NULL_EVENTS if events is None else events
+
+    def _emit(name, *args, **kwargs):
+        # A live-preview problem must never fail the run: report it on the console.
+        try:
+            getattr(events, name)(*args, **kwargs)
+        except Exception as exc:
+            print(f"Warning: live-run event {name} failed: {exc!r}")
+
+    def _stop_requested():
+        return stop is not None and stop.is_set()
     metadata_csv_path = Path(metadata_csv_path).expanduser() if metadata_csv_path else None
 
     # Validate and cap n_workers to available CPU count
@@ -1664,7 +1715,11 @@ def run_pixel_classifier_segmentation(
         log("Skipping death classifier (no dead channel)")
     
     _log_mem("after loading classifiers")
-    
+
+    if _stop_requested():
+        # Stop before any sample started: nothing is deleted, written or marked done.
+        return metadata
+
     # Ensure all segment path columns exist with correct dtype (object/string)
     for cell_type in all_cell_types:
         if cell_type in organoid_types:
@@ -1686,9 +1741,21 @@ def run_pixel_classifier_segmentation(
         if metadata_csv_path is not None:
             metadata.to_csv(metadata_csv_path, index=False)
     
+    # Samples the plan does not skip, in order. They place each started sample among
+    # the samples with work ("<sample> (i/n)" in the live preview). A sample that later
+    # turns out to be complete (no plan, outputs present) still counts here.
+    work_samples = [
+        str(row['sample_name']) for _, row in metadata.iterrows()
+        if resolve_action(plan, overwrite_existing, row['sample_name'], ALL_CELL_TYPES) is not Action.SKIP
+    ]
+
     # Process each sample
     _total_samples = len(metadata)
+    stopped = False
     for _i, (idx, sample) in enumerate(metadata.iterrows()):
+        if _stop_requested():
+            stopped = True
+            break
         if progress_cb is not None:
             try:
                 progress_cb(_i, _total_samples, f"{sample['sample_name']}")
@@ -1756,6 +1823,25 @@ def run_pixel_classifier_segmentation(
                 if chosen_dead is not None:
                     metadata.at[idx, 'dead_mask_path'] = chosen_dead
 
+        def _clear_output_paths(cell_types, dead=False):
+            # Outputs this run deletes or recreates lose their metadata path until the
+            # sample completes (``_backfill_sample_metadata`` then sets it again), so
+            # after a Stop or a failure no path points at a half-written zarr (R-14).
+            changed = False
+            for cell_type in cell_types:
+                path_col = _path_col_for_cell_type(cell_type)
+                if path_col is not None and path_col in metadata.columns \
+                        and not pd.isna(metadata.at[idx, path_col]):
+                    metadata.at[idx, path_col] = pd.NA
+                    changed = True
+            if dead and 'dead_mask_path' in metadata.columns \
+                    and not pd.isna(metadata.at[idx, 'dead_mask_path']):
+                metadata['dead_mask_path'] = metadata['dead_mask_path'].astype('object')
+                metadata.at[idx, 'dead_mask_path'] = pd.NA
+                changed = True
+            if changed:
+                _persist_metadata_snapshot()
+
         img = None
         raw_shape = None
         
@@ -1776,6 +1862,7 @@ def run_pixel_classifier_segmentation(
 
         if sample_overwrite:
             # Overwrite: start fresh
+            _clear_output_paths(all_cell_types, dead=has_death or death_mask_outpath.exists())
             for seg_path in segments_outpaths.values():
                 if seg_path.exists():
                     shutil.rmtree(seg_path)
@@ -2089,6 +2176,9 @@ def run_pixel_classifier_segmentation(
 
         # If we are NOT resuming and NOT overwriting, only clear outputs for cell types that need recompute.
         if not resuming and not sample_overwrite:
+            # These cell types are deleted and recomputed below (only_segment: their
+            # segments are recreated from the masks; the death mask is left alone).
+            _clear_output_paths(active_cts_for_sample, dead=has_death_for_sample and not only_segment)
             if not only_segment:
                 for cell_type in active_cts_for_sample:
                     seg_path = segments_outpaths.get(cell_type)
@@ -2141,7 +2231,8 @@ def run_pixel_classifier_segmentation(
                   f"{estimated_memory_per_worker/1e9:.2f} GB/worker estimated")
 
         if _HAS_PSUTIL:
-            available_ram = psutil.virtual_memory().available
+            # The live preview keeps up to two frames in memory: leave that RAM to it.
+            available_ram = max(0, psutil.virtual_memory().available - int(preview_cache_bytes or 0))
             safe_workers = max(1, int(available_ram * 0.8 // estimated_memory_per_worker))
             responsive_workers = max(1, max_workers // 2)
             actual_workers = min(n_workers, safe_workers, responsive_workers)
@@ -2198,14 +2289,16 @@ def run_pixel_classifier_segmentation(
                 except ValueError:
                     pass
 
-        # Filter out completed timepoints
-        if done_indices:
+        # Filter out completed timepoints. The markers name the absolute timepoint t
+        # (``.seg_done_<t>``), not its position t_i inside a subset range (R-25).
+        done_in_range = {t for t in timepoint_indices if t in done_indices}
+        if done_in_range:
             args_list_filtered = [
                 (t_i, t)
                 for t_i, t in enumerate(timepoint_indices)
-                if t_i not in done_indices
+                if t not in done_indices
             ]
-            log(f"  Resume: {len(done_indices)}/{n_total} timepoints already done, {len(args_list_filtered)} remaining")
+            log(f"  Resume: {len(done_in_range)}/{n_total} timepoints already done, {len(args_list_filtered)} remaining")
         else:
             args_list_filtered = None  # will build later
 
@@ -2277,7 +2370,7 @@ def run_pixel_classifier_segmentation(
             
             if not only_segment:
                 # Read 1 timepoint from zarr (lazy read, materialized here)
-                t_img = np.asarray(img[t])
+                t_img = _frame_array(img, t)
                 # MEJORA 4: threadpoolctl limits feature extraction to 1 internal thread
                 # multiscale_basic_features (scikit-image) internally uses all cores.
                 # Without control: 4 workers × 16 cores = 64 competing threads.
@@ -2331,7 +2424,7 @@ def run_pixel_classifier_segmentation(
                         continue
                     index_mode = loaded_mask_index_modes.get(cell_type, "absolute")
                     mask_idx = t if index_mode == "absolute" else t_i
-                    mask = np.asarray(loaded_masks[cell_type][mask_idx])
+                    mask = _frame_array(loaded_masks[cell_type], mask_idx)
                     
                     edt_threshold = all_edt_thresholds.get(cell_type, 1.0)
                     segment_size_min = all_segment_size_mins.get(cell_type, 10)
@@ -2366,27 +2459,80 @@ def run_pixel_classifier_segmentation(
             args_list = args_list_filtered
 
         n_to_process = len(args_list)
+        sample_key = str(sample_name)
+        has_work = n_to_process > 0
+        if has_work:
+            label_paths = {ct: segments_outpaths[ct] for ct in active_cts_for_sample}
+            if zarr_death is not None:
+                label_paths["dead mask"] = death_mask_outpath
+            _emit("sample_started", SampleStart(
+                sample=sample_key,
+                raw_path=raw_image_zarr if Path(raw_image_zarr).exists() else raw_image_path,
+                axis_order="TCZYX",
+                t_range=(requested_range_start, requested_range_end),
+                label_paths=label_paths,
+                done=frozenset(done_in_range),
+                index=work_samples.index(sample_key) if sample_key in work_samples else 0,
+                n_samples=max(1, len(work_samples)),
+            ))
         print(f"  Starting parallel processing with {actual_workers} workers ({n_to_process} timepoints)...")
-        
+
+        # At most one timepoint per worker is handed to the pool at a time, so a Stop
+        # starts nothing new: only the timepoints in progress finish. Completions come
+        # out of order. After an error the other timepoints still run (as when all
+        # were queued up front), then the first error is raised.
+        pending_args = iter(args_list)
+        done_now = set()
+        first_error = None
         with ThreadPoolExecutor(max_workers=actual_workers) as executor:
-            futures_map = {
-                executor.submit(process_timepoint, args): args
-                for args in args_list
-            }
+            futures_map = {}
+
+            def _submit_more():
+                while len(futures_map) < actual_workers and not _stop_requested():
+                    args = next(pending_args, None)
+                    if args is None:
+                        return
+                    futures_map[executor.submit(process_timepoint, args)] = args
+
+            _submit_more()
             completed = 0
-            for fut in tqdm(as_completed(futures_map), total=n_to_process, desc=f"  {sample_name}"):
-                try:
-                    t_i, t = fut.result()
-                    completed += 1
-                    if completed % 10 == 0 or completed == 1 or completed == n_to_process:
-                        print(f"  Progress: {completed}/{n_to_process} timepoints completed")
-                except Exception as e:
-                    args = futures_map[fut]
-                    print(f"  ❌ Error in timepoint {args}: {e}")
-                    raise
-        
+            with tqdm(total=n_to_process, desc=f"  {sample_name}") as pbar:
+                while futures_map:
+                    finished, _ = futures_wait(list(futures_map), return_when=FIRST_COMPLETED)
+                    for fut in sorted(finished, key=lambda f: futures_map[f][1]):
+                        args = futures_map.pop(fut)
+                        try:
+                            t_i, t = fut.result()
+                        except Exception as e:
+                            print(f"  ❌ Error in timepoint {args}: {e}")
+                            if first_error is None:
+                                first_error = e
+                            continue
+                        completed += 1
+                        pbar.update(1)
+                        if completed % 10 == 0 or completed == 1 or completed == n_to_process:
+                            print(f"  Progress: {completed}/{n_to_process} timepoints completed")
+                        done_now.add(t)
+                        # All arrays of t (every cell type and the death mask) and its
+                        # .seg_done marker are on disk.
+                        _emit("timepoint_done", sample_key, t)
+                    _submit_more()
+        if first_error is not None:
+            raise first_error
+
+        if not set(timepoint_indices) <= (done_in_range | done_now):
+            # Stopped: keep .seg_processing and the .seg_done_<t> markers so that
+            # "Skip & Resume" continues with the missing timepoints (R-16, R-25); the
+            # metadata keeps no path for this sample until a run completes it.
+            stopped = True
+            print(
+                f"  ⏹ Stopped: {len(done_in_range | done_now)}/{n_total} timepoints of "
+                f"{sample_name} done; markers kept for Skip & Resume"
+            )
+            break
+
         # ---------------------------------------------------------
-        # All timepoints done — clean up markers
+        # All timepoints of the range done — clean up markers
         # ---------------------------------------------------------
         for f in img_outdir.glob(".seg_done_*"):
             f.unlink()
@@ -2401,11 +2547,13 @@ def run_pixel_classifier_segmentation(
                 log(f"  Saved {cell_type} segments: {segments_outpaths[cell_type]}")
         if has_death and 'dead_mask_path' in metadata.columns and death_mask_outpath.exists():
             log(f"  Updated dead_mask_path: {death_mask_outpath}")
-        
+        if has_work:
+            _emit("sample_finished", sample_key)
+
         _log_mem(f"sample {sample_name} END")
         print(f"  Sample {sample_name} completed in {time.time() - start_time:.1f}s")
 
-    if progress_cb is not None:
+    if progress_cb is not None and not stopped:
         try:
             progress_cb(_total_samples, _total_samples, "segmentation done")
         except Exception:

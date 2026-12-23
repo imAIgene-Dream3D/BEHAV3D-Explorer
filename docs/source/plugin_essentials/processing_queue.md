@@ -78,14 +78,28 @@ The segmentation step is the method currently selected in the Segmentation tab. 
 Click **▶ Run Queue**. The metadata must be loaded, and nothing else may be running.
 
 1. If results already exist for any queued step, a dialog lists them, with **Overwrite All**, **Skip Existing** (or **Skip & Resume**), **Customize…** and **Cancel**. See [Running Steps](running_steps.md#when-results-already-exist).
-2. The steps run one after the other:
-   - the icon of each row goes ⏸️ pending → ⏳ running → ✅ done (or ❌ failed, ⏭ skipped);
+2. If an edited tracked zarr would be replaced, [one manual-edit warning](#manual-edits) is shown.
+3. The steps run one after the other:
+   - the icon of each row goes ⏸️ pending → ⏳ running → ✅ done (or ❌ failed, ⏭ skipped, ⏹ stopped);
    - a small progress bar in the running row shows the progress of that step; a finished row shows the elapsed time (e.g. `12s`, `3.4m`);
    - the line above the run button shows which step is running (`Queue 2/4: …`).
-3. If a step fails or has nothing to work on, only the steps that depend on it are skipped. The others still run.
-4. At the end, one **Queue Finished** message lists the steps that did not run. Hover over a row to read why. Click **▶ Run Queue** again to retry them.
+4. If a step fails or has nothing to work on, only the steps that depend on it are skipped. The others still run.
+5. At the end, one **Queue Finished** message lists the steps that did not run. Hover over a row to read why. Click **▶ Run Queue** again to retry them.
 
 To pause, click **⏹ Stop after current step**. The running step finishes and the rest stay in the list until you click **▶ Run Queue**.
+
+### Live preview in the queue
+
+A segmentation step (APOC, ConvPaint, Pixel Classifier, Cellpose-SAM) remembers the **Show live preview** setting it had when you added it; its row shows **· live preview**. The preview appears only when the viewer is empty or holds nothing but an earlier preview; otherwise the step runs without it and the row says *no live preview: viewer in use* (or *no live preview: unsaved work*). The tab is not switched. Hover the row to read where **Stop** and **Follow latest** are: on the method's page in the Segmentation tab.
+
+### Stopping a segmentation step
+
+While a queued segmentation step runs, the method page's run button reads **⏹  Stop after this timepoint**. Clicking it stops the whole queue after the timepoint in progress. The step gets the status **⏹ stopped**, finished timepoints are kept and the steps that depend on it stay pending. Click **▶ Run Queue** again: the stopped step is queued again and you can continue it with **Skip & Resume**. **Clear finished** keeps stopped steps. A run you started by hand and that the queue adopted behaves the same: stopping it stops the queue.
+
+(manual-edits)=
+### Manual edits
+
+If you edited tracked segments by hand in the [Segment editor](../processing/tracking/manual_editing.md), the queue asks once at **▶ Run Queue**, after the existing-results question, with one list of every edited sample and cell type and the steps that would replace it. **Overwrite anyway** runs everything; **Skip edited samples** skips those samples in every step of this run (row message *skipped: manual edits*); **Cancel** does not start the queue. A sample edited after you clicked **▶ Run Queue**, and samples of steps added while the queue runs, are skipped without a new question (*skipped: edited after Run Queue*). Edits saved before this feature are not detected, and notebook widgets do not show the warning.
 
 ```{note}
 The queue refuses to run the Pixel Classifier segmentation and APOC segmentation together; remove one of them.

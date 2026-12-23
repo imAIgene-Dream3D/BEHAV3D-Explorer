@@ -22,7 +22,7 @@ Pick **Import tracking** in the **Method:** dropdown of a cell-type sub-tab. The
 | ✅ *Already processed* | The tracked zarr and tracks CSV already exist at the standard paths | **🔄 Re-process** (overwrites) |
 | ⚠️ *Unsupported format (…)* | Neither TIFF nor zarr | — |
 
-**⚡ Process All Samples** appears when at least one sample still needs importing; it processes every row with a valid source path. Whenever a tracked zarr already exists at the destination, you are asked **Overwrite existing tracking?** before it is replaced.
+**⚡ Process All Samples** appears when at least one sample still needs importing; it processes every row with a valid source path. Whenever a tracked zarr already exists at the destination, you are asked before it is replaced. If the existing file was edited by hand in the [Segment editor](manual_editing.md), the question is the [manual-edit warning](manual_editing.md#warning-before-your-edits-are-replaced) (**Overwrite anyway** / **Cancel**; with **⚡ Process All Samples** also **Skip edited samples**) instead of **Overwrite existing tracking?**.
 
 ## What happens when you process a row
 

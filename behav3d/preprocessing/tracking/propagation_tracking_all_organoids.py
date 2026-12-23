@@ -186,6 +186,8 @@ def run_propagation_tracking_all_organoids(
     ``plan`` (a ``RunPlan``) is keyed by ``(sample_name, ALL_ORGANOIDS)``: the
     combined output and every per-type output are one group, because TrackIDs are
     shared across types.  Without a plan, ``overwrite`` applies to every sample.
+    A sample whose item the user excluded (``RunPlan.excluding``) is left as it is
+    on disk and in the metadata.
     """
     organoid_types = list(organoid_types or detect_organoid_types_from_metadata(metadata))
     if not organoid_types:
@@ -205,6 +207,13 @@ def run_propagation_tracking_all_organoids(
         segments_paths = _resolve_organoid_segments(sample, organoid_types)
         if not segments_paths:
             print(f"Warning: No organoid segmentations available for {sample_name}. Skipping sample.")
+            continue
+
+        if plan is not None and plan.is_excluded(sample_name, ALL_ORGANOIDS):
+            # "Skip edited samples": keep the combined and split files as they
+            # are, even when the group is incomplete (no removal, no re-track,
+            # no csv rebuild).
+            print(f"Skipping all-organoids tracking for {sample_name}: excluded by the user (manual edits kept).")
             continue
 
         available_types = list(segments_paths.keys())

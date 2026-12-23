@@ -21,6 +21,9 @@ from behav3d.napari._queue_steps import QueueStep, StepType
 #: so a follow-up job it starts is not mistaken for the end.
 _SETTLE_MS = 400
 
+#: The Segmentation tab's pages with a "⏹  Stop after this timepoint" button.
+_STOP_PAGES = ("apoc_page", "convpaint_page", "pixel_classifier_page", "cellpose_sam_page")
+
 
 def _open_dialog():
     return QApplication.activeModalWidget()
@@ -32,6 +35,9 @@ class QueueLiveMixin:
     def _init_live(self) -> None:
         #: Set by "Stop after current step": additions then wait for Run Queue.
         self._stopped_by_user = False
+        #: A page Stop was clicked while the queue waited behind a job started by hand.
+        self._external_stopped = False
+        self._watched_stops: list = []
         set_rewrite_probe(self.is_rewriting)
 
     def is_rewriting(self, kind: str, cell_type: str) -> bool:
@@ -94,6 +100,7 @@ class QueueLiveMixin:
         )
         self.engine.adopt(step)
         self._failures_before = failure_count()
+        self._watch_page_stops()
         self._show_progress("Queue: waiting for the running job…")
         QTimer.singleShot(_SETTLE_MS, self._check_external)
 
@@ -106,6 +113,8 @@ class QueueLiveMixin:
         if not (idle and idle_before):
             QTimer.singleShot(_SETTLE_MS, lambda: self._check_external(idle))
             return
+        stopped = self._external_stopped
+        self._unwatch_page_stops()
         if failure_count() > self._failures_before:
             self._stopped_by_user = True  # nothing more starts until Run Queue
             self.engine.request_stop()
@@ -113,9 +122,64 @@ class QueueLiveMixin:
             self._inform("Queue Not Started",
                          "The job started by hand failed, so the waiting steps were not run.")
             return
+        if stopped:
+            # Like a failure: the queue stops and the waiting steps stay waiting (D10).
+            self._stopped_by_user = True  # nothing more starts until Run Queue
+            self.engine.stop_item(
+                current.id, "Stopped on its page, so the waiting steps were not run.")
+            return
         set_queue_active(True)
         self._queue_flag = True
         self.engine.complete(current.id)
+
+    # ── a page Stop during a job started by hand ───────────────────────────
+
+    def _stop_controls(self) -> list:
+        """The ``RunControls`` of the Segmentation tab's pages (interface 5)."""
+        tab = getattr(self, "segmentation_tab", None)
+        found = []
+        for name in _STOP_PAGES:
+            controls = getattr(getattr(tab, name, None), "run_controls", None)
+            if controls is not None and all(controls is not c for c in found):
+                found.append(controls)
+        return found
+
+    def _watch_page_stops(self) -> None:
+        """Note a page Stop while the queue waits behind a job started by hand."""
+        self._unwatch_page_stops()
+        self._external_stopped = self._a_page_is_stopping()
+        for controls in self._stop_controls():
+            signal = getattr(controls, "stop_requested", None)
+            try:
+                signal.connect(self._on_page_stop)
+            except (AttributeError, TypeError, RuntimeError):
+                continue
+            self._watched_stops.append(signal)
+
+    def _unwatch_page_stops(self) -> None:
+        signals, self._watched_stops = self._watched_stops, []
+        for signal in signals:
+            try:
+                signal.disconnect(self._on_page_stop)
+            except (TypeError, RuntimeError):
+                pass  # already disconnected or the page is gone
+
+    def _on_page_stop(self) -> None:
+        current = self.engine.current
+        if current is not None and current.step_type == StepType.EXTERNAL:
+            self._external_stopped = True
+
+    def _a_page_is_stopping(self) -> bool:
+        """Stop was clicked before the queue took the job over."""
+        tab = getattr(self, "segmentation_tab", None)
+        for name in _STOP_PAGES:
+            session = getattr(getattr(tab, name, None), "live_session", None)
+            try:
+                if session is not None and session.stop.is_set() is True:
+                    return True
+            except Exception:
+                continue  # not a run session
+        return False
 
     def add_from_notice(self, add) -> None:
         """*add* queues a step; start it if there is nothing left to wait for."""

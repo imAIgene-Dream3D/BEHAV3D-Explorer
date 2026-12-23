@@ -19,7 +19,9 @@ tracker consumes it with no changes.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,7 @@ from behav3d.preprocessing.segmentation.cpsam_env import (
     cpsam_env_status,
     find_cpsam_python,
 )
+from behav3d.core.live_run import NULL_EVENTS, SampleStart
 from behav3d.core.run_plan import Action
 from behav3d.preprocessing.segmentation.segment_journal import (
     JOURNAL_VERSION,
@@ -55,6 +58,20 @@ from behav3d.preprocessing.segmentation.segment_journal import (
 )
 
 _WORKER = Path(__file__).with_name("_cpsam_worker.py")
+
+_log = logging.getLogger(__name__)
+
+#: How long the run loop waits for the worker's next stdout line before it checks
+#: the stop request again (D11). One Cellpose-SAM frame can take minutes, so the
+#: stop request cannot wait for the next event.
+_POLL_S = 1.0
+
+#: Grace period for a terminated worker to exit before it is killed, and for the
+#: reader threads to see the end of its pipes.
+_REAP_S = 5.0
+
+#: Put on the stdout queue when the worker's stdout has closed.
+_EOF = object()
 
 #: Available zero-shot backbones. ``cpsam`` is the original Cellpose-SAM
 #: (April 2025); ``cpsam_v2`` (June 2026) is cellpose's current default;
@@ -227,6 +244,52 @@ def _stream_stderr(proc: subprocess.Popen, tail: deque, lock: threading.Lock) ->
             tail.append(f"[stderr reader stopped: {exc!r}]")
 
 
+def _stream_stdout(proc: subprocess.Popen, lines: queue.Queue, failure: list) -> None:
+    """Put each line of the worker's stdout on *lines*, then :data:`_EOF`.
+
+    Runs in a background thread, like :func:`_stream_stderr`, so that the run loop
+    can wait for the next event with a timeout and still see a stop request while
+    the worker is busy with one long frame (D11). It ends when the pipe closes:
+    when the worker exits or is terminated. A read error is put in *failure*.
+    """
+    try:
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                lines.put(line)
+    except Exception as exc:
+        failure.append(exc)
+    finally:
+        lines.put(_EOF)
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    """Make sure the worker has exited and has been waited for.
+
+    A worker that still runs is terminated; one that ignores that for
+    :data:`_REAP_S` seconds is killed. Waiting for it leaves no orphan or zombie
+    process behind, whichever way the run ended.
+    """
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=_REAP_S)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=_REAP_S)
+    except subprocess.TimeoutExpired:  # pragma: no cover - a killed process exits
+        _log.warning("Cellpose-SAM worker (pid %s) did not exit after kill.", proc.pid)
+
+
 def _run_worker(
     job: dict,
     python: Path,
@@ -235,14 +298,40 @@ def _run_worker(
     on_event: Optional[Callable[[dict], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
     n_threads: Optional[int] = None,
-) -> None:
-    """Spawn the sidecar worker for one job and stream its JSON Lines events."""
+    stop=None,
+) -> bool:
+    """Spawn the sidecar worker for one job and stream its JSON Lines events.
+
+    The worker's stdout and stderr are read on two background threads. This loop
+    takes the stdout lines from a queue and waits at most :data:`_POLL_S` seconds
+    for the next one, so *stop* (a :class:`behav3d.core.live_run.StopRequest`) is
+    checked after every event and at least once a second, even while the worker
+    is inside one long frame (D11). On a stop the worker is terminated, so the
+    frame it had started is dropped: it never sent its ``progress`` event, so the
+    caller's journal does not list it. *should_cancel* is checked at the same
+    points and still raises ``RuntimeError("Cellpose-SAM run cancelled.")``.
+
+    Returns True when *stop* ended the job early, False when the worker finished.
+    However this ends (finished, stopped, cancelled, a worker error, or an
+    exception raised by *on_event*), the worker has exited and been waited for,
+    and the reader threads have ended, before this returns or raises.
+    """
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
         json.dump(job, fh)
         job_path = Path(fh.name)
 
     stderr_tail: deque = deque(maxlen=20)
     stderr_lock = threading.Lock()
+    proc: Optional[subprocess.Popen] = None
+    readers: list = []
+
+    def _stop_requested() -> bool:
+        return stop is not None and stop.is_set()
+
+    def _check_cancel() -> None:
+        if should_cancel is not None and should_cancel():
+            raise RuntimeError("Cellpose-SAM run cancelled.")
+
     try:
         proc = subprocess.Popen(
             [str(python), str(_WORKER), str(job_path)],
@@ -258,35 +347,61 @@ def _run_worker(
             env=build_worker_env(device=device, force_cpu=force_cpu, n_threads=n_threads),
         )
 
+        lines: queue.Queue = queue.Queue()
+        stdout_failure: list = []
         stderr_thread = threading.Thread(
-            target=_stream_stderr, args=(proc, stderr_tail, stderr_lock), daemon=True,
+            target=_stream_stderr, args=(proc, stderr_tail, stderr_lock),
+            name="behav3d-cpsam-stderr", daemon=True,
         )
-        stderr_thread.start()
+        stdout_thread = threading.Thread(
+            target=_stream_stdout, args=(proc, lines, stdout_failure),
+            name="behav3d-cpsam-stdout", daemon=True,
+        )
+        readers = [stderr_thread, stdout_thread]
+        for reader in readers:
+            reader.start()
 
         error: Optional[dict] = None
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            line = line.strip()
-            if not line:
-                continue
+        while True:
             try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                # Anything non-JSON on stdout is a bug in the worker's stream
-                # hygiene; surface it rather than silently dropping it.
-                with stderr_lock:
-                    stderr_tail.append(line)
-                continue
-            if event.get("event") == "error":
-                error = event
-            elif on_event is not None:
-                on_event(event)
+                line = lines.get(timeout=_POLL_S)
+            except queue.Empty:
+                line = None  # no event within _POLL_S: only check stop/cancel
+            if line is _EOF:
+                break
+            line = (line or "").strip()
+            if line:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    event = None
+                if not isinstance(event, dict):
+                    # Anything non-JSON on stdout is a bug in the worker's stream
+                    # hygiene; surface it rather than silently dropping it.
+                    with stderr_lock:
+                        stderr_tail.append(line)
+                elif event.get("event") == "error":
+                    error = event
+                elif on_event is not None:
+                    on_event(event)
 
-            if should_cancel is not None and should_cancel():
-                proc.terminate()
-                raise RuntimeError("Cellpose-SAM run cancelled.")
+            if _stop_requested():
+                return True  # the finally block terminates and reaps the worker
+            _check_cancel()
 
-        proc.wait()
+        if stdout_failure:
+            raise RuntimeError(
+                f"Cellpose-SAM: reading the worker's output failed: {stdout_failure[0]!r}"
+            )
+        # stdout is closed; wait for the exit, still answering a stop or cancel.
+        while True:
+            try:
+                proc.wait(timeout=_POLL_S)
+                break
+            except subprocess.TimeoutExpired:
+                if _stop_requested():
+                    return True
+                _check_cancel()
         stderr_thread.join(timeout=5)
 
         if error is not None:
@@ -299,7 +414,22 @@ def _run_worker(
             raise RuntimeError(
                 f"Cellpose-SAM worker exited with code {proc.returncode}:\n{tail_msg}"
             )
+        return False
     finally:
+        if proc is not None:
+            _reap(proc)
+            for reader in readers:
+                reader.join(timeout=_REAP_S)
+            # Close the pipes once nothing reads them any more. A reader that is
+            # still blocked (a grandchild process holding the pipe open) is a
+            # daemon thread and is left alone: closing under it could block here.
+            if not any(reader.is_alive() for reader in readers):
+                for pipe in (proc.stdout, proc.stderr):
+                    try:
+                        if pipe is not None:
+                            pipe.close()
+                    except Exception:
+                        pass
         job_path.unlink(missing_ok=True)
 
 
@@ -376,6 +506,39 @@ def _params_fingerprint(model_name, channels, anisotropy, sam, size_filter, drop
     )
 
 
+# ── live run: events for the live preview, metadata paths after a stop ──────
+
+
+def _send_event(events, name: str, *args, **kwargs) -> None:
+    """Call one :class:`behav3d.core.live_run.RunEvents` hook on this worker thread.
+
+    The hooks promise not to raise; if one does anyway, the run goes on and the
+    failure is logged, because losing a long Cellpose-SAM run over a preview
+    detail would be far worse than a preview that stops updating.
+    """
+    try:
+        getattr(events, name)(*args, **kwargs)
+    except Exception as exc:
+        _log.warning("Cellpose-SAM: the live-run event %s failed: %r", name, exc)
+
+
+def _clear_metadata_path(metadata, row_idx, column) -> None:
+    """Empty ``column`` in row ``row_idx`` because its output is being recreated (R-14).
+
+    Otherwise the old path would point at an array that has lost its frames if the
+    run stops or fails before the unit completes. A completed unit gets its path
+    back when it ends. Same rule as the APOC and ConvPaint backends.
+    """
+    if not column or column not in metadata.columns:
+        return
+    try:
+        has_path = not pd.isna(metadata.at[row_idx, column])
+    except (TypeError, ValueError):  # not a single value (duplicate index labels)
+        has_path = True
+    if has_path:
+        metadata.at[row_idx, column] = pd.NA
+
+
 def run_cellpose_sam_segmentation(
     output_dir: str | Path,
     metadata,
@@ -397,9 +560,14 @@ def run_cellpose_sam_segmentation(
     should_cancel: Optional[Callable[[], bool]] = None,
     config: Optional[dict] = None,
     plan=None,
+    events=None,
+    stop=None,
     **_kwargs,
 ):
     """Run Cellpose-SAM for one or many cell types across every sample.
+
+    Work is done in passes of one ``(cell type, sample)`` unit each, cell type by
+    cell type, with one sidecar process per pass.
 
     Parameters
     ----------
@@ -419,7 +587,25 @@ def run_cellpose_sam_segmentation(
         Optional ``RunPlan`` keyed by ``(sample_name, cell_type)``. When given it
         replaces ``overwrite_existing`` / ``skip_existing`` / ``resume`` per unit:
         ``SKIP`` leaves an existing array alone, ``RUN`` resumes it from the
-        journal, ``OVERWRITE`` re-segments it from scratch.
+        journal, ``OVERWRITE`` re-segments it from scratch. A unit the user
+        excluded (``plan.excluding``, "Skip edited samples") is skipped even when
+        its segments are missing or incomplete: nothing of it is created or written.
+    events:
+        A :class:`behav3d.core.live_run.RunEvents` (None = ``NULL_EVENTS``). It hears,
+        on this worker thread and per ``(cell type, sample)`` pass with work in this
+        run: ``sample_started`` once the pass's output zarr and journal exist and
+        before the sidecar starts; ``timepoint_done(sample, t, cell_type=...)`` once
+        frame ``t`` is written and journalled; ``sample_finished(sample,
+        cell_type=...)`` after the metadata path is set. With or without events the
+        outputs are the same.
+    stop:
+        A :class:`behav3d.core.live_run.StopRequest`. It is checked before each pass
+        and, while the sidecar runs, after every event and at least once a second.
+        On a stop the sidecar is terminated, the frame it had started is dropped
+        (finished frames stay journalled, so Skip & Resume continues from them),
+        and the run returns normally; the caller reads ``stop.is_set()``. A pass
+        stopped part-way gets no metadata path. Whenever a pass recreates its
+        output array, its path column is cleared until the pass completes (R-14).
     resume:
         Continue an interrupted run instead of starting over: keep the timepoints
         already recorded in the sidecar journal and segment only the rest. Raises
@@ -460,19 +646,32 @@ def run_cellpose_sam_segmentation(
             return False, True, False
         return False, False, True
 
+    def _unit_excluded(sample_name, cell_type) -> bool:
+        """An explicit user exclusion: skipped even when its output is missing (B25)."""
+        is_excluded = getattr(plan, "is_excluded", None)
+        return bool(is_excluded(sample_name, cell_type)) if is_excluded is not None else False
+
+    events = NULL_EVENTS if events is None else events
+
+    def _stop_requested() -> bool:
+        return stop is not None and stop.is_set()
+
     units = [(ct, idx, sample) for ct in cell_types for idx, sample in metadata.iterrows()]
 
     # Precompute how many timepoints will actually run, across every unit, so
     # progress can be reported per-timepoint (smoothly, within a single long
     # sample) rather than only once per cell_type x sample unit.
     total_ticks = 0
-    for cell_type, _idx, sample in units:
+    unit_ticks = [0] * len(units)
+    for unit_i, (cell_type, _idx, sample) in enumerate(units):
         sample_name = sample["sample_name"]
         sample_dir = output_dir / "images" / str(sample_name)
         raw_zarr = sample_dir / f"{sample_name}.zarr"
         out_zarr = sample_dir / f"{sample_name}_{cell_type}_segments.zarr"
         u_skip, _u_over, u_resume = _unit_flags(sample_name, cell_type)
-        if not raw_zarr.exists() or (u_skip and out_zarr.exists()):
+        if not raw_zarr.exists() or (
+            u_skip and (out_zarr.exists() or _unit_excluded(sample_name, cell_type))
+        ):
             continue
         try:
             t_total = load_image(raw_zarr).shape[0]
@@ -487,13 +686,39 @@ def run_cellpose_sam_segmentation(
             if journal:
                 done = set(journal.get("done") or ())
                 wanted = [t for t in wanted if t not in done]
+        unit_ticks[unit_i] = len(wanted)
         total_ticks += len(wanted)
 
+    # Where each pass sits among the passes with work, for the live preview's
+    # "tcell (1/2) · s1 (1/2)" label. The totals are the same best-effort count as
+    # total_ticks above; the positions count the passes actually started.
+    n_work_samples = {
+        ct: sum(1 for i, (c, _x, _s) in enumerate(units) if c == ct and unit_ticks[i] > 0)
+        for ct in cell_types
+    }
+    n_work_cell_types = sum(1 for ct in cell_types if n_work_samples[ct])
+    passes_started: dict = {}  # cell type -> passes started so far, in start order
+
+    def _pass_position(cell_type):
+        """``(index, n_samples, ct_index, n_cell_types)`` of the pass starting now, 0-based."""
+        if cell_type not in passes_started:
+            passes_started[cell_type] = 0
+        index = passes_started[cell_type]
+        passes_started[cell_type] += 1
+        ct_index = list(passes_started).index(cell_type)
+        return (index, max(n_work_samples[cell_type], index + 1),
+                ct_index, max(n_work_cell_types, ct_index + 1))
+
     completed_ticks = 0
+    stopped = False
     pbar = tqdm(total=total_ticks, desc="Cellpose-SAM", unit="frame",
                 file=sys.stdout, dynamic_ncols=True)
     try:
         for unit_i, (cell_type, idx, sample) in enumerate(units):
+            # Stop before the next pass: it is not started and nothing of it is touched.
+            if _stop_requested():
+                stopped = True
+                break
             prefix, category = _resolve_category(cell_type, organoid_types, immune_types, other_types)
             path_col = f"{prefix}_{cell_type}_segments_image_path"
             if path_col not in metadata.columns:
@@ -524,10 +749,16 @@ def run_cellpose_sam_segmentation(
                 summary["skipped"].append(f"{tag} (exists)")
                 metadata.at[idx, path_col] = str(out_zarr)
                 continue
+            if u_skip and _unit_excluded(sample_name, cell_type):
+                # Excluded by the user while its segments are missing: create nothing.
+                log(f"  [SKIP] {tag}: excluded from this run; its segments are not created.")
+                summary["skipped"].append(f"{tag} (excluded)")
+                continue
 
             images = load_image(raw_zarr)
             t_total, _c, z, y, x = images.shape
             timepoints = _timepoints_for(t_total, timepoint_range)
+            requested = list(timepoints)
 
             channels = _channels_for_cell_type(config, cell_type)
 
@@ -542,6 +773,10 @@ def run_cellpose_sam_segmentation(
             # overwrite was requested. Never recreate for a sub-range run: doing so
             # would zero every timepoint outside the range. Never recreate when
             # resuming either - that is the whole point.
+            #
+            # The manual-edit warning predicts this decision and the journal check
+            # below with behav3d.core.manual_edits.sam_unit_rewrites (B8); change
+            # both together. test/test_cpsam_stop.py checks that they agree.
             recreate = u_over and timepoint_range is None and not u_resume
             if not out_zarr.exists():
                 recreate = True
@@ -583,6 +818,8 @@ def run_cellpose_sam_segmentation(
                 log(f"  [RESUME] {tag}: {n_skip} timepoints already done, {len(remaining)} to go.")
                 timepoints = remaining
 
+            if recreate:
+                _clear_metadata_path(metadata, idx, path_col)
             write_zarr_parallel(
                 out_zarr,
                 shape=(t_total, z, y, x),
@@ -624,7 +861,28 @@ def run_cellpose_sam_segmentation(
                 cooldown_s=cooldown_s,
             )
 
-            def _on_event(event, _tag=tag, _journal=journal, _journal_file=journal_file):
+            # Live preview: this pass has work. Sent once the output zarr and its
+            # journal exist and before the sidecar starts, so a Stop before the
+            # sidecar's first frame still names this pass.
+            pass_sample = str(sample_name)
+            index, n_samples, ct_index, n_cell_types = _pass_position(cell_type)
+            _send_event(events, "sample_started", SampleStart(
+                sample=pass_sample,
+                raw_path=raw_zarr,
+                axis_order="TCZYX",  # images/<s>/<s>.zarr, as load_image reads it above
+                t_range=(requested[0], requested[-1]) if requested else (0, -1),
+                label_paths={cell_type: out_zarr},
+                done=frozenset(requested) - frozenset(timepoints),
+                index=index,
+                n_samples=n_samples,
+                cell_type=cell_type,
+                ct_index=ct_index,
+                n_cell_types=n_cell_types,
+            ))
+            done_now: set = set()  # frames this pass finished in this run
+
+            def _on_event(event, _tag=tag, _journal=journal, _journal_file=journal_file,
+                          _sample=pass_sample, _cell_type=cell_type, _done_now=done_now):
                 nonlocal completed_ticks
                 if event.get("event") == "progress":
                     completed_ticks += 1
@@ -641,6 +899,9 @@ def run_cellpose_sam_segmentation(
                         "peak_vram_mb": event.get("peak_vram_mb"),
                     }
                     write_journal(_journal_file, _journal)
+                    _done_now.add(t_done)
+                    # The worker sends "progress" only after the frame is written.
+                    _send_event(events, "timepoint_done", _sample, t_done, cell_type=_cell_type)
                     if progress_cb is not None:
                         try:
                             progress_cb(
@@ -655,16 +916,29 @@ def run_cellpose_sam_segmentation(
                 elif event.get("event") == "ready":
                     log(f"  {_describe_device(event)} cellpose={event.get('cellpose_version')}")
 
-            _run_worker(
+            stopped = _run_worker(
                 job, python, device, force_cpu,
                 on_event=_on_event, should_cancel=should_cancel, n_threads=n_threads,
+                stop=stop,
             )
+            if stopped and not set(timepoints) <= done_now:
+                # The sidecar was terminated; frames it finished stay journalled,
+                # and this pass gets no metadata path until a later run completes it.
+                pbar.write(f"  [STOPPED] {tag}: stopped after {len(done_now)} of "
+                           f"{len(timepoints)} timepoints of this run; the frame in "
+                           f"progress was dropped.")
+                break
 
+            # Finished, also when the stop came after its last frame was written;
+            # with a stop requested, the next pass is not started.
             log(f"  [SAVED] {out_zarr}")
             metadata.at[idx, path_col] = str(out_zarr)
             summary["processed"].append(tag)
+            _send_event(events, "sample_finished", pass_sample, cell_type=cell_type)
 
-        if progress_cb is not None:
+        if stopped:
+            pbar.write("[STOPPED] Cellpose-SAM run stopped by the user. Finished passes and timepoints are kept.")
+        elif progress_cb is not None:
             try:
                 progress_cb(total_ticks, total_ticks, "Cellpose-SAM done")
             except Exception:

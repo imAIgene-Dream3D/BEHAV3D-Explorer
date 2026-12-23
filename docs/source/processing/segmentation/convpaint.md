@@ -154,6 +154,8 @@ The EDT / Mask / Seed thresholds, Opening px, Min size and Fill holes follow the
 
 The **Apply** panel at the bottom of the page is always visible and starts folded; click its title to open it. It holds the batch controls (**Process ALL timepoints** with **Workers:** on the same line, and **From t:** / **to t:** when the box is unticked) — see [Batch segmentation controls](./index.md#batch-segmentation-controls). The run/queue buttons here are **▶ Run ConvPaint Batch Segmentation** and **+🛒**; they stay visible when the panel is folded. The run needs a trained multi-class model; it uses each tab's strategy and post-processing parameters, and **Tile image** / **Use Dask** when checked. **Workers:** has no effect for ConvPaint; it is the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, so changing it here also changes it for Zarr conversion and the Pixel Classifier.
 
+**Live preview.** With **Show live preview** ticked (default, below the timepoint range) the viewer shows each finished timepoint while the run goes, with a **Follow latest** checkbox under the run button; the run button turns into **⏹  Stop after this timepoint**. Finished timepoints are kept; run again with **Skip & Resume** to continue. Details: [Live preview and Stop](./index.md#live-preview-and-stop). Before the run replaces segments behind an edited tracked zarr you get the [manual-edit warning](./index.md#manual-edit-warning).
+
 ## Outputs
 
 | File | Path |

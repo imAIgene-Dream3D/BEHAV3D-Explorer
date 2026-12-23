@@ -831,3 +831,13 @@ def test_card_is_listed_and_opens_only_its_own_settings(tmp_path):
     assert tab.grp_state_contact.isHidden()
     tab._focus_pipeline("state_contact")
     assert tab.grp_state_killing.isHidden()
+    # Showing the card started a (silent) background read of the killing settings; let it
+    # finish so the tab is not garbage-collected while its QThread still runs (Qt aborts
+    # with "QThread: Destroyed while thread is still running").
+    import time
+    app = _app()
+    deadline = time.monotonic() + 10.0
+    while tab._killing_bg.is_running() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    assert not tab._killing_bg.is_running()

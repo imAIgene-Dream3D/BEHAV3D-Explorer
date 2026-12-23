@@ -235,12 +235,49 @@ The pixel-classifier methods share the same batch-run controls, in the **Apply**
 | **Process ALL timepoints** | ON | Segment the full movie of every sample. Uncheck to set a range. |
 | **From t:** / **to t:** | `0` / `100` (Pixel Classifier `0` / `0`) | Inclusive timepoint range, shown only when the box above is unchecked. |
 | **Workers:** | half of your CPU cores | The shared [Workers](../../plugin_essentials/running_steps.md#workers) setting (changing it also changes it for Zarr conversion and the other segmentation methods). Only the Pixel Classifier uses it; APOC and ConvPaint process one sample at a time on the GPU and ignore it. |
+| **Show live preview** | ON | Shows each finished timepoint in the viewer while the run goes. See [Live preview and Stop](#live-preview-and-stop). The choice is remembered per method page. Locked while a run is in progress. |
 | **▶ Run …** | — | Runs immediately [in the background](../../plugin_essentials/running_steps.md#background-execution). When done, a **Segmentation Finished** dialog offers to open the Visualization tab with the first sample. |
 | **+🛒** | — | Queues the step in the [Processing Queue](../../plugin_essentials/processing_queue.md) to run later, sequentially with the rest of the pipeline. |
 
 **Existing results.** There is no overwrite checkbox: when outputs already exist, **▶ Run …** lists them and asks what to do (see [When results already exist](../../plugin_essentials/running_steps.md#when-results-already-exist)).
 
-**Multicolor channels.** If the dataset has multicolor cell types (`<name>_<n>_multicolor`), an overlap cleanup runs automatically after APOC and Pixel Classifier batches. ConvPaint does not need it — its classes are mutually exclusive by construction.
+**Multicolor channels.** If the dataset has multicolor cell types (`<name>_<n>_multicolor`), an overlap cleanup runs automatically after APOC and Pixel Classifier batches. It only touches the samples that were segmented in that run. ConvPaint does not need it — its classes are mutually exclusive by construction.
+
+**Manual edits.** Before a run replaces segments that a hand-edited tracked zarr was made from, BEHAV3D EXPLORER asks what to do. See [Manual-edit warning](#manual-edit-warning).
+
+(live-preview-and-stop)=
+## Live preview and Stop
+
+APOC, ConvPaint, Pixel Classifier and Cellpose-SAM can show the segmentation while the **Apply** run is going. (Cellpose v3 and the Otsu dead mask do not; they save only at the end of each sample.)
+
+**Starting.** With **Show live preview** ticked, the viewer is cleared when the first sample with work starts, and then shows the sample being segmented. If the viewer holds unsaved work (an active labeling session, unsaved Segment editor edits, or an edit in progress), a dialog asks first:
+
+- **Save and run** saves the work, then runs with the preview.
+- **Run without preview** runs and leaves the viewer as it is.
+- **Cancel** changes nothing.
+
+**While it runs.** Each time a timepoint is fully segmented, the time slider grows by one frame. That frame shows the raw channels of the timepoint together with its labels, so you never see a raw frame before its labels. The preview labels are read-only during the run. A text in the corner of the viewer shows the sample and the real timepoint, for example *s1 · t 3* (Cellpose-SAM with several cell types: *s1 · tcell · t 3*). The Pixel Classifier finishes timepoints out of order; its preview grows to the end of the unbroken run of finished timepoints.
+
+When you run a subset range (for example **From t:** 2 to **to t:** 5), napari's slider counts from 0 on the first frame, while the text in the corner shows the real timepoint, so the two numbers differ.
+
+Cellpose-SAM with several cell types segments one cell type at a time: each pass shows the raw channels and that cell type's labels only.
+
+**Follow latest.** Under the run button a **Follow latest** checkbox is ticked at the start of the run. While it is ticked, the viewer jumps to the newest frame. Dragging the time slider (or using the arrow keys or play button) unticks it, so you can look at earlier timepoints while the run continues; tick it again to jump back to the newest frame. When it is unticked and the run moves on to the next sample, you stay on the current sample and the checkbox reads **Follow latest (<sample> running)**; ticking it switches to the new sample. Long sample names are shortened in the middle, with the full name as tooltip.
+
+**Progress.** The progress label reads *<sample> (i/n) · k/T timepoints* followed by the percentage and ETA; in Cellpose-SAM it starts with the cell type, *<cell type> (j/m) · <sample> (i/n) · k/T timepoints*. If the preview could not be shown, the label ends with *· no preview (see log)* and the log says why (for example *no live preview: unsaved work*). Other run buttons are disabled during a run; use **+🛒** to queue another run.
+
+**Stop.** While a run goes, its run button turns red and reads **⏹  Stop after this timepoint**. Click it to end the run after the timepoint in progress (the button then reads *Stopping after this timepoint…* and is disabled). Finished timepoints and finished samples are kept and saved; the label then reads *Stopped at <sample> (k of T timepoints) — see log* (Cellpose-SAM: *Stopped at <cell type> · <sample> …*). A sample that was stopped part-way is not shown in Visualization until it is complete. To continue, run again and choose **Skip & Resume** in the [existing-results prompt](../../plugin_essentials/running_steps.md#when-results-already-exist). If a run fails, the label reads *Failed at <sample> t <t> — see log* in red; finished timepoints are kept and you can continue the same way. Both labels stay until the next run, and are shown only while the page that ran is selected.
+
+(manual-edit-warning)=
+## Manual-edit warning
+
+When you edit tracked segments by hand in the [Segment editor](../tracking/manual_editing.md), BEHAV3D EXPLORER remembers which samples were edited. Before any run replaces an edited tracked zarr, or rewrites the segments it was made from, a dialog lists the edited samples (sample · cell type · frames edited · last saved) and offers:
+
+- **Overwrite anyway**: run as planned. The edits are lost (tracking, import, Rebuild merged) or no longer match the segments (segmentation; the next tracking run replaces them).
+- **Skip edited samples**: leave those samples out of the run. If nothing is left, nothing runs.
+- **Cancel** (default): nothing happens.
+
+Segmentation runs of APOC, ConvPaint, Pixel Classifier, Cellpose-SAM and Cellpose warn. The Otsu dead mask does not, because no tracked segments are made from it. Resuming unfinished timepoints with **Skip & Resume** does not warn. Unsaved edits in an open Segment editor count as edited. Edits saved before this feature existed are not detected, and neither are edits made through notebook widgets. The same warning appears for [tracking](../tracking/index.md), [tracked-zarr import](../tracking/import.md), Visualization's **Rebuild merged** and the [Processing Queue](../../plugin_essentials/processing_queue.md#manual-edits).
 
 ```{note}
 Cellpose and Cellpose-SAM have their own Run / **+🛒** controls, and Import uses Convert buttons instead — see their pages.

@@ -134,14 +134,19 @@ def test_apply_summary_shows_timepoints_and_workers(tmp_path, monkeypatch):
     _app, page = _apoc_page(tmp_path, monkeypatch)
     page.spin_workers.setValue(1)
     page.check_process_all.setChecked(True)
-    assert page.apply_panel._summary.text() == "all timepoints · 1 worker"
+    assert page.apply_panel._summary.text() == "all timepoints · 1 worker · preview"
 
+    page.run_controls.live_preview_box.setChecked(False)
+    assert page.apply_panel._summary.text() == "all timepoints · 1 worker"
     page.check_process_all.setChecked(False)
     page.spin_t_start.setValue(5)
     page.spin_t_end.setValue(9)
     assert page.apply_panel._summary.text() == "timepoints 5–9 · 1 worker"
     assert "f0ad4e" not in page.apply_panel._summary.styleSheet()
     page.spin_t_start.setValue(12)  # start after end: shown as a warning
+    assert "f0ad4e" in page.apply_panel._summary.styleSheet()
+    page.run_controls.live_preview_box.setChecked(True)  # the warning stays with the suffix
+    assert page.apply_panel._summary.text() == "timepoints 12–9 · 1 worker · preview"
     assert "f0ad4e" in page.apply_panel._summary.styleSheet()
 
 
@@ -231,3 +236,164 @@ def test_convpaint_training_status_shows_save_progress(tmp_path):
     tw._bg.progress.emit(1, 2, "Saving tumor labels…")
     app.processEvents()
     assert tw.status_label.text() == "Saving tumor labels…"
+
+
+# ── Live preview: "Show live preview", Run ↔ Stop and "Follow latest" (R-1, R-7, R-17) ──
+def _loader(tmp_path, **params):
+    import types
+
+    import pandas as pd
+
+    return types.SimpleNamespace(
+        metadata=pd.DataFrame({"sample_name": ["s1"], "or_tumor_line_condition": ["a"],
+                               "im_tcell_line_condition": ["b"]}),
+        output_dir=str(tmp_path), behav3d_parameters=dict(params),
+    )
+
+
+def _patch_sam_env(monkeypatch):
+    """A 'ready' Cellpose-SAM environment without probing the real sidecar."""
+    import sys
+
+    import behav3d.preprocessing.segmentation.cpsam_env as cpe
+    from behav3d.napari import _segmentation as seg
+
+    ready = {"available": True, "python": sys.executable, "cellpose_version": "4",
+             "torch_version": "2", "gpus": [], "error": None}
+    monkeypatch.setattr(cpe, "cpsam_env_status", lambda *a, **k: dict(ready))
+    monkeypatch.setattr(seg, "cpsam_env_status_safe", lambda *a, **k: dict(ready))
+
+
+_KEEP_APP = []
+
+
+def _page(key, tmp_path, monkeypatch):
+    from napari.components import ViewerModel
+
+    from behav3d.napari import _segmentation as seg
+
+    _KEEP_APP[:] = [_qapp()]  # a collected QApplication deletes every widget with it
+    if key == "apoc":
+        return _apoc_page(tmp_path, monkeypatch)[1]
+    if key == "convpaint":
+        return seg.ConvPaintWidget(ViewerModel(), _loader(tmp_path, convpaint={}), log_callback=lambda *_: None)
+    if key == "pixel_classifier":
+        return seg.PixelClassifierWidget(ViewerModel(), _loader(tmp_path, pixel_classifier={}),
+                                         log_callback=lambda *_: None)
+    _patch_sam_env(monkeypatch)
+    return seg.CellposeSAMWidget(ViewerModel(), _loader(tmp_path, cellpose_sam={}), log_callback=lambda *_: None)
+
+
+_PAGE_KEYS = ("apoc", "convpaint", "pixel_classifier", "cellpose_sam")
+
+
+def _row_of(panel, widget):
+    while widget is not None and widget.parentWidget() is not panel:
+        widget = widget.parentWidget()
+    return widget
+
+
+def _run_button(page):
+    return page.btn_run if hasattr(page, "btn_run") else page.btn_run_segmentation
+
+
+def test_every_apply_panel_has_the_live_preview_controls(tmp_path, monkeypatch):
+    """R-1: "Show live preview" (ticked) sits under the timepoint rows; "Follow latest" is the
+    panel's last row and hidden while no run goes; the header ends " · preview"."""
+    from behav3d.napari._run_controls import RunControls
+
+    for key in _PAGE_KEYS:
+        page = _page(key, tmp_path / key, monkeypatch)
+        rc, panel = page.run_controls, page.apply_panel
+        assert isinstance(rc, RunControls) and rc.page_key == key
+        assert rc.run_button is _run_button(page)
+        assert page.live_session is None
+        panel.set_open(True, remember=False)
+        lay = panel.layout()
+        box_row = _row_of(panel, rc.live_preview_box)
+        follow_row = _row_of(panel, rc.follow_box)
+        assert rc.live_preview_box.isChecked(), key
+        assert _visible_in_panel(panel, rc.live_preview_box), key
+        assert not box_row.main and follow_row.main, key
+        assert lay.indexOf(follow_row) == lay.count() - 1, f"{key}: Follow latest is the last row"
+        assert lay.indexOf(box_row) < lay.indexOf(_row_of(panel, _run_button(page))), key
+        if key != "cellpose_sam":
+            assert lay.indexOf(box_row) > lay.indexOf(_row_of(panel, page.spin_t_start)), key
+        assert not _visible_in_panel(panel, rc.follow_box), f"{key}: hidden while idle"
+
+        summary = panel._summary.text()
+        if key == "cellpose_sam":
+            assert summary == "live preview"
+        else:
+            assert summary.endswith(" · preview"), summary
+        rc.live_preview_box.setChecked(False)
+        assert not panel._summary.text().endswith("preview"), key
+        rc.live_preview_box.setChecked(True)
+
+
+def test_follow_latest_shows_under_the_last_run_button_also_when_folded(tmp_path, monkeypatch):
+    """R-7: during a run "Follow latest" shows (also with the panel folded); "Show live preview"
+    folds away with the other settings (the header says "· preview")."""
+    for key in _PAGE_KEYS:
+        page = _page(key, tmp_path / key, monkeypatch)
+        rc, panel = page.run_controls, page.apply_panel
+        panel.set_open(False, remember=False)
+        rc.set_running()
+        assert _visible_in_panel(panel, rc.follow_box), f"{key}: visible while folded"
+        assert _visible_in_panel(panel, rc.run_button), key
+        assert not _visible_in_panel(panel, rc.live_preview_box), key
+        assert panel._summary.text().endswith("preview"), key
+        panel.set_open(True, remember=False)
+        assert _visible_in_panel(panel, rc.follow_box), key
+        rc.set_idle()
+        assert not _visible_in_panel(panel, rc.follow_box), f"{key}: hidden after the run"
+        assert not _row_of(panel, rc.follow_box).isVisibleTo(panel), f"{key}: no empty row left"
+
+
+def test_other_run_buttons_are_locked_during_a_run(tmp_path, monkeypatch):
+    """R-17 (wiring): APOC's "Run <CellType> Segmentation" and SAM's "👁 Preview segmentation"
+    are the page's other Run buttons; +🛒 stays enabled."""
+    from behav3d.napari._run_controls import BUSY_TIP
+
+    for key, other, queue in (("apoc", "_global_run_instance_btn", "btn_queue_apoc_segment"),
+                              ("cellpose_sam", "btn_preview", "btn_queue_cellpose_sam")):
+        page = _page(key, tmp_path / key, monkeypatch)
+        rc, btn = page.run_controls, getattr(page, other)
+        assert rc.other_run_buttons == (btn,)
+        btn.setEnabled(True)
+        tip = btn.toolTip()
+        rc.set_running()
+        assert not btn.isEnabled() and btn.toolTip() == BUSY_TIP, key
+        assert getattr(page, queue).isEnabled(), key
+        rc.set_idle()
+        assert btn.isEnabled() and btn.toolTip() == tip, key
+
+
+def test_cellpose_sam_run_sits_in_a_pinned_apply_panel(tmp_path, monkeypatch):
+    """D16: Run, +🛒, "Show live preview" and "Follow latest" are in a pinned, foldable
+    Apply panel outside the settings' scroll area; folded, the Run row stays."""
+    from qtpy.QtWidgets import QScrollArea
+
+    page = _page("cellpose_sam", tmp_path, monkeypatch)
+    panel = page.apply_panel
+    for w in (page.btn_run, page.btn_queue_cellpose_sam, page.run_controls.live_preview_box,
+              page.run_controls.follow_box):
+        assert panel.isAncestorOf(w)
+    assert not any(s.isAncestorOf(panel) for s in page.findChildren(QScrollArea))
+    assert not any(s.isAncestorOf(page.btn_run) for s in page.findChildren(QScrollArea))
+    assert any(s.isAncestorOf(page.btn_preview) for s in page.findChildren(QScrollArea))
+    panel.set_open(False, remember=False)
+    assert _visible_in_panel(panel, page.btn_run)
+    assert panel._summary.text() == "live preview"
+
+
+def test_queue_params_carry_live_preview(tmp_path, monkeypatch):
+    """Interface 8: get_queue_params() has "live_preview", the checkbox's state."""
+    for key in _PAGE_KEYS:
+        page = _page(key, tmp_path / key, monkeypatch)
+        if key == "convpaint":  # avoid the torch device probe of the full snapshot
+            monkeypatch.setattr(page, "_ensure_torch_devices", lambda: None)
+            monkeypatch.setattr(page, "_selected_device", lambda: "cpu")
+        assert page.get_queue_params()["live_preview"] is True, key
+        page.run_controls.live_preview_box.setChecked(False)
+        assert page.get_queue_params()["live_preview"] is False, key

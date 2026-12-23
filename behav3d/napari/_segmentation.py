@@ -74,19 +74,23 @@ from behav3d.napari._background_runner import (
 # so training and batch inference use the same physical-unit sigma values.
 
 
-def _prompt_segmentation_plan(widget, md, output_dir, cell_types, *, title, name):
+def _prompt_segmentation_plan(widget, md, output_dir, cell_types, *, title, name,
+                              include_dead=None):
     """Ask what to do about existing APOC/ConvPaint outputs.
 
     Returns ``(plan, cancelled)``.  ``plan`` is ``None`` when nothing exists yet
     (the engine then simply runs everything) and ``cancelled`` is True when the
-    user dismissed the dialog.
+    user dismissed the dialog. ``include_dead`` (default: when the metadata has a
+    dead channel and "dead" is not in ``cell_types``) adds the dead mask item;
+    a cell-type-only run passes ``False``, as its backend run writes no dead mask.
     """
     from behav3d.core.metadata import has_dead_channel
     from behav3d.napari._overwrite_prompt import plan_needs_prompt, prompt_run_plan
 
+    if include_dead is None:
+        include_dead = "dead" not in cell_types and has_dead_channel(md)
     items = scan_segmentation_items(
-        md, output_dir, cell_types, include_mask=True,
-        include_dead=("dead" not in cell_types and has_dead_channel(md)),
+        md, output_dir, cell_types, include_mask=True, include_dead=bool(include_dead),
     )
     if not plan_needs_prompt(items):
         return None, False
@@ -97,6 +101,59 @@ def _prompt_segmentation_plan(widget, md, output_dir, cell_types, *, title, name
     if not plan.any_work():
         widget.log(f"{name}: everything is already complete — nothing to do.")
     return plan, False
+
+
+def _restore_complete_output_paths(page, cell_types, dead_mask=None):
+    """A run with nothing to do still fills the empty metadata paths of complete outputs (F6).
+
+    When every output is complete the page never calls the backend, so samples whose
+    paths were never saved (the app closed during a Stop) would stay "not segmented"
+    for tracking. ``cell_types`` are the run's cell types (``"dead"`` means the dead
+    mask); ``dead_mask=None`` adds the dead mask when the metadata has a dead channel.
+    Saves the metadata CSV and refreshes the tabs when a path was filled.
+    """
+    from behav3d.core.metadata import (
+        has_dead_channel,
+        detect_immune_cell_types_from_metadata,
+        detect_organoid_types_from_metadata,
+        detect_other_cell_types_from_metadata,
+    )
+    from behav3d.preprocessing.segmentation.segment_journal import fill_complete_output_paths
+
+    loader = page.metadata_loader
+    md = getattr(loader, "metadata", None)
+    out_dir = getattr(loader, "output_dir", None)
+    if md is None or not out_dir:
+        return []
+    try:
+        prefix = {}
+        for pre, detect in (("or", detect_organoid_types_from_metadata),
+                            ("im", detect_immune_cell_types_from_metadata),
+                            ("ot", detect_other_cell_types_from_metadata)):
+            for ct in detect(md) or ():
+                prefix.setdefault(str(ct), pre)
+        cols = {str(ct): f"{prefix[str(ct)]}_{ct}_segments_image_path"
+                for ct in cell_types if str(ct) in prefix}
+        if dead_mask is None:
+            dead_mask = has_dead_channel(md)
+        dead_mask = bool(dead_mask or "dead" in [str(c) for c in cell_types])
+        updated = md.copy()
+        filled = fill_complete_output_paths(updated, out_dir, cols, dead_mask=dead_mask)
+        if not filled:
+            return []
+        csv = (getattr(loader, "behav3d_parameters", None) or {}).get("paths", {}).get(
+            "metadata_csv", "")
+        if csv:
+            updated.to_csv(csv, index=False)
+        loader.metadata = updated
+        samples = sorted({s for s, _c in filled})
+        page.log(f"Restored {len(filled)} missing metadata path(s) of complete outputs "
+                 f"({len(samples)} sample(s)).")
+        _notify_metadata_refresh(loader, page.log, "segmentation")
+        return filled
+    except Exception as e:  # never let the repair break the page
+        page.log(f"Warning: could not restore the metadata paths: {e}")
+        return []
 
 
 def _notify_metadata_refresh(metadata_loader, log_fn=None, context="segmentation"):
@@ -120,18 +177,24 @@ def _notify_metadata_refresh(metadata_loader, log_fn=None, context="segmentation
 
 
 def _finalize_segmentation_metadata(updated_metadata, output_dir, metadata_csv, log_fn,
-                                    skip_unified=False, touched_cell_types=None):
+                                    skip_unified=False, touched_cell_types=None,
+                                    samples=None):
     """Post-segmentation housekeeping that does file I/O: multicolor cleanup + CSV write.
 
     Qt-free so it can run on the worker thread right after the backend returns
     (``log_fn`` must be thread-safe; the widgets' ``self.log`` is). Returns the
     cleaned metadata, or ``None`` when the backend returned nothing.
+
+    ``samples`` (optional) limits the multicolor cleanup to those samples, the
+    ones finished in this run (B4); the CSV still gets the whole table. ``None``
+    cleans every sample, as before.
     """
     if updated_metadata is None:
         return None
     cleaned = run_multicolor_cleanup(
         updated_metadata, output_dir, log_fn,
         skip_unified=skip_unified, touched_cell_types=touched_cell_types,
+        samples=samples,
     )
     if cleaned is None:
         cleaned = updated_metadata
@@ -429,6 +492,8 @@ class SegmentationTab(QWidget):
                 self.convpaint_page.cleanup_session()
 
         self.param_stack.setCurrentIndex(index)
+        # A stopped/failed run's label shows only on the page that ran it (D18).
+        self.progress_row.show_for(self.param_stack.currentWidget())
 
         # If switching to APOC tab (index 0), refresh it
         if index == 0:
@@ -575,6 +640,7 @@ def _remove_segmentation_layers(viewer) -> int:
 # settings in a scroll area and their run buttons in two panels below it, so
 # the buttons stay in view while scrolling through the settings. Each panel
 # folds down to its main button so the settings keep most of the height.
+# Cellpose-SAM has a pinned "Apply" panel of the same kind for its Run row.
 
 _ACTION_PANEL_QSS = (
     "QFrame#actionPanel { border: 1px solid #5a5f6a; border-radius: 4px; background: #2b2e36; }"
@@ -887,21 +953,57 @@ def _timepoint_range_row(spin_t_start, spin_t_end):
     return row
 
 
-def _bind_apply_summary(panel, check_process_all, spin_t_start, spin_t_end, spin_workers):
-    """Keep the Apply panel's header showing the timepoints and workers a run will use."""
+def _bind_apply_summary(panel, check_process_all, spin_t_start, spin_t_end, spin_workers,
+                        live_preview_box=None):
+    """Keep the Apply panel's header showing the timepoints and workers a run will use.
+
+    With *live_preview_box* the summary ends " · preview" while it is ticked, or
+    reads just "live preview" when that is all there is to say (Cellpose-SAM,
+    whose panel has no timepoint or worker controls: pass ``None`` for those).
+    """
     def update(*_):
-        n = spin_workers.value()
-        workers = f"{n} worker{'s' if n != 1 else ''}"
-        if check_process_all.isChecked():
-            panel.set_summary(f"all timepoints · {workers}")
-            return
-        t0, t1 = spin_t_start.value(), spin_t_end.value()
-        panel.set_summary(f"timepoints {t0}–{t1} · {workers}", warning=t0 > t1)
-    check_process_all.toggled.connect(update)
-    spin_t_start.valueChanged.connect(update)
-    spin_t_end.valueChanged.connect(update)
-    spin_workers.valueChanged.connect(update)
+        text, warning = "", False
+        if check_process_all is not None:
+            n = spin_workers.value()
+            workers = f"{n} worker{'s' if n != 1 else ''}"
+            if check_process_all.isChecked():
+                text = f"all timepoints · {workers}"
+            else:
+                t0, t1 = spin_t_start.value(), spin_t_end.value()
+                text, warning = f"timepoints {t0}–{t1} · {workers}", t0 > t1
+        if live_preview_box is not None and live_preview_box.isChecked():
+            text = f"{text} · preview" if text else "live preview"
+        panel.set_summary(text, warning=warning)
+    if check_process_all is not None:
+        check_process_all.toggled.connect(update)
+        spin_t_start.valueChanged.connect(update)
+        spin_t_end.valueChanged.connect(update)
+        spin_workers.valueChanged.connect(update)
+    if live_preview_box is not None:
+        live_preview_box.toggled.connect(update)
     update()
+
+
+def _make_run_controls(page, page_key, run_button, other_run_buttons=()):
+    """``page.run_controls`` for an Apply panel (live preview, Run ↔ Stop, Follow latest).
+
+    Returns the :class:`~behav3d.napari._run_controls.RunControls`; the caller puts
+    its "Show live preview" box under the timepoint rows and
+    :func:`_add_follow_row` under the last Run button. ``page.live_session`` is
+    the run session of the current run (``None`` when idle).
+    """
+    from behav3d.napari._run_controls import RunControls
+
+    controls = RunControls(page_key, run_button, other_run_buttons=other_run_buttons, parent=page)
+    page.run_controls = controls
+    page.live_session = None
+    return controls
+
+
+def _add_follow_row(panel, controls):
+    """"Follow latest" under the last Run button: a main row, so it stays when the
+    panel is folded; hidden (with its row) while no run goes."""
+    return panel.add_row(controls.follow_box, main=True)
 
 
 def _pin_panels(page_layout, scroll, *panels):
@@ -910,6 +1012,318 @@ def _pin_panels(page_layout, scroll, *panels):
     page_layout.setStretchFactor(scroll, 1)
     for panel in panels:
         page_layout.addWidget(panel)
+
+
+# ── Live run wiring (build-plan interfaces 2, 8, 9) ──────────────────────────
+# Each asynchronous batch run of APOC and ConvPaint gets a ``LiveRunSession``
+# (``_seg_live_run``): manual-edit warning, unsaved-work question, Run -> Stop,
+# live preview. Cellpose v3 uses the session for the manual-edit warning only.
+def _ancestor_attr(widget, name):
+    """``getattr(p, name)`` of the first of ``widget`` and its parents that has it."""
+    p = widget
+    while p is not None:
+        value = getattr(p, name, None)
+        if value is not None:
+            return value
+        try:
+            p = p.parent()
+        except (RuntimeError, TypeError):  # deleted, or not a QObject
+            return None
+    return None
+
+
+def _segmentation_tab_of(page):
+    """The ``SegmentationTab`` holding ``page`` (None for a page on its own)."""
+    p = page
+    while p is not None:
+        if hasattr(p, "pixel_classifier_page") and hasattr(p, "apoc_page"):
+            return p
+        try:
+            p = p.parent()
+        except (RuntimeError, TypeError):
+            return None
+    return None
+
+
+def _settle_background(bg, timeout_ms=120000):
+    """Wait, pumping events, until the job on ``bg`` has finished.
+
+    "Save and run" saves a labeling session with the page's own save, which may
+    write in the background on that page's ``BackgroundOperation``; the run (on
+    the same or another page) can only start once that save is done.
+    """
+    if bg is None:
+        return
+    try:
+        if not bg.is_running():
+            return
+        bg.wait(timeout_ms)
+        from behav3d.core.qt_events import pump_events
+
+        for _ in range(3):  # deliver the queued "thread finished" call
+            pump_events()
+    except Exception:
+        traceback.print_exc()
+
+
+def _labeling_probe(page):
+    """``UnsavedProbe`` for a page's labeling session (Pixel Classifier, APOC, ConvPaint)."""
+    from behav3d.napari._seg_live_run import UnsavedProbe
+
+    if isinstance(page, PixelClassifierWidget):
+        label, flag, save_name, end_name = ("Pixel Classifier", "is_session_active",
+                                            "_save_user_labels", "reset_ui")
+    elif isinstance(page, APOCWidget):
+        label, flag, save_name, end_name = ("APOC", "_is_session_active",
+                                            "_save_apoc_user_labels", "cleanup_session")
+    elif isinstance(page, ConvPaintWidget):
+        label, flag, save_name, end_name = ("ConvPaint", "_is_session_active",
+                                            "_save_convpaint_user_labels", "cleanup_session")
+    else:
+        return None
+
+    def save():
+        # The page's own save (D6). It may start a background write: let it
+        # finish so the run can start. A missing label layer is not an error.
+        getattr(page, save_name)(allow_sync_fallback=True)
+        _settle_background(getattr(page, "_bg", None))
+        return True
+
+    return UnsavedProbe(label=label,
+                        is_unsaved=lambda: bool(getattr(page, flag, False)),
+                        save=save,
+                        end=lambda: getattr(page, end_name)())
+
+
+def _unsaved_probes(page):
+    """Probes for every labeling session the live preview's clear would end."""
+    tab = _segmentation_tab_of(page)
+    if tab is None:
+        pages = [page]
+    else:
+        pages = [getattr(tab, name, None)
+                 for name in ("pixel_classifier_page", "apoc_page", "convpaint_page")]
+    probes = []
+    for p in pages:
+        probe = _labeling_probe(p) if p is not None else None
+        if probe is not None:
+            probes.append(probe)
+    return tuple(probes)
+
+
+def _new_live_session(page, *, method, page_key, interactive, live_preview,
+                      extra_callbacks, run_controls=True):
+    """A ``LiveRunSession`` for one run of ``page`` (interface 9).
+
+    ``run_controls=False`` (Cellpose v3): no Run/Stop handling, no progress row,
+    no preview; the session only asks the manual-edit question and marks records.
+    """
+    from behav3d.napari._seg_live_run import LiveRunSession
+
+    with_controls = bool(run_controls)
+    return LiveRunSession(
+        page, method=method, page_key=page_key, viewer=page.viewer,
+        controls=getattr(page, "run_controls", None) if with_controls else None,
+        progress_row=getattr(page, "tab_progress_row", None) if with_controls else None,
+        log=page.log, interactive=bool(interactive),
+        live_preview=live_preview if with_controls else False,
+        extra_callbacks=extra_callbacks,
+        unsaved_probes=_unsaved_probes(page) if with_controls else (),
+        viz_tab=_ancestor_attr(page, "visualization_tab"),
+    )
+
+
+def _run_completed(ledger):
+    """True when every sample with work started and finished (the backend's own count)."""
+    try:
+        starts = ledger.started()
+        if not starts:
+            return False
+        if not all(ledger.is_finished(s.sample, s.cell_type) for s in starts):
+            return False
+        last = max(starts, key=lambda s: int(s.index))
+        return int(last.index) + 1 >= int(last.n_samples)
+    except Exception:
+        return False
+
+
+def _finish_live_session(page, session, error=None):
+    """End ``session`` on the GUI thread (first thing in on_done / on_failed) and
+    return its outcome; ``page.live_session`` goes back to ``None``.
+
+    A Stop that landed during the last timepoint of the last sample came too late:
+    the backend finished every sample, so the run ends as done, not stopped.
+    """
+    from behav3d.core.live_run import RunOutcome
+
+    if session is None:
+        return RunOutcome.FAILED if error else RunOutcome.DONE
+    if error is None and session.stop.is_set() and _run_completed(session.events):
+        # StopRequest has no public "withdraw"; its Event is the only state.
+        event = getattr(session.stop, "_event", None)
+        if event is not None:
+            event.clear()
+    try:
+        outcome = session.finish(error)
+    except Exception:
+        traceback.print_exc()
+        if error:
+            outcome = RunOutcome.FAILED
+        else:
+            outcome = RunOutcome.STOPPED if session.stop.is_set() else RunOutcome.DONE
+    if getattr(page, "live_session", None) is session:
+        page.live_session = None
+    return outcome
+
+
+def _with_finished_paths(metadata, ledger):
+    """A copy of ``metadata`` with the output paths of the samples ``ledger`` saw finish.
+
+    After a failure the backend's result is lost; the samples finished before it
+    still get their paths in the CSV (R-22). The paths are the label arrays each
+    sample's ``sample_started`` named (``"dead mask"`` -> ``dead_mask_path``),
+    where they exist on disk.
+    """
+    from behav3d.core.metadata import (
+        detect_immune_cell_types_from_metadata,
+        detect_organoid_types_from_metadata,
+        detect_other_cell_types_from_metadata,
+    )
+
+    md = metadata.copy()
+    if "sample_name" not in md.columns:
+        return md
+    prefix = {}
+    for pre, detect in (("or", detect_organoid_types_from_metadata),
+                        ("im", detect_immune_cell_types_from_metadata),
+                        ("ot", detect_other_cell_types_from_metadata)):
+        for ct in detect(md) or ():
+            prefix.setdefault(str(ct), pre)
+    names = md["sample_name"].astype(str).str.strip()
+    for start in ledger.started():
+        if not ledger.is_finished(start.sample, start.cell_type):
+            continue
+        rows = (names == str(start.sample).strip()).to_numpy()
+        if not rows.any():
+            continue
+        for name, path in dict(start.label_paths or {}).items():
+            if not Path(path).exists():
+                continue
+            if name == "dead mask":
+                col = "dead_mask_path"
+            elif str(name) in prefix:
+                col = f"{prefix[str(name)]}_{name}_segments_image_path"
+            else:
+                continue
+            if col not in md.columns:
+                md[col] = pd.Series(pd.NA, index=md.index, dtype="object")
+            elif md[col].dtype != "object":
+                md[col] = md[col].astype("object")
+            md.loc[rows, col] = str(path)
+    return md
+
+
+def _is_path_column(col):
+    col = str(col)
+    return col.endswith("_segments_image_path") or col == "dead_mask_path"
+
+
+def _filled_path_columns(metadata):
+    """``{sample: {segment path columns that hold a path}}``: a snapshot taken before a run."""
+    out = {}
+    if metadata is None or "sample_name" not in getattr(metadata, "columns", ()):
+        return out
+    cols = [c for c in metadata.columns if _is_path_column(c)]
+    for _i, row in metadata.iterrows():
+        filled = set()
+        for c in cols:
+            v = row.get(c)
+            if isinstance(v, str) and v.strip():
+                filled.add(c)
+        out.setdefault(str(row["sample_name"]).strip(), set()).update(filled)
+    return out
+
+
+def _samples_with_new_paths(before, metadata):
+    """Samples of ``metadata`` that hold a segment path ``before`` (``_filled_path_columns``)
+    did not: the run completed them. Pixel Classifier finalises a resumed sample whose
+    timepoints were all done before the run without a ``sample_finished``; it still
+    belongs to the samples segmented in this run (B4)."""
+    after = _filled_path_columns(metadata)
+    return [s for s, cols in after.items() if cols - before.get(s, set())]
+
+
+def _preview_cache_bytes(metadata, output_dir, n_label_arrays):
+    """Memory the live preview's reader keeps: the newest frame and the frame on
+    screen (D17), each raw (all channels) plus ``n_label_arrays`` label frames, for
+    the largest sample. Read from zarr metadata only; 0 when nothing is readable.
+    Label frames are counted at 4 bytes per voxel (an upper bound for uint16/uint32)."""
+    try:
+        from behav3d.io.formats.zarr import load_zarr
+    except Exception:
+        return 0
+    if metadata is None or "sample_name" not in getattr(metadata, "columns", ()):
+        return 0
+    largest = 0
+    for _i, row in metadata.iterrows():
+        sample = str(row["sample_name"]).strip()
+        candidates = []
+        raw = row.get("raw_image_path")
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(Path(raw.strip()))
+        if output_dir is not None:
+            candidates.append(Path(output_dir) / "images" / sample / f"{sample}.zarr")
+        for path in candidates:
+            try:
+                if not path.exists():
+                    continue
+                arr = load_zarr(path)
+                shape = tuple(int(s) for s in arr.shape)
+                if len(shape) < 2:
+                    continue
+                elems = int(np.prod(shape[1:]))
+                n_c = 1
+                if len(shape) == 5:
+                    order = str(row.get("dimension_order") or "TCZYX").upper()
+                    n_c = shape[order.index("C")] if "C" in order and len(order) == 5 else 1
+                raw_bytes = elems * int(np.dtype(arr.dtype).itemsize)
+                label_bytes = (elems // max(1, n_c)) * 4 * int(n_label_arrays)
+                largest = max(largest, 2 * (raw_bytes + label_bytes))
+                break
+            except Exception:
+                continue
+    return largest
+
+
+class _PassNumbering:
+    """``RunEvents`` in front of the session's ledger for a Cellpose-SAM run made of
+    one backend call per cell type: the backend numbers cell types within its own
+    call ("(1/1)" each time), so ``sample_started`` gets the cell type's place among
+    the cell types of the whole run ("tcell (1/2)", "tumor (2/2)", D13). Worker
+    thread, no I/O; never raises (an unknown cell type goes through unchanged)."""
+
+    def __init__(self, events, cell_types):
+        self._events = events
+        self._cell_types = [str(c) for c in cell_types]
+
+    def sample_started(self, start):
+        try:
+            import dataclasses
+
+            ct = getattr(start, "cell_type", None)
+            if ct is not None and str(ct) in self._cell_types:
+                start = dataclasses.replace(
+                    start, ct_index=self._cell_types.index(str(ct)),
+                    n_cell_types=len(self._cell_types))
+        except Exception:
+            pass
+        self._events.sample_started(start)
+
+    def timepoint_done(self, sample, t, cell_type=None):
+        self._events.timepoint_done(sample, t, cell_type=cell_type)
+
+    def sample_finished(self, sample, cell_type=None):
+        self._events.sample_finished(sample, cell_type=cell_type)
 
 
 class PerClassLegendWidget(QWidget):
@@ -1026,7 +1440,7 @@ def _run_multicolor_cleanup_if_needed(metadata_loader, log_fn, skip_unified=Fals
 
 
 def run_multicolor_cleanup(metadata, output_dir, log_fn, skip_unified=False,
-                           touched_cell_types=None):
+                           touched_cell_types=None, samples=None):
     """Run multicolor redundancy cleanup after segmentation. Qt-free.
 
     Safe to call from a worker thread: it touches no widgets and receives
@@ -1037,6 +1451,11 @@ def run_multicolor_cleanup(metadata, output_dir, log_fn, skip_unified=False,
     the cell types (re)segmented in this run; the whole family is still
     corrected, because resolving overlaps needs every member. ``None`` means the
     run covered everything.
+
+    ``samples`` limits the work to the rows of those samples (the samples finished
+    in this run, B4); their corrected paths are merged back into the full table,
+    so every other row stays as it was (e.g. a stopped sample whose path the run
+    cleared). ``None`` cleans every sample in ``metadata``, as before.
     """
     if skip_unified:
         log_fn(
@@ -1047,6 +1466,19 @@ def run_multicolor_cleanup(metadata, output_dir, log_fn, skip_unified=False,
 
     if metadata is None or metadata.empty:
         return metadata
+
+    if samples is not None:
+        if "sample_name" not in metadata.columns:
+            return metadata
+        wanted = {str(s).strip() for s in samples}
+        rows = metadata["sample_name"].astype(str).str.strip().isin(wanted).to_numpy()
+        if not rows.any():
+            return metadata  # no sample finished in this run: nothing to clean
+        part = metadata[rows]
+        cleaned_part = run_multicolor_cleanup(
+            part, output_dir, log_fn, touched_cell_types=touched_cell_types,
+        )
+        return _merge_cleaned_rows(metadata, rows, part, cleaned_part, log_fn)
 
     from behav3d.core.metadata import (
         is_multicolor_celltype, 
@@ -1097,6 +1529,33 @@ def run_multicolor_cleanup(metadata, output_dir, log_fn, skip_unified=False,
         )
 
     return cleaned_metadata
+
+
+def _merge_cleaned_rows(full, rows, part, cleaned_part, log_fn):
+    """``full`` with the rows ``rows`` (a boolean array) taken from ``cleaned_part``.
+
+    ``cleaned_part`` is what the cleanup returned for ``part`` (``full[rows]``):
+    the same rows in the same order, with corrected path columns. Only columns
+    whose values changed are written back; every other row of ``full`` is kept.
+    """
+    if cleaned_part is None or cleaned_part is part:
+        return full
+    if len(cleaned_part) != len(part):
+        log_fn("Warning: multicolor cleanup returned a different number of rows; "
+               "the metadata paths were not updated.")
+        return full
+    merged = full.copy()
+    for col in cleaned_part.columns:
+        new = cleaned_part[col]
+        if col in part.columns and new.reset_index(drop=True).equals(
+                part[col].reset_index(drop=True)):
+            continue
+        if col not in merged.columns:
+            merged[col] = pd.Series(pd.NA, index=merged.index, dtype="object")
+        elif merged[col].dtype != new.dtype:
+            merged[col] = merged[col].astype("object")
+        merged.loc[rows, col] = new.to_numpy()
+    return merged
 
 
 class PixelClassifierWidget(QWidget):
@@ -1320,7 +1779,6 @@ class PixelClassifierWidget(QWidget):
         
         self.btn_run_segmentation = QPushButton("Run Batch Segmentation")
         self.btn_run_segmentation.setStyleSheet("background-color: #28a745; color: white; font-weight: bold; border-radius: 4px; padding: 6px;")
-        self.btn_run_segmentation.clicked.connect(self._on_run_segmentation_clicked)
 
         # +🛒 button for Batch Segmentation
         self.btn_queue_segment = QPushButton("+🛒")
@@ -1333,11 +1791,23 @@ class PixelClassifierWidget(QWidget):
         )
         self.btn_queue_segment.setVisible(False)
 
+        # "Show live preview" under the timepoint rows; "Follow latest" under Run.
+        rc = _make_run_controls(self, "pixel_classifier", self.btn_run_segmentation)
+        # Connected after the run controls: Qt calls slots in connection order, so
+        # during a run RunControls handles the click (Stop) and the slot ignores it.
+        self.btn_run_segmentation.clicked.connect(self._on_run_segmentation_clicked)
+        self.apply_panel.add_row(rc.live_preview_box)
         self.apply_panel.add_row(self.btn_run_segmentation, self.btn_queue_segment, main=True)
+        _add_follow_row(self.apply_panel, rc)
         _bind_apply_summary(self.apply_panel, self.check_process_all,
-                            self.spin_t_start, self.spin_t_end, self.spin_workers)
+                            self.spin_t_start, self.spin_t_end, self.spin_workers,
+                            live_preview_box=rc.live_preview_box)
 
         _pin_panels(layout, scroll, self.training_panel, self.apply_panel)
+
+    def get_queue_params(self) -> dict:
+        """What a queued Pixel Classifier step takes from this page besides its run params."""
+        return {"live_preview": self.run_controls.live_preview_enabled()}
 
     def _on_metadata_updated(self):
         self.log("Metadata updated, refreshing Segmentation Tab...")
@@ -1690,8 +2160,11 @@ class PixelClassifierWidget(QWidget):
                 f"Using all cores can freeze the system."
             )
 
-    def _on_run_segmentation_clicked(self):
-        """User-triggered batch — runs asynchronously."""
+    def _on_run_segmentation_clicked(self, *_):
+        """User-triggered batch — runs asynchronously. During a run the button
+        reads Stop: ``run_controls`` (connected first) handles that click."""
+        if self.run_controls.is_busy():
+            return
         self.run_batch_segmentation(interactive=True, block=False)
 
     def collect_run_params(self):
@@ -1737,26 +2210,31 @@ class PixelClassifierWidget(QWidget):
 
     def run_batch_segmentation(self, interactive=True, skip_existing=False,
                                block=True, extra_callbacks=None, plan=None,
-                               run_params=None):
+                               run_params=None, live_preview=None):
         """Run batch segmentation.
 
-        ``block=True`` (default, queue path) runs synchronously.
-        ``block=False`` (GUI button) executes the backend in a background
-        worker with a sample-level determinate progress bar.
+        ``block=True`` (default, queue path) runs synchronously (no live
+        preview, no Stop). ``block=False`` (GUI button, queue) executes the
+        backend in a background worker with a
+        :class:`~behav3d.napari._seg_live_run.LiveRunSession`: manual-edit
+        warning, unsaved-work question, Run -> Stop, live preview when
+        ``live_preview`` is true (``None``: the "Show live preview" box).
 
         When ``interactive=False``, skips overwrite + completion dialogs.
 
         ``extra_callbacks`` is an optional dict accepted by every public
         batch method so the processing queue can chain
-        ``{"on_done": cb, "on_failed": cb, "progress": cb}`` without
-        owning the underlying :class:`BackgroundOperation`.
+        ``{"on_done": cb, "on_failed": cb, "on_stopped": cb, "on_message": cb}``
+        without owning the underlying :class:`BackgroundOperation`. A stopped
+        run fires only ``on_stopped`` (from the session), never ``on_done``.
         """
         if self.metadata_loader.metadata is None:
             self.log("⚠️ Cannot run segmentation: No metadata loaded.")
             fire_extra_callback(extra_callbacks, "on_failed", "no metadata loaded")
             return
 
-        if not block and self._bg.is_running():
+        rc = getattr(self, "run_controls", None)
+        if not block and (self._bg.is_running() or (rc is not None and rc.is_busy())):
             self.log("⚠️ A pixel-classifier segmentation run is already in progress.")
             fire_extra_callback(extra_callbacks, "on_failed", "already running")
             return
@@ -1848,46 +2326,116 @@ class PixelClassifierWidget(QWidget):
         log_bridge = ThreadSafeLogger(self.log)
         metadata_csv_path = self.metadata_loader.behav3d_parameters.get("paths", {}).get("metadata_csv")
 
-        def _do_segmentation(progress_cb=None):
-            updated_metadata = run_pixel_classifier_segmentation(
-                metadata=self.metadata_loader.metadata,
-                output_dir=self.metadata_loader.output_dir,
-                organoid_edt_thresholds=org_edt or None,
-                immune_edt_thresholds=imm_edt or None,
-                other_edt_thresholds=oth_edt or None,
-                organoid_segment_size_mins=org_size or None,
-                immune_segment_size_mins=imm_size or None,
-                other_segment_size_mins=oth_size or None,
-                organoid_opening_nr_pixels=org_open or None,
-                immune_opening_nr_pixels=imm_open or None,
-                other_opening_nr_pixels=oth_open or None,
-                organoid_fill_holes=org_fill or None,
-                immune_fill_holes=imm_fill or None,
-                other_fill_holes=oth_fill or None,
-                only_segment=False,
-                n_workers=n_workers_val,
-                log_callback=log_bridge,
-                overwrite_existing=False,
-                plan=plan,
-                timepoint_range=timepoint_range,
-                clf_organoid_paths=clf_organoid_paths,
-                clf_immune_paths=clf_immune_paths,
-                clf_other_paths=clf_other_paths,
-                clf_death_path=clf_death_path,
-                progress_cb=progress_cb,
+        import threading
+
+        from behav3d.core.live_run import RunLedger, RunOutcome
+
+        # ---- Live run session (asynchronous runs): manual-edit warning (after
+        # the outputs prompt), then the unsaved-work question. "Save and run"
+        # may end this page's labeling session: the settings are already read.
+        session = None
+        preview_bytes = 0
+        if not block:
+            session = _new_live_session(
+                self, method="Pixel Classifier", page_key="pixel_classifier",
+                interactive=interactive, live_preview=live_preview,
+                extra_callbacks=extra_callbacks,
             )
-            # Multicolor cleanup + CSV write do file I/O over every sample:
-            # keep them on this (worker) thread.
+            plan = session.prepare(
+                plan, metadata=self.metadata_loader.metadata, out_dir=output_dir,
+                cell_types=list(self.all_cell_types),
+                run_params={"timepoint_range": timepoint_range, "overwrite": False},
+            )
+            if plan is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
+                return
+            if session.live_preview:
+                # The reader's frames are left out of the worker RAM estimate.
+                preview_bytes = _preview_cache_bytes(
+                    self.metadata_loader.metadata, output_dir,
+                    len(self.all_cell_types) + (1 if self.has_death else 0),
+                )
+
+        # The run's events go to the session's ledger (a plain one for the
+        # synchronous path): it knows which samples finished (B4, R-22).
+        ledger = session.events if session is not None else RunLedger()
+        stop = session.stop if session is not None else None
+        metadata = self.metadata_loader.metadata
+        paths_before = _filled_path_columns(metadata)
+        entered = threading.Event()
+        after_failure = {}
+
+        def _segmented_samples(updated):
+            # Samples segmented in this run: finished ones, plus resumed ones the
+            # backend completed without a new timepoint (T12 note 4).
+            samples = list(ledger.finished_samples(None))
+            for s in _samples_with_new_paths(paths_before, updated):
+                if s not in samples:
+                    samples.append(s)
+            return samples
+
+        def _finalize(updated):
+            # Multicolor cleanup (only samples segmented in this run, B4) + CSV
+            # write do file I/O: keep them on this (worker) thread.
             return _finalize_segmentation_metadata(
-                updated_metadata, output_dir, metadata_csv_path, self.log,
-                skip_unified=False,
+                updated, output_dir, metadata_csv_path, self.log,
+                skip_unified=False, samples=_segmented_samples(updated),
             )
+
+        def _do_segmentation(progress_cb=None):
+            entered.set()
+            if session is not None:
+                progress_cb = session.wrap_progress(progress_cb)
+            try:
+                updated_metadata = run_pixel_classifier_segmentation(
+                    metadata=metadata,
+                    output_dir=self.metadata_loader.output_dir,
+                    organoid_edt_thresholds=org_edt or None,
+                    immune_edt_thresholds=imm_edt or None,
+                    other_edt_thresholds=oth_edt or None,
+                    organoid_segment_size_mins=org_size or None,
+                    immune_segment_size_mins=imm_size or None,
+                    other_segment_size_mins=oth_size or None,
+                    organoid_opening_nr_pixels=org_open or None,
+                    immune_opening_nr_pixels=imm_open or None,
+                    other_opening_nr_pixels=oth_open or None,
+                    organoid_fill_holes=org_fill or None,
+                    immune_fill_holes=imm_fill or None,
+                    other_fill_holes=oth_fill or None,
+                    only_segment=False,
+                    n_workers=n_workers_val,
+                    log_callback=log_bridge,
+                    overwrite_existing=False,
+                    plan=plan,
+                    timepoint_range=timepoint_range,
+                    clf_organoid_paths=clf_organoid_paths,
+                    clf_immune_paths=clf_immune_paths,
+                    clf_other_paths=clf_other_paths,
+                    clf_death_path=clf_death_path,
+                    progress_cb=progress_cb,
+                    events=ledger,
+                    stop=stop,
+                    preview_cache_bytes=preview_bytes,
+                )
+            except Exception:
+                # The samples finished before the failure keep their results (R-22).
+                try:
+                    after_failure["metadata"] = _finalize(_with_finished_paths(metadata, ledger))
+                except Exception as e:
+                    self.log(f"Warning: could not save the finished samples: {e}")
+                raise
+            return _finalize(updated_metadata)
 
         def _apply_result(updated_metadata):
             if updated_metadata is not None:
                 self.metadata_loader.metadata = updated_metadata
             self.log("Batch segmentation finished successfully!")
             _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
+
+        def _apply_after_failure():
+            if after_failure.get("metadata") is not None:
+                self.metadata_loader.metadata = after_failure["metadata"]
+                _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
 
         if block:
             try:
@@ -1899,10 +2447,19 @@ class PixelClassifierWidget(QWidget):
             except Exception as e:
                 traceback.print_exc()
                 self.log(f"Error during batch segmentation: {e}")
+                _apply_after_failure()
                 fire_extra_callback(extra_callbacks, "on_failed", str(e))
             return
 
         def _on_done(updated_metadata):
+            outcome = _finish_live_session(self, session)
+            if outcome is RunOutcome.STOPPED:
+                # Finished samples are saved; the session logged the Stop and told
+                # the queue (``on_stopped``). No finished dialog (R-15).
+                if updated_metadata is not None:
+                    self.metadata_loader.metadata = updated_metadata
+                _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
+                return
             _apply_result(updated_metadata)
             if interactive:
                 self._prompt_switch_to_viz_after_seg()
@@ -1910,17 +2467,34 @@ class PixelClassifierWidget(QWidget):
 
         def _on_failed(err: str):
             self.log(f"Error during batch segmentation: {err}")
+            _finish_live_session(self, session, err or "error")
+            _apply_after_failure()
             fire_extra_callback(extra_callbacks, "on_failed", err)
 
-        self._bg.run(
-            fn=_do_segmentation,
-            desc="Pixel classifier segmentation\u2026",
-            progress_row=self.tab_progress_row,
-            buttons=[self.btn_run_segmentation] if hasattr(self, 'btn_run_segmentation') else [],
-            viewer=self.viewer,
-            on_done=_on_done,
-            on_failed=_on_failed,
-        )
+        try:
+            session.start(self.btn_run_segmentation)
+            self.live_session = session
+            self._bg.run(
+                fn=_do_segmentation,
+                desc="Pixel classifier segmentation\u2026",
+                progress_row=self.tab_progress_row,
+                buttons=[],  # Run -> Stop is managed by run_controls (D4)
+                viewer=self.viewer,
+                on_done=_on_done,
+                on_failed=_on_failed,
+            )
+        except Exception as e:
+            traceback.print_exc()
+            self.log(f"Error during batch segmentation: {e}")
+            if self.live_session is session and not self._bg.is_running():
+                _finish_live_session(self, session, str(e) or "error")  # Stop -> Run again
+            fire_extra_callback(extra_callbacks, "on_failed", str(e))
+            return
+        if not (self._bg.is_running() or entered.is_set()):
+            # BackgroundOperation's own busy guard refused it: nothing runs.
+            _finish_live_session(self, session)
+            self.log("⚠️ Pixel classifier segmentation did not start: another job is running.")
+            fire_extra_callback(extra_callbacks, "on_failed", "busy")
 
     def _prompt_switch_to_viz_after_seg(self):
         """Post-run dialog: offer to jump to the Visualization tab."""
@@ -3294,6 +3868,12 @@ class CellposeWidget(QWidget):
         ``extra_callbacks`` is the queue's hook for chaining
         ``{"on_done": cb, "on_failed": cb}``; see
         :meth:`PixelClassifierWidget.run_batch_segmentation` for details.
+
+        Asynchronous runs (``block=False``) go through a
+        :class:`~behav3d.napari._seg_live_run.LiveRunSession` for the manual-edit
+        warning only (no live preview, no Stop). Cellpose v3 sends no per-sample
+        events, so the "Overwrite anyway" records are marked replaced in
+        ``on_done`` on the GUI thread, for the samples the run processed (B28).
         """
         from behav3d.preprocessing.segmentation.cellpose_prediction import (
             run_cellpose_and_sync_metadata,
@@ -3358,6 +3938,23 @@ class CellposeWidget(QWidget):
 
         timepoint_range = run_params["timepoint_range"]
 
+        session = None
+        if not block:
+            # Manual-edit warning (after the outputs prompt); Skip excludes the
+            # edited units from the plan, which the backend then skips (B25).
+            session = _new_live_session(
+                self, method="Cellpose", page_key="cellpose", interactive=interactive,
+                live_preview=False, extra_callbacks=extra_callbacks, run_controls=False,
+            )
+            plan = session.prepare(
+                plan, metadata=self.metadata_loader.metadata,
+                out_dir=Path(self.metadata_loader.output_dir), cell_types=[cell_type],
+                run_params={"timepoint_range": timepoint_range},
+            )
+            if plan is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
+                return
+
         self.log(f"Starting Cellpose segmentation for '{cell_type}'...")
 
         def _do_cellpose(progress_cb=None):
@@ -3398,10 +3995,22 @@ class CellposeWidget(QWidget):
 
         def _on_done(result):
             _, summary = result
+            # GUI thread: mark the "Overwrite anyway" records of the samples
+            # this run rewrote (never on the worker, B38).
+            for sample in summary.get("processed", []) or []:
+                try:
+                    session.mark_replaced(str(sample), cell_type)
+                except Exception:
+                    traceback.print_exc()
+            try:
+                session.finish(None)
+            except Exception:
+                traceback.print_exc()
             _report_summary(summary)
             fire_extra_callback(extra_callbacks, "on_done", result)
 
         def _on_failed(err: str):
+            # No marks: which samples were rewritten is unknown after a failure.
             self.log(f"❌ Cellpose error: {err}")
             fire_extra_callback(extra_callbacks, "on_failed", err)
 
@@ -4306,8 +4915,10 @@ class CellposeSAMWidget(QWidget):
         filt_layout.addLayout(preview_row)
         content_layout.addWidget(filt_group)
 
-        # --- Run ---------------------------------------------------------
-        run_row = QHBoxLayout()
+        # --- Run: a pinned "Apply" panel under the settings (D16) ------------
+        # Like the pixel-classifier pages, so Run / Stop and "Follow latest"
+        # stay in view while scrolling. Folded, it shows only the Run row; its
+        # header says "live preview" while that is ticked.
         self.btn_run = QPushButton("▶  Run Cellpose-SAM")
         self.btn_run.setToolTip(
             "Runs Cellpose-SAM for every sample in the loaded metadata, using "
@@ -4321,8 +4932,6 @@ class CellposeSAMWidget(QWidget):
             "padding: 6px; font-weight: bold; font-size: 12px; }"
             "QPushButton:hover { background: #218838; }"
         )
-        self.btn_run.clicked.connect(lambda: self.run_batch_cellpose_sam(interactive=True, block=False))
-        run_row.addWidget(self.btn_run, stretch=1)
 
         # +🛒 queue button
         self.btn_queue_cellpose_sam = QPushButton("+🛒")
@@ -4334,9 +4943,20 @@ class CellposeSAMWidget(QWidget):
             "QPushButton:hover { background: #ffc107; color: #1a1a2e; }"
         )
         self.btn_queue_cellpose_sam.setVisible(False)  # shown after metadata loaded
-        run_row.addWidget(self.btn_queue_cellpose_sam)
-        content_layout.addLayout(run_row)
         content_layout.addStretch()
+
+        self.apply_panel = _ActionPanel("Apply", "cellpose_sam_apply")
+        rc = _make_run_controls(self, "cellpose_sam", self.btn_run,
+                                other_run_buttons=(self.btn_preview,))
+        # Connected after the run controls: Qt calls slots in connection order, so
+        # during a run RunControls handles the click (Stop) and the slot ignores it.
+        self.btn_run.clicked.connect(self._on_run_clicked)
+        self.apply_panel.add_row(rc.live_preview_box)
+        self.apply_panel.add_row(self.btn_run, self.btn_queue_cellpose_sam, main=True)
+        _add_follow_row(self.apply_panel, rc)
+        _bind_apply_summary(self.apply_panel, None, None, None, None,
+                            live_preview_box=rc.live_preview_box)
+        _pin_panels(layout, scroll, self.apply_panel)
 
         # Register the size/radius fields with the shared unit toggle. This
         # must happen after every widget above is created but before the
@@ -4372,14 +4992,18 @@ class CellposeSAMWidget(QWidget):
             )
             self.lbl_env_status.setStyleSheet("color: #7ec699;")
             self.btn_setup_env.setEnabled(False)
-            self.btn_run.setEnabled(True)
-            self.btn_preview.setEnabled(True)
+            run_ok = True
         else:
             self.lbl_env_status.setText(f"\u26a0\ufe0f {status['error']}")
             self.lbl_env_status.setStyleSheet("color: #e0b070;")
             self.btn_setup_env.setEnabled(True)
-            self.btn_run.setEnabled(False)
-            self.btn_preview.setEnabled(False)
+            run_ok = False
+        rc = getattr(self, "run_controls", None)
+        if rc is None or not rc.is_busy():
+            # During a run Run reads Stop and Preview is locked (D8): RunControls
+            # owns both until the run ends.
+            self.btn_run.setEnabled(run_ok)
+            self.btn_preview.setEnabled(run_ok)
         return status
 
     def _on_setup_env(self):
@@ -4720,6 +5344,7 @@ class CellposeSAMWidget(QWidget):
             "force_cpu": bool(self.btn_force_cpu.isChecked()),
             "n_threads": int(self.spin_n_threads.value()) or None,
             "cooldown_s": float(self.spin_cooldown.value()),
+            "live_preview": self.run_controls.live_preview_enabled(),
         }
 
     def _on_metadata_updated(self, _metadata=None):
@@ -4750,13 +5375,26 @@ class CellposeSAMWidget(QWidget):
         self.btn_queue_cellpose_sam.setVisible(True)
 
     # \u2500\u2500 run \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+    def _on_run_clicked(self, *_):
+        """"▶  Run Cellpose-SAM". During a run the button reads Stop:
+        ``run_controls`` (connected first) handles that click."""
+        if self.run_controls.is_busy():
+            return
+        self.run_batch_cellpose_sam(interactive=True, block=False)
+
     def run_batch_cellpose_sam(self, interactive=True, skip_existing=False,
                                cell_type_override=None, block=True,
-                               extra_callbacks=None, plan=None):
+                               extra_callbacks=None, plan=None, live_preview=None):
         """Run Cellpose-SAM for the selected cell type (or all of them).
 
-        ``block=True`` (queue) runs synchronously; ``block=False`` (GUI) runs in
-        a background worker. ``extra_callbacks`` is the queue's chaining hook.
+        ``block=True`` (queue) runs synchronously (no live preview, no Stop);
+        ``block=False`` (GUI, queue) runs in a background worker with one
+        :class:`~behav3d.napari._seg_live_run.LiveRunSession` for all cell
+        types: manual-edit warning, unsaved-work question, Run -> Stop, and a
+        live preview per (cell type, sample) pass when ``live_preview`` is true
+        (``None``: the "Show live preview" box) (D13). ``extra_callbacks`` is
+        the queue's chaining hook; a stopped run fires only ``on_stopped``
+        (from the session). No finished dialog.
         """
         if interactive and refuse_if_busy(
             self, "starting Cellpose-SAM", bg=self._bg,
@@ -4772,7 +5410,8 @@ class CellposeSAMWidget(QWidget):
             self.log("\u26a0\ufe0f Cannot run Cellpose-SAM: No metadata loaded.")
             fire_extra_callback(extra_callbacks, "on_failed", "no metadata loaded")
             return
-        if not block and self._bg.is_running():
+        rc = getattr(self, "run_controls", None)
+        if not block and (self._bg.is_running() or (rc is not None and rc.is_busy())):
             self.log("\u26a0\ufe0f A Cellpose-SAM run is already in progress.")
             fire_extra_callback(extra_callbacks, "on_failed", "already running")
             return
@@ -4837,10 +5476,55 @@ class CellposeSAMWidget(QWidget):
         n_threads = int(self.spin_n_threads.value()) or None
         cooldown_s = float(self.spin_cooldown.value())
 
+        import threading
+
+        from behav3d.core.live_run import RunOutcome
+
+        # ---- Live run session (asynchronous runs): one for all cell types, in
+        # pass order (D13). Manual-edit warning after the outputs prompt, then
+        # the unsaved-work question.
+        session = None
+        if not block:
+            session = _new_live_session(
+                self, method="Cellpose-SAM", page_key="cellpose_sam",
+                interactive=interactive, live_preview=live_preview,
+                extra_callbacks=extra_callbacks,
+            )
+            plan = session.prepare(
+                plan, metadata=self.metadata_loader.metadata,
+                out_dir=Path(self.metadata_loader.output_dir), cell_types=cell_types,
+                run_params={"timepoint_range": timepoint_range, "resume": True},
+            )
+            if plan is None:
+                fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
+                return
+
+        stop = session.stop if session is not None else None
+        # Cell types with work, in run order: their place numbers the passes
+        # ("tcell (1/2)"), counted over the whole run, not per backend call.
+        work_cell_types = [ct for ct in cell_types if plan.for_cell_type(ct).any_work()]
+        events = (_PassNumbering(session.events, work_cell_types)
+                  if session is not None else None)
+        entered = threading.Event()
+        after_failure = {}
+
         self.log(f"Starting Cellpose-SAM ({model_name}) for: {', '.join(cell_types)}\u2026")
         log_bridge = ThreadSafeLogger(self.log)
 
+        def _save_finished_passes():
+            # After a failure the passes finished before it keep their paths (R-22).
+            from behav3d.core.metadata import resolve_metadata_csv_path
+
+            md = _with_finished_paths(self.metadata_loader.metadata, session.events)
+            csv_path = resolve_metadata_csv_path(self.metadata_loader)
+            if csv_path:
+                md.to_csv(csv_path, index=False)
+            return md
+
         def _do_run(progress_cb=None):
+            entered.set()
+            if session is not None:
+                progress_cb = session.wrap_progress(progress_cb)
             # Each run_cellpose_sam_and_sync_metadata() call reports its own
             # 0..total_ticks range for just that cell type, which would reset
             # the bar back to 0% every time the next cell type starts. Scale
@@ -4860,29 +5544,43 @@ class CellposeSAMWidget(QWidget):
                         pass
                 return _scaled
 
+            run_kwargs = {}
+            if session is not None:
+                run_kwargs = {"events": events, "stop": stop}
             results = []
-            for i, ct in enumerate(cell_types):
-                if not plan.for_cell_type(ct).any_work():
-                    log_bridge(f"Cellpose-SAM {ct}: already complete — skipping.")
-                    continue
-                results.append(run_cellpose_sam_and_sync_metadata(
-                    output_dir=self.metadata_loader.output_dir,
-                    metadata_loader=self.metadata_loader,
-                    label_name=ct,
-                    model_name=model_name,
-                    timepoint_range=timepoint_range,
-                    device=device,
-                    force_cpu=force_cpu,
-                    sam_params=params,
-                    size_filter=size_filters.get(ct),
-                    resume=True,
-                    n_threads=n_threads,
-                    cooldown_s=cooldown_s,
-                    plan=plan,
-                    progress_cb=_make_scaled_cb(i),
-                    log_callback=log_bridge,
-                ))
-            if progress_cb is not None:
+            try:
+                for i, ct in enumerate(cell_types):
+                    if stop is not None and stop.is_set():
+                        break  # Stop: the next cell types are not started
+                    if not plan.for_cell_type(ct).any_work():
+                        log_bridge(f"Cellpose-SAM {ct}: already complete — skipping.")
+                        continue
+                    results.append(run_cellpose_sam_and_sync_metadata(
+                        output_dir=self.metadata_loader.output_dir,
+                        metadata_loader=self.metadata_loader,
+                        label_name=ct,
+                        model_name=model_name,
+                        timepoint_range=timepoint_range,
+                        device=device,
+                        force_cpu=force_cpu,
+                        sam_params=params,
+                        size_filter=size_filters.get(ct),
+                        resume=True,
+                        n_threads=n_threads,
+                        cooldown_s=cooldown_s,
+                        plan=plan,
+                        progress_cb=_make_scaled_cb(i),
+                        log_callback=log_bridge,
+                        **run_kwargs,
+                    ))
+            except Exception:
+                if session is not None:
+                    try:
+                        after_failure["metadata"] = _save_finished_passes()
+                    except Exception as e:
+                        log_bridge(f"Warning: could not save the finished samples: {e}")
+                raise
+            if progress_cb is not None and not (stop is not None and stop.is_set()):
                 try:
                     progress_cb(1000, 1000, "Cellpose-SAM done")
                 except Exception:
@@ -4891,7 +5589,7 @@ class CellposeSAMWidget(QWidget):
             for _md, summary in results:
                 merged["processed"].extend(summary["processed"])
                 merged["skipped"].extend(summary["skipped"])
-            if not results:  # every cell type was already complete
+            if not results:  # every cell type was already complete (or stopped first)
                 return self.metadata_loader.metadata, merged
             return results[-1][0], merged
 
@@ -4919,22 +5617,47 @@ class CellposeSAMWidget(QWidget):
             return
 
         def _on_done(result):
+            outcome = _finish_live_session(self, session)
+            if outcome is RunOutcome.STOPPED:
+                # Finished passes are saved (each backend call wrote the CSV); the
+                # session logged the Stop and told the queue (``on_stopped``).
+                _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
+                return
             _report_summary(result[1])
             fire_extra_callback(extra_callbacks, "on_done", result)
 
         def _on_failed(err: str):
             self.log(f"\u274c Cellpose-SAM error: {err}")
+            _finish_live_session(self, session, err or "error")
+            if after_failure.get("metadata") is not None:
+                self.metadata_loader.metadata = after_failure["metadata"]
+                _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
             fire_extra_callback(extra_callbacks, "on_failed", err)
 
-        self._bg.run(
-            fn=_do_run,
-            desc=f"Cellpose-SAM \u2014 {', '.join(cell_types)}\u2026",
-            progress_row=self.tab_progress_row,
-            buttons=[self.btn_run],
-            viewer=self.viewer,
-            on_done=_on_done,
-            on_failed=_on_failed,
-        )
+        try:
+            session.start(self.btn_run)
+            self.live_session = session
+            self._bg.run(
+                fn=_do_run,
+                desc=f"Cellpose-SAM \u2014 {', '.join(cell_types)}\u2026",
+                progress_row=self.tab_progress_row,
+                buttons=[],  # Run -> Stop is managed by run_controls (D4)
+                viewer=self.viewer,
+                on_done=_on_done,
+                on_failed=_on_failed,
+            )
+        except Exception as e:
+            traceback.print_exc()
+            self.log(f"\u274c Cellpose-SAM error: {e}")
+            if self.live_session is session and not self._bg.is_running():
+                _finish_live_session(self, session, str(e) or "error")  # Stop -> Run again
+            fire_extra_callback(extra_callbacks, "on_failed", str(e))
+            return
+        if not (self._bg.is_running() or entered.is_set()):
+            # BackgroundOperation's own busy guard refused it: nothing runs.
+            _finish_live_session(self, session)
+            self.log("\u26a0\ufe0f Cellpose-SAM did not start: another job is running.")
+            fire_extra_callback(extra_callbacks, "on_failed", "busy")
 
 
 def cpsam_env_status_safe(config):
@@ -6024,7 +6747,6 @@ class APOCWidget(QWidget):
             "border-radius: 4px; padding: 6px; } "
             "QPushButton:hover { background: #218838; }"
         )
-        self.btn_run_segmentation.clicked.connect(lambda _: self._on_run_segmentation(interactive=True, block=False))
 
         # Add-to-queue button
         self.btn_queue_apoc_segment = QPushButton("+🛒")
@@ -6035,9 +6757,6 @@ class APOCWidget(QWidget):
             "border-radius: 4px; font-size: 11px; font-weight: bold; }"
             "QPushButton:hover { background: #ffc107; color: #1a1a2e; }"
         )
-
-        self.apply_panel.add_row(_panel_heading("All cell types"))
-        self.apply_panel.add_row(self.btn_run_segmentation, self.btn_queue_apoc_segment, main=True)
 
         # "▶ Run <CellType> Segmentation": the active training tab's cell type
         # only. Shown once the training widget (and so its tabs) exists.
@@ -6053,12 +6772,26 @@ class APOCWidget(QWidget):
             "still updates the whole family); the Dead tab runs only the death mask.\n"
             "Uses the strategy and parameters configured in that tab."
         )
+
+        # "Show live preview" under the timepoint rows; "Follow latest" under
+        # the last Run button. The cell-type Run is locked while a run goes.
+        rc = _make_run_controls(self, "apoc", self.btn_run_segmentation,
+                                other_run_buttons=(self._global_run_instance_btn,))
+        # The page's own Run slots are connected after the run controls: Qt calls
+        # slots in connection order, so a click on Stop is handled there first and
+        # the page's slot then sees the run as busy and returns.
+        self.btn_run_segmentation.clicked.connect(self._on_run_button_clicked)
         self._global_run_instance_btn.clicked.connect(self._on_global_run_instance)
+        self.apply_panel.add_row(rc.live_preview_box)
+        self.apply_panel.add_row(_panel_heading("All cell types"))
+        self.apply_panel.add_row(self.btn_run_segmentation, self.btn_queue_apoc_segment, main=True)
         for w in (self._current_ct_heading, self._global_run_instance_btn):
             w.setVisible(False)
             self.apply_panel.add_row(w)
+        _add_follow_row(self.apply_panel, rc)
         _bind_apply_summary(self.apply_panel, self.check_process_all,
-                            self.spin_t_start, self.spin_t_end, self.spin_workers)
+                            self.spin_t_start, self.spin_t_end, self.spin_workers,
+                            live_preview_box=rc.live_preview_box)
 
         layout.addStretch()
         scroll.setWidget(content)
@@ -7556,6 +8289,7 @@ class APOCWidget(QWidget):
             "t_start": self.spin_t_start.value(),
             "t_end": self.spin_t_end.value(),
             "apoc_classifier_mode": self._apoc_classifier_mode(),
+            "live_preview": self.run_controls.live_preview_enabled(),
         }
         # Collect per-cell-type params from training widget tabs
         if self._training_widget is not None:
@@ -7866,8 +8600,17 @@ class APOCWidget(QWidget):
         return incompatible
 
     # ── Global Run [CellType] button helpers ────────────────────
+    def _on_run_button_clicked(self, *_):
+        """"▶ Run APOC Batch Segmentation". During a run the button reads Stop:
+        ``run_controls`` (connected first) handles that click, so do nothing."""
+        if self.run_controls.is_busy():
+            return
+        self._on_run_segmentation(interactive=True, block=False)
+
     def _on_global_run_instance(self):
         """Run batch segmentation for the currently active cell type with overwrite prompt."""
+        if self.run_controls.is_busy():
+            return  # the button reads Stop: ``run_controls`` handled the click
         tw = self._training_widget
         if tw is None:
             return
@@ -7901,6 +8644,7 @@ class APOCWidget(QWidget):
                 return
             if not plan.any_work():
                 self.log(f"{run_name}: everything is already complete — nothing to do.")
+                _restore_complete_output_paths(self, run_cts, dead_mask=False)
                 return
 
         # Run segmentation for this cell type only.  Use the background
@@ -7915,6 +8659,9 @@ class APOCWidget(QWidget):
         btn = getattr(self, "_global_run_instance_btn", None)
         if tw is None or btn is None:
             return
+        rc = getattr(self, "run_controls", None)
+        if rc is not None and rc.stop_button is btn:
+            return  # it reads Stop; the label is refreshed when the run ends
         btn.setText(self._global_run_btn_text(tw._current_ct()))
 
     @staticmethod
@@ -8014,7 +8761,7 @@ class APOCWidget(QWidget):
     # ── Run batch segmentation ──────────────────────────────────
     def _on_run_segmentation(self, interactive=True, only_cell_types=None,
                              block=True, extra_callbacks=None, plan=None,
-                             overwrite_existing=False):
+                             overwrite_existing=False, live_preview=None):
         """Run APOC batch segmentation.
 
         ``overwrite_existing`` is a per-call value (the processing queue passes
@@ -8023,11 +8770,19 @@ class APOCWidget(QWidget):
 
         ``block=True`` (default) keeps the call synchronous so the
         processing queue and other internal callers see the original
-        behaviour.  ``block=False`` (GUI button) executes the work in a
-        background worker with an indeterminate busy spinner (the APOC
-        backend does not currently expose a per-sample progress hook).
-        ``extra_callbacks`` is the queue's chaining hook.
+        behaviour (no live preview, no Stop).  ``block=False`` (GUI button,
+        queue) runs the work in a background worker with a
+        :class:`~behav3d.napari._seg_live_run.LiveRunSession`: the manual-edit
+        warning and the unsaved-work question, the Run button (the cell-type
+        button for a cell-type-only run) turns into Stop, and the live preview
+        when ``live_preview`` is true (``None``: the "Show live preview" box).
+        ``extra_callbacks`` is the queue's chaining hook (``on_done``,
+        ``on_failed``, ``on_stopped``, ``on_message``).
+
+        Multicolor cleanup only touches the samples finished in this run, also
+        after a Stop or a failure (B4).
         """
+        session = None
         try:
             md = self.metadata_loader.metadata
             if md is None:
@@ -8035,7 +8790,8 @@ class APOCWidget(QWidget):
                 fire_extra_callback(extra_callbacks, "on_failed", "no metadata loaded")
                 return
 
-            if not block and self._bg.is_running():
+            rc = getattr(self, "run_controls", None)
+            if not block and (self._bg.is_running() or (rc is not None and rc.is_busy())):
                 self.log("\u26a0\ufe0f An APOC run is already in progress.")
                 fire_extra_callback(extra_callbacks, "on_failed", "already running")
                 return
@@ -8046,22 +8802,33 @@ class APOCWidget(QWidget):
             ):
                 return
 
+            import threading
+
+            from behav3d.core.live_run import RunLedger, RunOutcome
             from behav3d.preprocessing.segmentation.apoc_segment import run_apoc_segmentation
 
             output_dir = Path(self.metadata_loader.output_dir)
             strategy = self._current_global_strategy()
 
-            # ---- Overwrite check (batch only — per-cell-type uses its own
-            # prompt in ``_on_global_run_instance``) ----------------------
-            if plan is None and interactive and only_cell_types is None:
+            # ---- Overwrite check (interactive). The cell-type button asks in
+            # ``_on_global_run_instance`` and passes its plan (or ``None`` when
+            # nothing existed, and then this scan finds nothing to ask either).
+            if plan is None and interactive:
                 plan, cancelled = _prompt_segmentation_plan(
-                    self, md, output_dir, list(self.all_cell_types or []),
+                    self, md, output_dir,
+                    list(only_cell_types) if only_cell_types else list(self.all_cell_types or []),
                     title="Existing APOC Segmentations", name="APOC",
+                    include_dead=False if only_cell_types else None,
                 )
                 if cancelled:
                     fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                     return
                 if plan is not None and not plan.any_work():
+                    _restore_complete_output_paths(
+                        self,
+                        list(only_cell_types) if only_cell_types else list(self.all_cell_types or []),
+                        dead_mask=False if only_cell_types else None,
+                    )
                     fire_extra_callback(extra_callbacks, "on_done", None)
                     return
 
@@ -8103,6 +8870,24 @@ class APOCWidget(QWidget):
                 )
                 return
 
+            overwrite_val = bool(overwrite_existing)
+
+            # ---- Live run session (asynchronous runs): manual-edit warning
+            # (after the outputs prompt), then the unsaved-work question.
+            if not block:
+                session = _new_live_session(
+                    self, method="APOC", page_key="apoc", interactive=interactive,
+                    live_preview=live_preview, extra_callbacks=extra_callbacks,
+                )
+                plan = session.prepare(
+                    plan, metadata=md, out_dir=output_dir, cell_types=None,
+                    only_cell_types=only_cell_types,
+                    run_params={"timepoint_range": timepoint_range, "overwrite": overwrite_val},
+                )
+                if plan is None:
+                    fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
+                    return
+
             self.log(f"Starting APOC batch segmentation ({strategy})...")
 
             self._apply_apoc_gpu_selection(log_message=False)
@@ -8131,32 +8916,53 @@ class APOCWidget(QWidget):
                 strat_summary = ", ".join(f"{k}:{v[:4]}" for k, v in per_ct_strategies.items())
                 self.log(f"  Advanced strategies: {strat_summary}")
 
-            overwrite_val = bool(overwrite_existing)
             n_workers_val = self.spin_workers.value()
             gpu_device_val = self._selected_gpu_device_name()
 
-            def _do_apoc(progress_cb=None):
-                updated = run_apoc_segmentation(
-                    output_dir=str(output_dir),
-                    metadata=md,
-                    metadata_csv_path=metadata_csv,
-                    timepoint_range=timepoint_range,
-                    apoc_config=apoc_config,
-                    overwrite_existing=overwrite_val,
-                    plan=plan,
-                    n_workers=n_workers_val,
-                    gpu_device=gpu_device_val,
-                    apoc_strategy=strategy,
-                    per_ct_strategies=per_ct_strategies,
-                    only_cell_types=only_cell_types,
-                    classifier_mode=classifier_mode,
-                )
-                # Multicolor overlap cleanup and the metadata CSV write are file
-                # I/O over every sample: keep them on this (worker) thread.
+            # The run's events go to the session's ledger (a plain one for the
+            # synchronous path): it knows which samples finished (B4, R-22).
+            ledger = session.events if session is not None else RunLedger()
+            stop = session.stop if session is not None else None
+            entered = threading.Event()
+            after_failure = {}
+
+            def _finalize(updated):
+                # Multicolor overlap cleanup (samples finished in this run only)
+                # and the metadata CSV write are file I/O: keep them on the worker.
                 return _finalize_segmentation_metadata(
                     updated, output_dir, metadata_csv, self.log,
                     skip_unified=False, touched_cell_types=only_cell_types,
+                    samples=ledger.finished_samples(None),
                 )
+
+            def _do_apoc(progress_cb=None):
+                entered.set()
+                try:
+                    updated = run_apoc_segmentation(
+                        output_dir=str(output_dir),
+                        metadata=md,
+                        metadata_csv_path=metadata_csv,
+                        timepoint_range=timepoint_range,
+                        apoc_config=apoc_config,
+                        overwrite_existing=overwrite_val,
+                        plan=plan,
+                        n_workers=n_workers_val,
+                        gpu_device=gpu_device_val,
+                        apoc_strategy=strategy,
+                        per_ct_strategies=per_ct_strategies,
+                        only_cell_types=only_cell_types,
+                        classifier_mode=classifier_mode,
+                        events=ledger,
+                        stop=stop,
+                    )
+                except Exception:
+                    # The samples finished before the failure keep their results (R-22).
+                    try:
+                        after_failure["metadata"] = _finalize(_with_finished_paths(md, ledger))
+                    except Exception as e:
+                        self.log(f"Warning: could not save the finished samples: {e}")
+                    raise
+                return _finalize(updated)
 
             def _apply_apoc_result(updated_metadata):
                 if updated_metadata is not None:
@@ -8166,6 +8972,11 @@ class APOCWidget(QWidget):
                 if interactive:
                     self._prompt_visualize_after_apoc_segmentation()
 
+            def _apply_after_failure():
+                if after_failure.get("metadata") is not None:
+                    self.metadata_loader.metadata = after_failure["metadata"]
+                    _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
+
             if block:
                 try:
                     result = _do_apoc(progress_cb=None)
@@ -8174,16 +8985,36 @@ class APOCWidget(QWidget):
                 except Exception as e:
                     traceback.print_exc()
                     self.log(f"❌ Error during APOC segmentation: {e}")
+                    _apply_after_failure()
                     fire_extra_callback(extra_callbacks, "on_failed", str(e))
                 return
 
             def _on_done_async(result):
+                outcome = _finish_live_session(self, session)
+                self._update_global_run_btn_label(None)
+                if outcome is RunOutcome.STOPPED:
+                    # Finished samples are saved; the session logged the Stop and
+                    # told the queue (``on_stopped``). No finished dialog (R-15).
+                    if result is not None:
+                        self.metadata_loader.metadata = result
+                    _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
+                    return
                 _apply_apoc_result(result)
                 fire_extra_callback(extra_callbacks, "on_done", result)
 
             def _on_failed(err: str):
                 self.log(f"❌ Error during APOC segmentation: {err}")
+                _finish_live_session(self, session, err or "error")
+                self._update_global_run_btn_label(None)
+                _apply_after_failure()
                 fire_extra_callback(extra_callbacks, "on_failed", err)
+
+            # The button that started the run becomes Stop (D4, D10): the
+            # cell-type button for a cell-type-only run, else the batch button.
+            ct_btn = self._global_run_instance_btn
+            stop_btn = ct_btn if (only_cell_types and not ct_btn.isHidden()) else self.btn_run_segmentation
+            session.start(stop_btn)
+            self.live_session = session
 
             self._bg.run(
                 fn=_do_apoc,
@@ -8196,10 +9027,17 @@ class APOCWidget(QWidget):
                 inject_progress=False,
                 indeterminate=True,
             )
+            if not (self._bg.is_running() or entered.is_set()):
+                # BackgroundOperation's own busy guard refused it: nothing runs.
+                _finish_live_session(self, session)
+                self.log("\u26a0\ufe0f APOC segmentation did not start: another job is running.")
+                fire_extra_callback(extra_callbacks, "on_failed", "busy")
 
         except Exception as e:
             traceback.print_exc()
             self.log(f"❌ Error during APOC segmentation: {e}")
+            if session is not None and self.live_session is session and not self._bg.is_running():
+                _finish_live_session(self, session, str(e) or "error")  # Stop -> Run again
             fire_extra_callback(extra_callbacks, "on_failed", str(e))
 
 
@@ -8389,7 +9227,6 @@ class ConvPaintWidget(QWidget):
             "font-size: 12px; border-radius: 4px; padding: 6px 3px; } "  # fits beside "+🛒"
             "QPushButton:hover { background: #0069d9; }"
         )
-        self.btn_run_segmentation.clicked.connect(lambda _: self._on_run_segmentation(interactive=True, block=False))
 
         self.btn_queue_segment = QPushButton("+🛒")
         self.btn_queue_segment.setFixedSize(34, 28)
@@ -8400,9 +9237,16 @@ class ConvPaintWidget(QWidget):
             "QPushButton:hover { background: #ffc107; color: #1a1a2e; }"
         )
 
+        # "Show live preview" under the timepoint rows; "Follow latest" under Run.
+        rc = _make_run_controls(self, "convpaint", self.btn_run_segmentation)
+        # Connected after the run controls, which handle a click on Stop first.
+        self.btn_run_segmentation.clicked.connect(self._on_run_button_clicked)
+        self.apply_panel.add_row(rc.live_preview_box)
         self.apply_panel.add_row(self.btn_run_segmentation, self.btn_queue_segment, main=True)
+        _add_follow_row(self.apply_panel, rc)
         _bind_apply_summary(self.apply_panel, self.check_process_all,
-                            self.spin_t_start, self.spin_t_end, self.spin_workers)
+                            self.spin_t_start, self.spin_t_end, self.spin_workers,
+                            live_preview_box=rc.live_preview_box)
 
         layout.addStretch()
         scroll.setWidget(content)
@@ -9004,6 +9848,7 @@ class ConvPaintWidget(QWidget):
             "process_all": self.check_process_all.isChecked(),
             "t_start": self.spin_t_start.value(),
             "t_end": self.spin_t_end.value(),
+            "live_preview": self.run_controls.live_preview_enabled(),
         }
         if self._training_widget is not None:
             per_ct_params = {}
@@ -9064,19 +9909,29 @@ class ConvPaintWidget(QWidget):
             self.log(f"Warning: Could not save parameters: {e}")
 
     # ── Run batch segmentation ───────────────────────────────────
+    def _on_run_button_clicked(self, *_):
+        """"▶ Run ConvPaint Batch Segmentation". During a run the button reads
+        Stop: ``run_controls`` (connected first) handles that click."""
+        if self.run_controls.is_busy():
+            return
+        self._on_run_segmentation(interactive=True, block=False)
+
     def _on_run_segmentation(self, interactive=True, only_cell_types=None,
                              block=True, extra_callbacks=None, plan=None,
-                             overwrite_existing=False):
+                             overwrite_existing=False, live_preview=None):
         """Run ConvPaint batch segmentation.
 
         ``overwrite_existing`` is a per-call value (see the APOC counterpart).
 
         ``block=True`` (default) is synchronous so the processing queue
-        sees unchanged behaviour.  ``block=False`` (GUI button) routes
-        the work through :class:`BackgroundOperation` with an
-        indeterminate busy spinner (the ConvPaint backend does not
-        currently expose a per-sample progress hook).
-        ``extra_callbacks`` is the queue's chaining hook.
+        sees unchanged behaviour (no live preview, no Stop).  ``block=False``
+        (GUI button, queue) runs the work in a background worker with a
+        :class:`~behav3d.napari._seg_live_run.LiveRunSession` (manual-edit
+        warning, unsaved-work question, Run -> Stop, live preview when
+        ``live_preview`` is true; ``None``: the "Show live preview" box).
+        ``extra_callbacks`` is the queue's chaining hook (``on_done``,
+        ``on_failed``, ``on_stopped``, ``on_message``). ConvPaint runs no
+        multicolor cleanup (its unified model's masks are already exclusive).
         """
         if interactive and refuse_if_busy(
             self, "starting ConvPaint segmentation", bg=self._bg,
@@ -9084,6 +9939,7 @@ class ConvPaintWidget(QWidget):
         ):
             return
         self._ensure_torch_devices()
+        session = None
         try:
             md = self.metadata_loader.metadata
             if md is None:
@@ -9091,11 +9947,15 @@ class ConvPaintWidget(QWidget):
                 fire_extra_callback(extra_callbacks, "on_failed", "no metadata loaded")
                 return
 
-            if not block and self._bg.is_running():
+            rc = getattr(self, "run_controls", None)
+            if not block and (self._bg.is_running() or (rc is not None and rc.is_busy())):
                 self.log("⚠️ A ConvPaint run is already in progress.")
                 fire_extra_callback(extra_callbacks, "on_failed", "already running")
                 return
 
+            import threading
+
+            from behav3d.core.live_run import RunLedger, RunOutcome
             from behav3d.preprocessing.segmentation.convpaint_segment import (
                 run_convpaint_segmentation,
             )
@@ -9113,6 +9973,9 @@ class ConvPaintWidget(QWidget):
                     fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                     return
                 if plan is not None and not plan.any_work():
+                    _restore_complete_output_paths(
+                        self, list(self.all_cell_types or []), dead_mask=None,
+                    )
                     fire_extra_callback(extra_callbacks, "on_done", None)
                     return
 
@@ -9174,6 +10037,26 @@ class ConvPaintWidget(QWidget):
                     )
                 )
 
+            overwrite_val = bool(overwrite_existing)
+
+            # ---- Live run session (asynchronous runs): manual-edit warning
+            # (after the outputs prompt), then the unsaved-work question. Ending a
+            # ConvPaint labeling session there rebuilds the training widget: the
+            # settings above are already collected.
+            if not block:
+                session = _new_live_session(
+                    self, method="ConvPaint", page_key="convpaint", interactive=interactive,
+                    live_preview=live_preview, extra_callbacks=extra_callbacks,
+                )
+                plan = session.prepare(
+                    plan, metadata=md, out_dir=output_dir, cell_types=None,
+                    only_cell_types=only_cell_types,
+                    run_params={"timepoint_range": timepoint_range, "overwrite": overwrite_val},
+                )
+                if plan is None:
+                    fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
+                    return
+
             self.log(f"Starting ConvPaint batch segmentation ({strategy})...")
 
             metadata_csv = self.metadata_loader.behav3d_parameters.get("paths", {}).get(
@@ -9182,27 +10065,48 @@ class ConvPaintWidget(QWidget):
 
             convpaint_config["convpaint_device"] = self._selected_device()
 
-            overwrite_val = bool(overwrite_existing)
             n_workers_val = self.spin_workers.value()
 
-            def _do_convpaint(progress_cb=None):
-                updated = run_convpaint_segmentation(
-                    output_dir=str(output_dir),
-                    metadata=md,
-                    metadata_csv_path=metadata_csv,
-                    timepoint_range=timepoint_range,
-                    convpaint_config=convpaint_config,
-                    overwrite_existing=overwrite_val,
-                    plan=plan,
-                    n_workers=n_workers_val,
-                    convpaint_strategy=strategy,
-                    per_ct_convpaint_strategies=per_ct_convpaint_strategies,
-                    only_cell_types=only_cell_types,
-                )
+            # The run's events go to the session's ledger (a plain one for the
+            # synchronous path): it knows which samples finished (R-22).
+            ledger = session.events if session is not None else RunLedger()
+            stop = session.stop if session is not None else None
+            entered = threading.Event()
+            after_failure = {}
+
+            def _finalize(updated):
                 return _finalize_segmentation_metadata(
                     updated, output_dir, metadata_csv, self.log,
                     skip_unified=True, touched_cell_types=only_cell_types,
+                    samples=ledger.finished_samples(None),
                 )
+
+            def _do_convpaint(progress_cb=None):
+                entered.set()
+                try:
+                    updated = run_convpaint_segmentation(
+                        output_dir=str(output_dir),
+                        metadata=md,
+                        metadata_csv_path=metadata_csv,
+                        timepoint_range=timepoint_range,
+                        convpaint_config=convpaint_config,
+                        overwrite_existing=overwrite_val,
+                        plan=plan,
+                        n_workers=n_workers_val,
+                        convpaint_strategy=strategy,
+                        per_ct_convpaint_strategies=per_ct_convpaint_strategies,
+                        only_cell_types=only_cell_types,
+                        events=ledger,
+                        stop=stop,
+                    )
+                except Exception:
+                    # The samples finished before the failure keep their results (R-22).
+                    try:
+                        after_failure["metadata"] = _finalize(_with_finished_paths(md, ledger))
+                    except Exception as e:
+                        self.log(f"Warning: could not save the finished samples: {e}")
+                    raise
+                return _finalize(updated)
 
             def _apply_result(updated_metadata):
                 if updated_metadata is not None:
@@ -9212,6 +10116,11 @@ class ConvPaintWidget(QWidget):
                 if interactive:
                     self._prompt_visualize_after_segmentation()
 
+            def _apply_after_failure():
+                if after_failure.get("metadata") is not None:
+                    self.metadata_loader.metadata = after_failure["metadata"]
+                    _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
+
             if block:
                 try:
                     result = _do_convpaint(progress_cb=None)
@@ -9220,16 +10129,30 @@ class ConvPaintWidget(QWidget):
                 except Exception as e:
                     traceback.print_exc()
                     self.log(f"❌ Error during ConvPaint segmentation: {e}")
+                    _apply_after_failure()
                     fire_extra_callback(extra_callbacks, "on_failed", str(e))
                 return
 
             def _on_done_async(result):
+                outcome = _finish_live_session(self, session)
+                if outcome is RunOutcome.STOPPED:
+                    # Finished samples are saved; the session logged the Stop and
+                    # told the queue (``on_stopped``). No finished dialog (R-15).
+                    if result is not None:
+                        self.metadata_loader.metadata = result
+                    _notify_metadata_refresh(self.metadata_loader, self.log, "segmentation")
+                    return
                 _apply_result(result)
                 fire_extra_callback(extra_callbacks, "on_done", result)
 
             def _on_failed(err: str):
                 self.log(f"❌ Error during ConvPaint segmentation: {err}")
+                _finish_live_session(self, session, err or "error")
+                _apply_after_failure()
                 fire_extra_callback(extra_callbacks, "on_failed", err)
+
+            session.start(self.btn_run_segmentation)
+            self.live_session = session
 
             self._bg.run(
                 fn=_do_convpaint,
@@ -9242,8 +10165,15 @@ class ConvPaintWidget(QWidget):
                 inject_progress=False,
                 indeterminate=True,
             )
+            if not (self._bg.is_running() or entered.is_set()):
+                # BackgroundOperation's own busy guard refused it: nothing runs.
+                _finish_live_session(self, session)
+                self.log("⚠️ ConvPaint segmentation did not start: another job is running.")
+                fire_extra_callback(extra_callbacks, "on_failed", "busy")
 
         except Exception as e:
             traceback.print_exc()
             self.log(f"❌ Error during ConvPaint segmentation: {e}")
+            if session is not None and self.live_session is session and not self._bg.is_running():
+                _finish_live_session(self, session, str(e) or "error")  # Stop -> Run again
             fire_extra_callback(extra_callbacks, "on_failed", str(e))

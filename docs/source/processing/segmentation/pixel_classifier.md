@@ -83,6 +83,11 @@ The **Apply** panel at the bottom of the page is always visible and starts folde
 - **Process ALL timepoints** (ON) with **Workers:** on the same line. **Workers:** is the number of CPU workers used for the batch, at most one less than your CPU core count (the shared [Workers](../../plugin_essentials/running_steps.md#workers) setting, half of your CPU cores on a fresh project).
 - **From t:** / **to t:** (`0` / `0`), shown when the box is unticked.
 - **Run Batch Segmentation**, next to **+🛒**. These stay visible when the panel is folded. Existing results trigger the **Overwrite All / Skip Existing / Customize… / Cancel** prompt.
+- **Show live preview**, below the timepoint range.
+
+**Live preview.** With **Show live preview** ticked (default, below the timepoint range) the viewer shows each finished timepoint while the run goes, with a **Follow latest** checkbox under the run button; the run button turns into **⏹  Stop after this timepoint**. Finished timepoints are kept; run again with **Skip & Resume** to continue. Details: [Live preview and Stop](./index.md#live-preview-and-stop). Before the run replaces segments behind an edited tracked zarr you get the [manual-edit warning](./index.md#manual-edit-warning).
+
+The Pixel Classifier finishes timepoints out of order across its workers, so the preview shows the unbroken run of finished timepoints from the start of the range.
 
 ## Tuning the parameters
 

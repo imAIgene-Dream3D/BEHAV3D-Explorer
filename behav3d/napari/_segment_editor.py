@@ -316,6 +316,8 @@ class TrackedSegmentEditor(QWidget):
         self._edit_thread: Optional[QThread] = None
         self._edit_worker: Optional[_EditWorker] = None
         self._pending_on_success = None  # optional callback(op) after _commit_op
+        # Record-failure line of a "Save and close" (read by the Visualization tab).
+        self.exit_record_note: Optional[str] = None
         self._pending_preview_tool: Optional[str] = None
         # Preview state — frames placed here are shown in the napari layer
         # without touching the EditBuffer or the undo stack.  Cleared before
@@ -2349,6 +2351,7 @@ class TrackedSegmentEditor(QWidget):
             f"💾 Saved {n} frame(s) → {self._zarr_path.name}"
             + (f"; rewrote CSV {csv_path.name}" if csv_path else "")
         )
+        self._log_record_error()
         # After saving, _dirty is cleared and buffer._darr is reloaded from the
         # freshly-written zarr.  We need to:
         #   1. Give the new dask array a unique token so napari / dask cannot
@@ -2388,6 +2391,21 @@ class TrackedSegmentEditor(QWidget):
             except Exception:
                 traceback.print_exc()
         self._refresh_buttons()
+
+    def _log_record_error(self) -> Optional[str]:
+        """Log that the last save's edit record could not be written (spec R-27).
+
+        Returns the logged line, or None when the record was written.
+        """
+        reason = getattr(self.buffer, "last_record_error", None)
+        if not reason:
+            return None
+        line = (
+            "⚠ Edits saved, but the edit record could not be written: the "
+            f"overwrite warning will not know about these edits ({reason})"
+        )
+        self._log_msg(line)
+        return line
 
     def _on_discard(self) -> None:
         self._clear_preview()
@@ -2459,6 +2477,8 @@ class TrackedSegmentEditor(QWidget):
                 traceback.print_exc()
                 QMessageBox.critical(self, "Save failed", str(exc))
                 return False
+            # Kept for the Visualization tab, whose log outlives this widget.
+            self.exit_record_note = self._log_record_error()
         else:
             self.buffer.discard()
         self._cleanup()

@@ -56,6 +56,8 @@ class ItemStatus(Enum):
     DONE = "done"
     FAILED = "error"
     SKIPPED = "skipped"
+    # Stopped by the user part-way: outputs are partial; re-queued on the next run.
+    STOPPED = "stopped"
 
 
 @dataclass(eq=False)
@@ -192,6 +194,7 @@ def step_io(step_id: str, params: Mapping, cell_types: Sequence[str]) -> StepIO:
     raise ValueError(f"Unknown queue step: {step_id}")
 
 
+# STOPPED is left out on purpose: a stopped step's outputs are partial.
 _USABLE = (ItemStatus.PENDING, ItemStatus.RUNNING, ItemStatus.DONE)
 
 

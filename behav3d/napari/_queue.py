@@ -9,8 +9,9 @@ that starts each step in ``_queue_runners``.
 """
 import sys
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from qtpy.QtCore import Qt, QTimer, Signal, Slot
 from qtpy.QtWidgets import (
@@ -28,6 +29,7 @@ from behav3d.napari import _queue_steps
 from behav3d.napari._background_runner import (
     ProgressBarRow,
     queue_dispatch,
+    redispatch_to_gui_thread,
     set_queue_active,
     warn_if_busy,
 )
@@ -35,6 +37,7 @@ from behav3d.napari._queue_live import QueueLiveMixin
 from behav3d.napari._queue_existing import PLANNED_STEP_TYPES, QueueExistingDataMixin
 from behav3d.napari._queue_rows import QueueStepRow
 from behav3d.napari._queue_runners import QueueRunnersMixin
+from behav3d.napari._run_dialogs import ask_manual_edits
 from behav3d.napari._queue_steps import (
     PER_CELL_TYPE_SEGMENT_STEPS, POPULATION_STEPS, QueueStep, StepStatus, StepType,
 )
@@ -56,7 +59,14 @@ _INPUTS = {
     ),
 }
 
-_WAITING = (StepStatus.PENDING, StepStatus.FAILED, StepStatus.SKIPPED)
+#: Steps that "Run Queue" runs (again). A stopped step resumes on the next run.
+_WAITING = (StepStatus.PENDING, StepStatus.FAILED, StepStatus.SKIPPED, StepStatus.STOPPED)
+#: Steps that "Clear finished" keeps (``QueueEngine.clear_finished``).
+_UNFINISHED = (StepStatus.PENDING, StepStatus.RUNNING, StepStatus.STOPPED)
+
+#: Row texts of a step that leaves edited samples alone (spec D23, R-30).
+_SKIPPED_EDITS = "skipped: manual edits"
+_SKIPPED_LATE = "skipped: edited after Run Queue"
 
 
 class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersMixin, QWidget):
@@ -103,6 +113,16 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
         self._skip_existing, self._step_plans = False, {}
         self._skip_by_id, self._run_ids = {}, set()
         self._queue_flag = False
+        #: Row messages a run sent for a step (``on_message``), by step id.
+        self._row_messages: Dict[int, List[str]] = {}
+        #: The manual-edit warning of the last "Run Queue" (D23): when its edits were
+        #: read, the units each step was allowed to overwrite (by step id; a step
+        #: that is not here was added later) and the open editor's unsaved units among them.
+        self._edits_t0: Optional[datetime] = None
+        self._edits_confirmed: Dict[int, set] = {}
+        self._edits_unsaved: set = set()
+        #: The plans the user chose in the existing-outputs prompt, before the cascade.
+        self._plans_before_cascade: dict = {}
         self._init_ui()
         self._init_live()
         self._assert_seg_method_alignment()
@@ -579,7 +599,7 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
         self.btn_clear.setEnabled(not running)
         self.preset_combo.setEnabled(not running)
         self.btn_clear_finished.setEnabled(
-            not running and any(s.status != StepStatus.PENDING for s in self._steps)
+            not running and any(s.status not in _UNFINISHED for s in self._steps)
         )
 
     # ── Presets ────────────────────────────────────────────────────────
@@ -738,6 +758,8 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
                 else:
                     actions[it.key] = visible_plan.action(it.sample, it.cell_type)
             plans[idx] = RunPlan.custom(items, actions)
+        # Kept so "Skip edited samples" can cascade again from the user's choice (D23).
+        self._plans_before_cascade = dict(plans)
 
         order = sorted(plans)
         members = self.tracking_tab.plan_members() if self.tracking_tab is not None else {}
@@ -782,11 +804,19 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
         print("=" * 60, file=sys.stderr)
 
         self.engine.start()
+        # Starting cleared the old text of the re-queued steps; show this run's again.
+        for step in self._steps:
+            if step.status is StepStatus.PENDING and self._row_messages.get(step.id):
+                self._show_row_messages(step)
 
     def _prepare_run(self) -> bool:
-        """Check the waiting steps and ask about existing data."""
+        """Check the waiting steps, ask about existing data, then about manual edits."""
+        from behav3d.core.run_plan import RunPlan
+
         self._skip_existing, self._step_plans = False, {}
         self._skip_by_id, self._run_ids = {}, set()
+        self._row_messages = {}
+        self._drop_finished_manual_rows()
         indices = [i for i, s in enumerate(self._steps) if s.status in _WAITING]
         if not indices:
             return False
@@ -812,13 +842,185 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
 
         step_items = self._collect_step_items(set(indices))
         coarse = self._check_existing_data(exclude_types=PLANNED_STEP_TYPES, steps=waiting)
+        self._plans_before_cascade = {}
         planned = self._build_step_plans(step_items, coarse)
         if planned is None:
             return False
         self._skip_existing, plans = planned
+        chosen = dict(self._plans_before_cascade or plans)
+        # Every planned step gets a plan, so a manual-edit exclusion always has
+        # somewhere to go (B26). Without one, nothing existed yet: everything runs.
+        for idx, items in step_items.items():
+            if idx not in plans:
+                plans[idx] = chosen[idx] = RunPlan.custom(items, {})
+        plans = self._confirm_queue_edits(indices, plans, chosen)
+        if plans is None:
+            return False
         self._step_plans = {self._steps[i].id: plan for i, plan in plans.items()}
         self._run_ids = {s.id for s in waiting}
         return True
+
+    def _drop_finished_manual_rows(self) -> None:
+        """A job started by hand can't be started by the queue: drop its old row.
+
+        Its row only stood for the job while the queue waited behind it; once
+        that job has ended (also when it was stopped or failed) there is
+        nothing left for the queue to run in its place.
+        """
+        old = [s.id for s in self._steps
+               if s.step_type == StepType.EXTERNAL and s.status is not StepStatus.RUNNING]
+        if old:
+            self.engine.remove(old)
+
+    # ── Manual edits (spec D23, R-30) ──────────────────────────────────
+    #
+    # "Run Queue" asks once, after the existing-outputs prompt, about every edited
+    # tracked file a waiting step would replace or make stale. Each step checks
+    # again when it starts: edits saved after that question, and the edits a step
+    # added later would touch, are skipped without asking.
+
+    def _visualization_tab(self):
+        """The Visualization tab of the main widget that holds the queue (or None)."""
+        for start in (self, self.segmentation_tab):
+            p = start
+            while p is not None:
+                viz = getattr(p, "visualization_tab", None)
+                if viz is not None:
+                    return viz
+                parent = getattr(p, "parent", None)
+                if not callable(parent):  # not a widget (a stand-in object)
+                    break
+                try:
+                    p = parent()
+                except (RuntimeError, TypeError):  # already deleted
+                    break
+        return None
+
+    def _editor_unsaved_unit(self):
+        """``(sample, cell_type, tracked_path)`` of the open Segment editor's unsaved work (B10)."""
+        get = getattr(self._visualization_tab(), "editor_unsaved_unit", None)
+        if not callable(get):
+            return None
+        try:
+            return get()
+        except Exception:
+            traceback.print_exc()
+            return None
+
+    def _confirm_queue_edits(self, indices, plans: dict, chosen: dict):
+        """The manual-edit warning of "Run Queue" (D23); the plans to run, or ``None`` (Cancel).
+
+        One dialog lists every edited (sample, cell type) the waiting steps
+        (``indices``) touch once, with the names of those steps. "Skip edited
+        samples" excludes them in every step and runs the cascade again from the
+        user's choice in the existing-outputs prompt (``chosen``); "Overwrite
+        anyway" keeps ``plans``.
+        """
+        from behav3d.core.manual_edits import apply_skip, describe_units, queue_units
+        from behav3d.core.run_plan import RunPlan, cascade_plans
+
+        # Edits saved from now on are "after Run Queue" (records are read below).
+        self._edits_t0 = datetime.now(timezone.utc)
+        self._edits_confirmed = {self._steps[i].id: set() for i in indices}
+        self._edits_unsaved = set()
+        unsaved = self._editor_unsaved_unit()
+        listed = {}  # step index -> its edited units
+        for idx in indices:
+            step = self._steps[idx]
+            if not _queue_steps.touches_edits(step):
+                continue
+            try:
+                units = _queue_steps.edit_units(
+                    self, step, plans.get(idx), overwrite=not self._skip_existing, unsaved=unsaved)
+            except Exception:
+                traceback.print_exc()  # not confirmed: the step skips its edits when it starts
+                continue
+            if units:
+                listed[idx] = units
+        if not listed:
+            return plans
+
+        units = queue_units([(_queue_steps.edit_step_name(self._steps[i]), u)
+                             for i, u in listed.items()])
+        answer = ask_manual_edits(self, "queue", units)
+        names = describe_units(units)
+        if answer == "overwrite":
+            print(f"⚠ Overwriting manual edits: {names}", file=sys.stderr)
+            for idx, step_units in listed.items():
+                self._edits_confirmed[self._steps[idx].id] = {u.key for u in step_units}
+            self._edits_unsaved = {u.key for u in units if u.unsaved}
+            return plans
+        if answer != "skip":
+            print("Queue not started: cancelled at the manual-edit warning.", file=sys.stderr)
+            return None
+
+        print(f"Skipping edited samples (manual edits): {names}", file=sys.stderr)
+        skipped = dict(chosen)
+        for idx in listed:
+            skipped.setdefault(idx, RunPlan.custom([], {}))  # a step that has no item list
+        for idx in sorted(skipped):
+            step = self._steps[idx]
+            if not _queue_steps.touches_edits(step):
+                continue
+            before = skipped[idx]
+            skipped[idx] = apply_skip(before, units, _queue_steps.edit_method(step))
+            newly = [it for it in before.items
+                     if skipped[idx].is_excluded(it.key) and not before.is_excluded(it.key)]
+            if idx in listed or newly:
+                self.add_row_message(step.id, _SKIPPED_EDITS)
+        order = sorted(skipped)
+        tracking = self.tracking_tab
+        members = getattr(tracking, "plan_members", dict)() if tracking is not None else {}
+        cascaded, notes = cascade_plans([skipped[i] for i in order], members)
+        for note in notes:
+            print(f"  ↻ {note}", file=sys.stderr)
+        return dict(zip(order, cascaded))
+
+    def _plan_at_start(self, step: QueueStep):
+        """The plan *step* starts with: one for every planned step (B26), with the
+        edited units it may not touch any more excluded (D23)."""
+        from behav3d.core.manual_edits import apply_skip, describe_units
+        from behav3d.core.run_plan import RunPlan
+
+        plan = self._step_plans.get(step.id)
+        if plan is None and step.step_type in PLANNED_STEP_TYPES:
+            items = self._plan_items(step)
+            if items is not None:
+                plan = RunPlan.custom(items, {})
+        if _queue_steps.touches_edits(step):
+            late = self._edits_not_confirmed(step, plan)
+            if late:
+                plan = apply_skip(plan if plan is not None else RunPlan.custom([], {}), late,
+                                  _queue_steps.edit_method(step))
+                print(f"⚠ {step.display_label}: skipping samples edited after Run Queue: "
+                      f"{describe_units(late)}", file=sys.stderr)
+                self.add_row_message(step.id, _SKIPPED_LATE)
+        if plan is not None:
+            self._step_plans[step.id] = plan
+        return plan
+
+    def _edits_not_confirmed(self, step: QueueStep, plan) -> list:
+        """Edited units *step* would touch that "Run Queue" did not let it overwrite.
+
+        Those are units saved after the warning, unsaved editor edits not listed
+        in it, and every edited unit of a step added later (or one the warning
+        did not list for this step).
+        """
+        from behav3d.core.manual_edits import edited_after
+
+        skip = self._skip_by_id.get(step.id, self._skip_existing)
+        units = _queue_steps.edit_units(
+            self, step, plan, overwrite=not skip, unsaved=self._editor_unsaved_unit())
+        confirmed = self._edits_confirmed.get(step.id, set())
+        late = []
+        for unit in units:
+            if unit.key not in confirmed:
+                late.append(unit)
+            elif unit.unsaved and unit.key not in self._edits_unsaved:
+                late.append(unit)
+            elif self._edits_t0 is not None and edited_after(unit, self._edits_t0):
+                late.append(unit)
+        return late
 
     def _show_progress(self, text: str) -> None:
         self.toggle_progress.setVisible(True)
@@ -849,12 +1051,18 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
         callbacks = {
             "on_done": lambda result=None, i=step.id: self._on_step_done(i, result),
             "on_failed": lambda error="", i=step.id: self._on_step_failed(i, error),
+            # A page Stop ends the step part-way and stops the whole queue (D10).
+            "on_stopped": lambda message="", i=step.id: self._on_step_stopped(i, message),
+            # Text for the step's row, e.g. "no live preview: unsaved work" (R-4).
+            "on_message": lambda text="", i=step.id: self.add_row_message(i, text),
         }
         try:
+            plan = self._plan_at_start(step)  # may skip edited units (D23, B26)
+            self._show_row_messages(step)  # the engine cleared the message at the start
             with queue_dispatch():
                 widget = _queue_steps.launch(
                     self, step,
-                    plan=self._step_plans.get(step.id),
+                    plan=plan,
                     skip_existing=self._skip_by_id.get(step.id, self._skip_existing),
                     callbacks=callbacks,
                 )
@@ -872,10 +1080,57 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
         self.engine.complete(
             step_id, "Nothing to analyse (see the log)." if nothing_done else None,
         )
+        if step.status is StepStatus.DONE:
+            self._show_row_messages(step)  # completing clears the message
 
     def _on_step_failed(self, step_id: int, error: str) -> None:
         print(f"❌ Queue step failed: {error}", file=sys.stderr)
         self.engine.fail(step_id, error)
+
+    def _on_step_stopped(self, step_id: int, message: str = "") -> None:
+        """The step's page was stopped: the step is STOPPED and the queue stops.
+
+        The steps after it stay waiting; the next "Run Queue" runs the stopped
+        step again (the existing-outputs prompt offers Skip & Resume).
+        """
+        if redispatch_to_gui_thread(self._on_step_stopped, step_id, message):
+            return
+        step = self.engine.get(step_id)
+        if step is None or self.engine.current is not step:
+            return  # late or repeated report
+        print("⏹ Queue step stopped; the queue stops after it.", file=sys.stderr)
+        self._stopped_by_user = True  # additions then wait for Run Queue
+        self.engine.stop_item(step_id, message or "Stopped.")
+        if step.status is StepStatus.STOPPED:
+            self._show_row_messages(step, step.message)
+
+    def add_row_message(self, step_id: int, text: str) -> None:
+        """Show *text* in the row of step *step_id* (its tooltip), once.
+
+        Kept for the rest of this queue run, also after the step finishes.
+        """
+        if redispatch_to_gui_thread(self.add_row_message, step_id, text):
+            return
+        text = str(text or "").strip()
+        step = self.engine.get(step_id)
+        if not text or step is None:
+            return
+        messages = self._row_messages.setdefault(step_id, [])
+        if text not in messages:
+            messages.append(text)
+        self._show_row_messages(step)
+
+    def _show_row_messages(self, step: QueueStep, outcome: str = "") -> None:
+        lines = list(self._row_messages.get(step.id, ()))
+        if outcome and outcome not in lines:
+            lines.append(outcome)
+        message = "\n".join(lines)
+        if step.message == message:
+            return
+        step.message = message
+        for row in self._step_rows:
+            if row.step is step:
+                row.refresh()
 
     def _connect_active_progress(self, widget) -> None:
         """Subscribe to the running widget's progress signal (if any)."""
@@ -928,6 +1183,8 @@ class ProcessingQueuePanel(QueueLiveMixin, QueueExistingDataMixin, QueueRunnersM
         print(f"\n{'=' * 60}\n  🛒 Queue finished\n{'=' * 60}\n", file=sys.stderr)
         self.queue_finished.emit()
 
+        # A stopped step is not listed: the user stopped it, and it runs again
+        # on the next "Run Queue".
         problems = [
             f"  • {s.display_label}: {s.message}"
             for s in self._steps

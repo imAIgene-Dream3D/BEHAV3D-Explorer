@@ -260,6 +260,8 @@ The **Apply** panel at the bottom of the page is always visible and starts folde
 
 Folded, the panel shows only **▶ Run APOC Batch Segmentation** and **+🛒**, with the timepoints and workers in its title line.
 
+**Live preview.** With **Show live preview** ticked (default, below the timepoint range; the title line then ends *· preview*) the viewer shows each finished timepoint while the run goes, with a **Follow latest** checkbox under the run button; the run button that started the run turns into **⏹  Stop after this timepoint**. Finished timepoints are kept; run again with **Skip & Resume** to continue. Details: [Live preview and Stop](./index.md#live-preview-and-stop). Before the run replaces segments behind an edited tracked zarr you get the [manual-edit warning](./index.md#manual-edit-warning).
+
 **Segmenting a single cell type.** **▶ Run <Cell type> Segmentation** runs the full batch — all samples — for the **active tab only**. It uses the same timepoint range and **Workers:** setting as **▶ Run APOC Batch Segmentation**, and asks about existing results for that cell type. In shared mode it follows the classifier tabs: on the **Shared classifier** tab it reads **▶ Run All Cell Types Segmentation** and segments every cell type; the **Instance segmentation per cell type** tabs do not change it.
 
 - Only that cell type's classifier is used, and only its `…_segments.zarr` / `…_mask.zarr` are written. Other cell types' outputs are not touched.

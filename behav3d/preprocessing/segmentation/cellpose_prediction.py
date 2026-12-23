@@ -58,6 +58,17 @@ def _label_to_channel_from_stored_map(stored: dict | None) -> dict[str, int]:
         out[str(label)] = int(ch_idx)
     return out
 
+
+def _plan_excludes(plan, sample_name, label_name) -> bool:
+    """True when the user excluded (sample, cell type) from the run (``RunPlan.excluding``)."""
+    is_excluded = getattr(plan, "is_excluded", None)
+    if is_excluded is None:
+        return False
+    try:
+        return bool(is_excluded((str(sample_name), str(label_name))))
+    except Exception:
+        return False
+
 # ``cellpose`` (and ``torch``) take ~5 s to import, so they are loaded inside
 # ``run_cellpose_prediction``. The napari GUI imports this module on every
 # metadata load for ``_label_to_channel_from_stored_map``.
@@ -275,7 +286,9 @@ def run_cellpose_segmentation(
     """Batch run Cellpose segmentation for all samples in *metadata*.
 
     ``plan`` (a ``RunPlan`` keyed by ``(sample_name, label_name)``) decides per
-    sample: ``SKIP`` keeps the existing segments, anything else re-segments.
+    sample: ``SKIP`` keeps the existing segments, anything else re-segments. A
+    sample the user excluded (``RunPlan.excluding``, "Skip edited samples") is
+    skipped even when its segments are missing.
     Without a plan every sample is re-segmented, as before.
 
     The function mirrors the API of ``run_pixel_classifier_segmentation`` so it
@@ -393,11 +406,18 @@ def run_cellpose_segmentation(
 
         masks_outpath = cellpose_dir / f"{sample_name}_{label_name}_segments.zarr"
 
-        if plan is not None and masks_outpath.exists() and (
+        # An explicit user exclusion ("Skip edited samples" in the manual-edit
+        # warning) is skipped even when its segments are missing (B25): running it
+        # would rewrite segments an edited tracked zarr was made from.
+        excluded = plan is not None and _plan_excludes(plan, sample_name, label_name)
+        if plan is not None and (masks_outpath.exists() or excluded) and (
             resolve_action(plan, True, sample_name, label_name) is Action.SKIP
         ):
-            print(f"  [SKIP] Segments already exist for {sample_name}: {masks_outpath}")
-            metadata.at[idx, path_col] = str(masks_outpath)
+            if masks_outpath.exists():
+                print(f"  [SKIP] Segments already exist for {sample_name}: {masks_outpath}")
+                metadata.at[idx, path_col] = str(masks_outpath)
+            else:
+                print(f"  [SKIP] {sample_name}: skipped by the user (manual edits)")
             summary["skipped"].append(sample_name)
             continue
 

@@ -9,6 +9,9 @@ The buffer wraps a zarr-backed dask array (the on-disk
   zarr (via :func:`behav3d.io.formats.zarr.write_zarr_parallel`) and
   regenerates the matching tracks CSV via
   :func:`behav3d.preprocessing.tracking.convert_tracked_image_to_csv`.
+* After the frames are on disk, adds the save to the zarr's edit record
+  (:func:`behav3d.core.manual_edits.record_save`), so later runs can warn
+  before they replace the edits.
 
 .. note::
     Undo/redo has been intentionally removed to minimise RAM usage.
@@ -27,6 +30,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import dask.array as da
 import numpy as np
 
+from behav3d.core.manual_edits import record_save
 from behav3d.io.formats.zarr import load_zarr, write_zarr_parallel
 from behav3d.preprocessing.tracking import convert_tracked_image_to_csv
 from behav3d.editing.tracked_segments import OpResult
@@ -94,6 +98,10 @@ class EditBuffer:
         # lazily by get_lifetime() or eagerly by build_lifetime_index();
         # invalidated for affected labels whenever frames change.
         self._lifetime_cache: Dict[int, Tuple[int, int]] = {}
+
+        # Why the edit record of the last save could not be written, or None
+        # when it was written (set by save()).
+        self.last_record_error: Optional[str] = None
 
     # ------------------------------------------------------------------
     # Listener / observer API
@@ -301,10 +309,18 @@ class EditBuffer:
         """Persist dirty frames to the original zarr and, optionally,
         rewrite the tracks CSV.
 
+        After the frames are on disk the save is added to the zarr's edit
+        record (frames edited, cumulative; number of saves; save time). If the
+        record cannot be written the frames stay saved and
+        :attr:`last_record_error` holds the reason; otherwise it is ``None``.
+
         Returns a tuple ``(n_frames_written, csv_path_or_None)``.
         """
         if not self._dirty:
             return 0, None
+        self.last_record_error = None
+        # Captured before the dirty set is cleared: the record lists these.
+        saved_frames = sorted(int(t) for t in self._dirty)
 
         # Open the zarr array ONCE so all per-frame writes share the same
         # store handle.  Closing the store at the end flushes any internal
@@ -339,6 +355,14 @@ class EditBuffer:
         self._max_label = None
         self._lifetime_cache.clear()
         self._darr = load_zarr(self.zarr_path)
+
+        # The frames are on disk, so the edits exist: record them before the
+        # CSV is regenerated (a CSV failure must not leave them unrecorded).
+        # A record failure never undoes or hides the saved frames.
+        try:
+            record_save(self.zarr_path, saved_frames)
+        except Exception as exc:  # noqa: BLE001  (RecordNotWritable or anything else)
+            self.last_record_error = str(exc) or type(exc).__name__
 
         out_csv: Optional[Path] = None
         if regenerate_csv and self.csv_path is not None:
