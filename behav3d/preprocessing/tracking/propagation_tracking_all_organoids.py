@@ -16,6 +16,7 @@ from behav3d.core.run_plan import (
 )
 from behav3d.io.images import append_to_zarr, load_image
 from behav3d.preprocessing.tracking import convert_tracked_image_to_csv
+from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
 from behav3d.preprocessing.tracking.propagation_tracking import (
     _ensure_metadata_output_columns,
     _resolve_tracking_output_columns,
@@ -33,16 +34,21 @@ def _remove_output(path):
         path.unlink()
 
 
-def _resolve_organoid_segments(sample, organoid_types):
+def _resolve_organoid_segments(sample, organoid_types, plan=None):
+    """Segmentation path of every organoid type of the joint run for one sample.
+
+    Raises MissingSegmentationError when a type has none (the group is tracked together,
+    so every type is needed).  Returns ``{}`` when the plan skips the sample.
+    """
     paths = {}
     for organoid_type in organoid_types:
-        col_name = f"or_{organoid_type}_segments_image_path"
-        segments_path = sample.get(col_name)
-        if pd.isna(segments_path) or segments_path is None:
-            print(f"Warning: No segmentation data found for {sample['sample_name']}, {organoid_type}. Skipping this organoid type.")
-            continue
+        col, value = resolve_segments(
+            sample, organoid_type, plan=plan, plan_cell_type=ALL_ORGANOIDS
+        )
+        if col is None:  # the plan skips this sample: nothing to track
+            return {}
 
-        segments_path = Path(segments_path)
+        segments_path = Path(value)
         if not segments_path.exists():
             print(f"Warning: Segmentation file not found: {segments_path}. Skipping {organoid_type}.")
             continue
@@ -204,9 +210,9 @@ def run_propagation_tracking_all_organoids(
                 pass
         print(f"Tracking sample with all organoids: {sample_name}")
 
-        segments_paths = _resolve_organoid_segments(sample, organoid_types)
+        segments_paths = _resolve_organoid_segments(sample, organoid_types, plan=plan)
         if not segments_paths:
-            print(f"Warning: No organoid segmentations available for {sample_name}. Skipping sample.")
+            print(f"Skipping {sample_name}: no organoid segmentation to track (skipped by the plan, or the files are missing).")
             continue
 
         if plan is not None and plan.is_excluded(sample_name, ALL_ORGANOIDS):

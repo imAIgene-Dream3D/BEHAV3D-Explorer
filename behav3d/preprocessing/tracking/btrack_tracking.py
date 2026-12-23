@@ -12,6 +12,7 @@ import btrack.io
 
 from behav3d.io.images import _ensure_zarr, load_image, get_filepath_stem
 from behav3d.preprocessing.tracking import convert_segments_to_tracks, prepare_tracking_sample
+from behav3d.preprocessing.tracking.segments_lookup import find_segments, resolve_segments
 from behav3d.preprocessing.tracking.btrack_config import (  # noqa: F401  (re-exported)
     DEFAULT_PRESET,
     PRESET_MAP as _PRESET_MAP,
@@ -311,11 +312,8 @@ def _extract_btrack_objects_dataframe(
 
 def _segments_column(sample, cell_type):
     """Name of the metadata column holding this cell type's segmentation path."""
-    for prefix in ["or", "im", "ot"]:
-        col_name = f"{prefix}_{cell_type}_segments_image_path"
-        if col_name in sample.index and pd.notna(sample[col_name]):
-            return col_name
-    return f"{cell_type}_segments_image_path"
+    found = find_segments(sample, cell_type)
+    return found[0] if found else f"{cell_type}_segments_image_path"
 
 
 def estimate_motion_crowding(metadata, cell_type, n_pairs=20):
@@ -770,18 +768,12 @@ def run_btracking(
         tracked_csv_outdir = Path(output_dir, "trackdata", sample_name,
                                   cell_type)
 
-        # Find the correct prefixed column (or_, im_, ot_)
-        segments_col = None
-        for prefix in ["or", "im", "ot"]:
-            col_name = f"{prefix}_{cell_type}_segments_image_path"
-            if col_name in sample.index and pd.notna(sample[col_name]):
-                segments_col = col_name
-                break
-
-        if segments_col is None:
-            segments_col = f"{cell_type}_segments_image_path"
-
-        segments_path = Path(sample[segments_col])
+        # Find the segmentation column (or_, im_, ot_, else unprefixed); a clear
+        # MissingSegmentationError when the sample has none.
+        segments_col, segments_value = resolve_segments(sample, cell_type, plan=plan)
+        if segments_col is None:  # the plan skips this sample: nothing to track
+            continue
+        segments_path = Path(segments_value)
         _ensure_zarr(segments_path, label=f"Segments for '{sample_name}'")
 
         raw_image_path = sample.get("raw_image_path", None)

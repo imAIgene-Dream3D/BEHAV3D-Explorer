@@ -2,6 +2,7 @@ from behav3d.io.images import load_image, append_to_zarr
 from behav3d.preprocessing import dilate_mask
 from behav3d.preprocessing.segmentation import segment_size_filter
 from behav3d.preprocessing.tracking import convert_tracked_image_to_csv, prepare_tracking_sample
+from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
 
 from skimage.segmentation import watershed
 import numpy as np
@@ -33,13 +34,9 @@ def _run_single_timepoint_propagation(
     new_seg = segment_size_filter(new_seg, size_min=segment_size_min)
     return(new_seg)
 
-def _resolve_segments_column(sample, cell_type):
-    for prefix in ['or', 'im', 'ot']:
-        col_name = f"{prefix}_{cell_type}_segments_image_path"
-        if col_name in sample.index and pd.notna(sample[col_name]):
-            return col_name, sample[col_name]
-    legacy_col = f"{cell_type}_segments_image_path"
-    return legacy_col, sample.get(legacy_col)
+def _resolve_segments_column(sample, cell_type, plan=None):
+    """``(column, path)``; raises MissingSegmentationError when there is no segmentation."""
+    return resolve_segments(sample, cell_type, plan=plan)
 
 def _resolve_tracking_output_columns(cell_type, segments_col):
     if segments_col and segments_col.startswith(('or_', 'im_', 'ot_')):
@@ -177,13 +174,11 @@ def run_propagation_tracking(
         tracked_img_outdir = Path(output_dir, "images", sample_name)
         tracked_csv_outdir = Path(output_dir, "trackdata", sample_name, cell_type)
         
-        segments_col, segments_path = _resolve_segments_column(sample, cell_type)
-        
-        # Check if segments_path is valid
-        if pd.isna(segments_path) or segments_path is None:
-            print(f"Warning: No segmentation data found for {sample_name}, {cell_type}. Skipping tracking.")
+        # Raises MissingSegmentationError when the sample has no segmentation.
+        segments_col, segments_path = _resolve_segments_column(sample, cell_type, plan=plan)
+        if segments_col is None:  # the plan skips this sample: nothing to track
             continue
-            
+
         segments_path = Path(segments_path)
         if not segments_path.exists():
             print(f"Warning: Segmentation file not found: {segments_path}. Skipping tracking.")

@@ -195,6 +195,40 @@ def _confirm_tracking_edits(widget, plan, collect_units, log, cancelled_msg):
     return plan
 
 
+def _report_missing_segmentation(widget, metadata, out_dir, cell_types, log, plan=None,
+                                 show_dialog=True, joint_types=()):
+    """Report samples that would be tracked without segmentation; return the message or ``None``.
+
+    Call before a run starts; when this returns a message the caller must not start the run.
+    ``plan`` (the run's skip / run / overwrite choices) decides which samples are tracked;
+    without one, samples whose tracking is already complete are left out.  The message goes
+    to the page's log and, when ``show_dialog``, to one warning box (not under
+    ``BEHAV3D_NO_BUSY_DIALOG``).  ``joint_types`` are organoid types tracked together in
+    one joint run: every one of them needs a segmentation for each sample.
+    """
+    from behav3d.napari._background_runner import _dialogs_suppressed
+    from behav3d.preprocessing.tracking.segments_lookup import (
+        find_missing_segmentation, format_missing_report,
+    )
+
+    cell_types, joint_types = list(cell_types), list(joint_types)
+    if metadata is None or not (cell_types or joint_types):
+        return None
+    if plan is None and out_dir:
+        items = scan_tracking_items(metadata, Path(out_dir), cell_types)
+        if joint_types:
+            items += scan_all_organoids_items(metadata, Path(out_dir), joint_types)
+        plan = RunPlan.skip_existing(items)
+    missing = find_missing_segmentation(metadata, cell_types, plan, joint_types=joint_types)
+    if not missing:
+        return None
+    text = format_missing_report(missing)
+    log(f"\u26a0\ufe0f {text}")
+    if show_dialog and not _dialogs_suppressed():
+        QMessageBox.warning(widget, "No segmentation found", text)
+    return text
+
+
 def _same_path(a, b) -> bool:
     try:
         return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
@@ -1619,6 +1653,11 @@ class CellTypeTrackingPanel(QWidget):
         if refuse_if_busy(self, "starting tracking", bg=self._bg):
             return
 
+        if _report_missing_segmentation(
+                self, self.metadata_loader.metadata, self.metadata_loader.output_dir,
+                [self.cell_type], self.log):
+            return
+
         self._persist()
         method = self._get_method_key()
         self.log(f"Running {method.upper()} tracking for: {self.cell_type}")
@@ -1631,6 +1670,10 @@ class CellTypeTrackingPanel(QWidget):
             return
         if not plan.any_work():
             self.log(f"Tracking for {self.cell_type}: everything is already complete — nothing to do.")
+            return
+        if _report_missing_segmentation(
+                self, self.metadata_loader.metadata, self.metadata_loader.output_dir,
+                [self.cell_type], self.log, plan=plan):
             return
 
         # Manual-edit warning (D22): after the existing-outputs prompt.
@@ -1824,6 +1867,10 @@ class AllOrganoidsPropagationPanel(QWidget):
         out_path = Path(out_dir)
         from behav3d.napari._overwrite_prompt import plan_needs_prompt, prompt_run_plan
 
+        if _report_missing_segmentation(
+                self, md, out_dir, [], self.log, joint_types=self.organoid_types):
+            return
+
         items = scan_all_organoids_items(md, out_path, self.organoid_types)
         plan = RunPlan.skip_existing(items)
         if plan_needs_prompt(items):
@@ -1833,6 +1880,9 @@ class AllOrganoidsPropagationPanel(QWidget):
                 return
         if not plan.any_work():
             self.log("All-organoids tracking: everything is already complete — nothing to do.")
+            return
+        if _report_missing_segmentation(
+                self, md, out_dir, [], self.log, plan=plan, joint_types=self.organoid_types):
             return
 
         # Manual-edit warning (D22): the split files of the joint group.
@@ -2065,6 +2115,11 @@ class MulticolorTrackingPanel(QWidget):
         if refuse_if_busy(self, "starting tracking", bg=inner._bg):
             return
 
+        if _report_missing_segmentation(
+                self, self.metadata_loader.metadata, self.metadata_loader.output_dir,
+                self.channel_types, self.log):
+            return
+
         self._persist()
         merged_name = f"{self.base_name}_merged"
         method = inner._get_method_key()
@@ -2095,6 +2150,9 @@ class MulticolorTrackingPanel(QWidget):
                 f"Multicolor tracking for {self.base_name}: everything is already "
                 "complete — nothing to do."
             )
+            return
+        if _report_missing_segmentation(
+                self, md, out_dir, self.channel_types, self.log, plan=plan):
             return
 
         # Manual-edit warning (D22): every channel's tracked file and the merge.
@@ -2700,6 +2758,29 @@ class TrackingTab(QWidget):
         md = self.metadata_loader.metadata
         items = self.scan_plan_items()
 
+        # Cell types that need a segmentation: those tracked on their own, the channels
+        # of multicolor groups, and the organoid types of a joint run.  The merged
+        # multicolor outputs only combine the channels' tracked outputs.
+        joint = set(self._organoid_types) if all_organoids_mode else set()
+        joint_types = list(self._organoid_types) if all_organoids_mode else []
+        seg_types = [ct for ct in panels if ct not in joint]
+        for mc_panel in multicolor.values():
+            seg_types += [c for c in mc_panel.channel_types if c not in seg_types]
+
+        def _blocked_by_missing_segmentation(for_plan):
+            text = _report_missing_segmentation(
+                self, md, out_dir, seg_types, self._log, plan=for_plan,
+                show_dialog=interactive, joint_types=joint_types)
+            if text is None:
+                return False
+            from behav3d.preprocessing.tracking.segments_lookup import one_line
+
+            fire_extra_callback(extra_callbacks, "on_failed", one_line(text))
+            return True
+
+        if plan is None and _blocked_by_missing_segmentation(None):
+            return
+
         if plan is None:
             plan = (
                 RunPlan.skip_existing(items) if skip_existing
@@ -2725,6 +2806,9 @@ class TrackingTab(QWidget):
                     if plan is None:
                         fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                         return
+
+        if _blocked_by_missing_segmentation(plan):
+            return
 
         # Persist and snapshot every panel's Qt widget state so the worker thread
         # never has to read from Qt. The queue passes the snapshot it took when

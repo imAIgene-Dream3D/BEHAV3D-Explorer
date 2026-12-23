@@ -6,6 +6,7 @@ from laptrack import LapTrack
 from tqdm import tqdm
 from behav3d.io.images import _ensure_zarr, load_image, get_filepath_stem
 from behav3d.preprocessing.tracking import convert_segments_to_tracks, prepare_tracking_sample
+from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
 
 def laptrack_image(
     segments=None,
@@ -170,19 +171,12 @@ def run_laptracking(
         tracked_img_outdir = Path(output_dir, "images", sample_name)
         tracked_csv_outdir = Path(output_dir, "trackdata", sample_name, cell_type)
         
-        # Find the correct prefixed column (or_, im_, ot_)
-        segments_col = None
-        for prefix in ['or', 'im', 'ot']:
-            col_name = f"{prefix}_{cell_type}_segments_image_path"
-            if col_name in sample.index and pd.notna(sample[col_name]):
-                segments_col = col_name
-                break
-        
-        if segments_col is None:
-            # Fallback to old non-prefixed format for backward compatibility
-            segments_col = f"{cell_type}_segments_image_path"
-        
-        segments_path = Path(sample[segments_col])
+        # Find the segmentation column (or_, im_, ot_, else unprefixed); a clear
+        # MissingSegmentationError when the sample has none.
+        segments_col, segments_value = resolve_segments(sample, cell_type, plan=plan)
+        if segments_col is None:  # the plan skips this sample: nothing to track
+            continue
+        segments_path = Path(segments_value)
         _ensure_zarr(segments_path, label=f"Segments for '{sample_name}'")
         tracked_img_outpath = Path(tracked_img_outdir, f"{sample_name}_{cell_type}_tracked.zarr")
         tracked_csv_outpath = Path(tracked_csv_outdir, f"{sample_name}_{cell_type}_tracks.csv")
