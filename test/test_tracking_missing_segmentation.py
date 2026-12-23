@@ -57,21 +57,90 @@ def test_helper_raises_naming_sample_and_cell_type(cols):
     assert isinstance(exc.value, ValueError) and not isinstance(exc.value, KeyError)
 
 
+def _zarr(tmp_path, name="t.zarr"):
+    p = tmp_path / name
+    p.mkdir(parents=True, exist_ok=True)
+    return str(p)
+
+
 @pytest.mark.parametrize("prefix", ["or", "im", "ot"])
-def test_helper_returns_prefixed_column(prefix):
+def test_helper_returns_prefixed_column(tmp_path, prefix):
     from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
 
     col = f"{prefix}_tcell_segments_image_path"
-    assert resolve_segments(_row(**{col: "/x/t.zarr"}), "tcell") == (col, "/x/t.zarr")
+    path = _zarr(tmp_path)
+    assert resolve_segments(_row(**{col: path}), "tcell") == (col, path)
 
 
-def test_helper_prefers_filled_prefixed_over_empty_one_and_keeps_legacy_column():
+def test_helper_prefers_filled_prefixed_over_empty_one_and_keeps_legacy_column(tmp_path):
     from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
 
-    row = _row(or_tcell_segments_image_path=np.nan, im_tcell_segments_image_path="/x/im.zarr")
-    assert resolve_segments(row, "tcell") == ("im_tcell_segments_image_path", "/x/im.zarr")
-    legacy = _row(tcell_segments_image_path="/x/old.zarr")
-    assert resolve_segments(legacy, "tcell") == ("tcell_segments_image_path", "/x/old.zarr")
+    im, old = _zarr(tmp_path, "im.zarr"), _zarr(tmp_path, "old.zarr")
+    row = _row(or_tcell_segments_image_path=np.nan, im_tcell_segments_image_path=im)
+    assert resolve_segments(row, "tcell") == ("im_tcell_segments_image_path", im)
+    legacy = _row(tcell_segments_image_path=old)
+    assert resolve_segments(legacy, "tcell") == ("tcell_segments_image_path", old)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Recorded path, but the file is not on disk
+# ─────────────────────────────────────────────────────────────────────────────
+def test_helper_raises_for_recorded_path_that_is_not_on_disk(tmp_path):
+    from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
+
+    gone = str(tmp_path / "S7_tcell_segments.zarr")
+    with pytest.raises(_err()) as exc:
+        resolve_segments(_row(im_tcell_segments_image_path=gone), "tcell")
+    msg = str(exc.value)
+    assert "'tcell'" in msg and "'S7'" in msg and gone in msg
+    assert "recorded in the metadata but not found on disk" in msg
+    assert "Run segmentation for this sample again" in msg and "moved the project folder" in msg
+    assert "keep existing results" not in msg, "a distinct message from the unsegmented one"
+
+
+def test_helper_returns_nothing_for_a_skipped_item_whose_file_is_gone(tmp_path):
+    from behav3d.core.run_plan import PlanItem, RunPlan, Status
+    from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
+
+    row = _row(im_tcell_segments_image_path=str(tmp_path / "gone.zarr"))
+    plan = RunPlan.skip_existing([PlanItem("S7", "tcell", Status.COMPLETE)])
+    assert resolve_segments(row, "tcell", plan=plan) == (None, None)
+    with pytest.raises(_err()):
+        resolve_segments(row, "tcell", plan=RunPlan.skip_existing([PlanItem("S7", "tcell", Status.MISSING)]))
+
+
+def test_find_missing_files_lists_sample_and_path(tmp_path):
+    from behav3d.core.run_plan import PlanItem, RunPlan, Status
+    from behav3d.preprocessing.tracking.segments_lookup import (
+        find_missing_files, find_missing_segmentation)
+
+    ok, gone = _zarr(tmp_path, "a.zarr"), str(tmp_path / "b.zarr")
+    md = pd.DataFrame([
+        _row(sample_name="A", im_tcell_segments_image_path=ok),
+        _row(sample_name="B", im_tcell_segments_image_path=gone),
+        _row(sample_name="C"),
+    ])
+    assert find_missing_files(md, ["tcell"]) == {"tcell": [("B", gone)]}
+    assert find_missing_segmentation(md, ["tcell"]) == {"tcell": ["C"]}, "not recorded is a separate list"
+    plan = RunPlan.skip_existing([PlanItem("B", "tcell", Status.COMPLETE)])
+    assert find_missing_files(md, ["tcell"], plan) == {}
+
+
+def test_report_has_a_block_for_missing_files_with_paths_and_cap():
+    from behav3d.preprocessing.tracking.segments_lookup import format_missing_report
+
+    files = {"tcell": [(f"S{i}", f"/data/S{i}_tcell_segments.zarr") for i in range(1, 11)]}
+    text = format_missing_report({}, files)
+    assert text.startswith("Nothing was tracked.")
+    assert ("Segmentation file missing (recorded in the metadata but not found on disk):\n"
+            "  \u2022 tcell: S1 (/data/S1_tcell_segments.zarr), ") in text
+    assert "S8 (/data/S8_tcell_segments.zarr)" in text and "S9" not in text and "\u2026 and 2 more" in text
+    assert text.rstrip().endswith("Run segmentation for these samples again. If you moved the project "
+                                  "folder, the recorded paths may point to the old location.")
+    assert "No segmentation found" not in text
+    both = format_missing_report({"macro": ["M1"]}, files)
+    assert both.index("No segmentation found") < both.index("Segmentation file missing")
+    assert "macro: M1" in both and both.count("Nothing was tracked") == 1
 
 
 def test_helper_returns_nothing_for_an_item_the_plan_skips():
@@ -128,11 +197,15 @@ def test_backend_raises_missing_segmentation(tmp_path, name, seg):
 ORGS = ["or", "tumor"]
 
 
-def _org_md(**per_sample):
-    """Two samples; ``per_sample[name]`` = organoid types that have a segmentation."""
+def _org_md(root, **per_sample):
+    """``per_sample[name]`` = organoid types that have a segmentation (real folders under ``root``)."""
     rows = []
     for name, have in per_sample.items():
-        cols = {f"or_{t}_segments_image_path": f"/x/{name}_{t}.zarr" for t in have}
+        cols = {}
+        for t in have:
+            d = root / f"{name}_{t}.zarr"
+            d.mkdir(parents=True, exist_ok=True)
+            cols[f"or_{t}_segments_image_path"] = str(d)
         for t in ORGS:
             cols.setdefault(f"or_{t}_segments_image_path", np.nan)
         rows.append(_row(sample_name=name, **cols))
@@ -144,7 +217,7 @@ def test_all_organoids_backend_raises_for_unsegmented_sample(tmp_path, have):
     from behav3d.preprocessing.tracking.propagation_tracking_all_organoids import (
         run_propagation_tracking_all_organoids)
 
-    md = _org_md(S7=have)
+    md = _org_md(tmp_path / "seg", S7=have)
     with pytest.raises(_err()) as exc:
         run_propagation_tracking_all_organoids(md, str(tmp_path), organoid_types=ORGS)
     first_gap = "'or'" if not have else "'tumor'"
@@ -153,12 +226,39 @@ def test_all_organoids_backend_raises_for_unsegmented_sample(tmp_path, have):
     assert not (tmp_path / "images" / "S7").exists(), "nothing created for the failed sample"
 
 
+@pytest.mark.parametrize("name", BACKENDS)
+def test_backend_raises_when_the_recorded_file_is_not_on_disk(tmp_path, name):
+    gone = str(tmp_path / "seg" / "S7_tcell_segments.zarr")
+    md = pd.DataFrame([_row(im_tcell_segments_image_path=gone)])
+    try:
+        fn = _backends()[name]
+    except ImportError as exc:  # pragma: no cover
+        pytest.skip(f"{name} backend not importable here: {exc}")
+    with pytest.raises(_err()) as exc:
+        fn(metadata=md, output_dir=str(tmp_path / "out"), cell_type="tcell")
+    assert "not found on disk" in str(exc.value) and gone in str(exc.value) and "'S7'" in str(exc.value)
+    assert not (tmp_path / "out").exists(), "failed before creating any output folder"
+
+
+def test_all_organoids_backend_raises_when_a_recorded_file_is_not_on_disk(tmp_path):
+    from behav3d.preprocessing.tracking.propagation_tracking_all_organoids import (
+        run_propagation_tracking_all_organoids)
+
+    md = _org_md(tmp_path / "seg", S7=ORGS)
+    gone = Path(md.at[0, "or_tumor_segments_image_path"])
+    gone.rmdir()
+    with pytest.raises(_err()) as exc:
+        run_propagation_tracking_all_organoids(md, str(tmp_path / "out"), organoid_types=ORGS)
+    assert "not found on disk" in str(exc.value) and str(gone) in str(exc.value) and "'tumor'" in str(exc.value)
+    assert not (tmp_path / "out" / "images" / "S7").exists()
+
+
 def test_all_organoids_backend_leaves_a_sample_the_plan_skips(tmp_path):
     from behav3d.core.run_plan import ALL_ORGANOIDS, PlanItem, RunPlan, Status
     from behav3d.preprocessing.tracking.propagation_tracking_all_organoids import (
         run_propagation_tracking_all_organoids)
 
-    md = _org_md(S7=[])
+    md = _org_md(tmp_path / "seg", S7=[])
     plan = RunPlan.skip_existing([PlanItem("S7", ALL_ORGANOIDS, Status.COMPLETE)])
     out = run_propagation_tracking_all_organoids(md, str(tmp_path), organoid_types=ORGS, plan=plan)
     assert len(out) == 1 and not (tmp_path / "images" / "S7").exists()
@@ -167,11 +267,11 @@ def test_all_organoids_backend_leaves_a_sample_the_plan_skips(tmp_path):
     run_propagation_tracking_all_organoids(md, str(tmp_path), organoid_types=ORGS, plan=plan)
 
 
-def test_find_missing_for_joint_organoid_group_uses_the_group_plan_key():
+def test_find_missing_for_joint_organoid_group_uses_the_group_plan_key(tmp_path):
     from behav3d.core.run_plan import ALL_ORGANOIDS, PlanItem, RunPlan, Status
     from behav3d.preprocessing.tracking.segments_lookup import find_missing_segmentation
 
-    md = _org_md(A=["or", "tumor"], B=["or"], C=[])
+    md = _org_md(tmp_path, A=["or", "tumor"], B=["or"], C=[])
     assert find_missing_segmentation(md, [], joint_types=ORGS) == {"tumor": ["B", "C"], "or": ["C"]}
     plan = RunPlan.skip_existing([PlanItem("C", ALL_ORGANOIDS, Status.COMPLETE),
                                   PlanItem("B", ALL_ORGANOIDS, Status.MISSING)])
@@ -230,7 +330,7 @@ def _show_dialogs(monkeypatch):
     monkeypatch.delenv("BEHAV3D_NO_BUSY_DIALOG", raising=False)
 
 
-def _env(tmp_path, monkeypatch, drop=(("s2", "tcell"),), samples=S3, cts=CTS):
+def _env(tmp_path, monkeypatch, drop=(("s2", "tcell"),), samples=S3, cts=CTS, gone=()):
     loader = syn.project(tmp_path, samples=samples, T=3, cell_types=cts)
     md = loader.metadata
     out = Path(loader.output_dir)
@@ -238,7 +338,11 @@ def _env(tmp_path, monkeypatch, drop=(("s2", "tcell"),), samples=S3, cts=CTS):
         for ct, p in cts:
             if (s, ct) in drop:
                 continue
-            syn.make_segments(out, s, ct, T=3, md=md, prefix=p)
+            seg = syn.make_segments(out, s, ct, T=3, md=md, prefix=p)
+            if (s, ct) in gone:  # path stays recorded in the metadata, the folder disappears
+                import shutil
+
+                shutil.rmtree(seg)
     md.to_csv(loader.metadata_csv_path, index=False)
     env = SimpleNamespace(loader=loader, out=out, logs=[], runs=[], failed=[])
     env.shown = syn.guard_modals(monkeypatch)
@@ -377,6 +481,63 @@ def test_batch_with_joint_organoids_proceeds_when_everything_is_segmented(tmp_pa
     assert env.failed == [] and len(calls) == 1 and env.runs == ["tcell"]
 
 
+def test_single_cell_type_run_is_blocked_when_the_file_is_gone(tmp_path, monkeypatch):
+    from behav3d.napari._tracking import CellTypeTrackingPanel
+
+    env = _env(tmp_path, monkeypatch, drop=(("s3", "tcell"),), gone=(("s2", "tcell"),))
+    panel = CellTypeTrackingPanel("tcell", "immune", env.loader, all_cell_types=["tcell"],
+                                  category_types=["tcell"], log_callback=env.logs.append)
+    panel._on_run_clicked()
+    syn.wait_idle()
+    assert env.runs == [] and env.prompts == []
+    boxes = _warned(env)
+    assert len(boxes) == 1
+    gone_path = str(env.out / "images" / "s2")
+    for text in (boxes[0], "\n".join(env.logs)):
+        assert "No segmentation found" in text and "tcell: s3" in text
+        assert "Segmentation file missing (recorded in the metadata but not found on disk):" in text
+        assert "tcell: s2 (" in text and gone_path in text and "moved the project folder" in text
+
+
+def test_multicolor_run_is_blocked_when_a_file_is_gone(tmp_path, monkeypatch):
+    from behav3d.napari._tracking import MulticolorTrackingPanel
+
+    mc = (("rg_1_multicolor", "im"), ("rg_2_multicolor", "im"))
+    env = _env(tmp_path, monkeypatch, cts=mc, drop=(), gone=(("s1", "rg_1_multicolor"),))
+    panel = MulticolorTrackingPanel("rg", [c for c, _p in mc], "immune", env.loader,
+                                    log_callback=env.logs.append)
+    panel._on_run_clicked()
+    syn.wait_idle()
+    assert env.runs == [] and env.prompts == []
+    assert len(_warned(env)) == 1 and "rg_1_multicolor: s1 (" in _warned(env)[0]
+
+
+def test_all_organoids_panel_run_is_blocked_when_a_file_is_gone(tmp_path, monkeypatch):
+    from behav3d.napari._tracking import AllOrganoidsPropagationPanel
+    from behav3d.preprocessing.tracking import propagation_tracking as pt
+
+    env = _env(tmp_path, monkeypatch, cts=ORGCTS, drop=(), gone=(("s2", "tumor"),))
+    calls = []
+    monkeypatch.setattr(pt, "run_propagation_tracking", lambda **kw: calls.append(kw))
+    panel = AllOrganoidsPropagationPanel(["or", "tumor"], env.loader, env.logs.append, None, lambda *a: None)
+    panel._on_run_clicked()
+    syn.wait_idle()
+    assert calls == [] and env.prompts == []
+    assert len(_warned(env)) == 1 and "tumor: s2 (" in _warned(env)[0]
+    assert "No segmentation found" not in _warned(env)[0]
+
+
+def test_queued_batch_is_blocked_when_a_file_is_gone(tmp_path, monkeypatch):
+    env = _env(tmp_path, monkeypatch, drop=(), gone=(("s2", "tcell"),))
+    tab = _tab(env)
+    tab.run_batch_tracking(interactive=False, block=True, extra_callbacks={
+        "on_failed": env.failed.append, "on_done": lambda *_: env.failed.append("DONE")})
+    syn.wait_idle()
+    assert env.runs == [] and len(env.failed) == 1 and env.failed[0] != "DONE"
+    assert "not found on disk" in env.failed[0] and "tcell: s2 (" in env.failed[0]
+    assert "\n" not in env.failed[0]
+
+
 def test_interactive_batch_run_shows_one_dialog(tmp_path, monkeypatch):
     env = _env(tmp_path, monkeypatch)
     tab = _tab(env)
@@ -430,3 +591,21 @@ def test_notebook_panel_prints_the_message_and_tracks_nothing(tmp_path, monkeypa
     out = "\n".join(printed)
     assert ran == []
     assert ("tumor: s2" if together else "tcell: s2") in out and "Segmentation tab" in out
+
+
+def test_notebook_panel_prints_file_missing_block(tmp_path, monkeypatch):
+    pytest.importorskip("ipywidgets")
+    from behav3d.widgets import tracking as wt
+
+    env = _env(tmp_path, monkeypatch, drop=(), gone=(("s2", "tcell"),))
+    env.loader.behav3d_parameters_path = tmp_path / "behav3d_parameters.yml"
+    ran = []
+    for name in ("run_propagation_tracking", "run_btracking", "run_laptracking",
+                 "run_trackpy_tracking_generic", "run_bounded_propagation_tracking"):
+        monkeypatch.setattr(wt, name, lambda *a, **k: ran.append(name))
+    printed = []
+    monkeypatch.setattr(wt, "print", lambda *a, **k: printed.append(" ".join(map(str, a))), raising=False)
+    panel = wt.TrackingPanel(env.loader, "tcell")
+    panel._run_tracking_internal(merge_multicolor=False)
+    out = "\n".join(printed)
+    assert ran == [] and "not found on disk" in out and "tcell: s2 (" in out

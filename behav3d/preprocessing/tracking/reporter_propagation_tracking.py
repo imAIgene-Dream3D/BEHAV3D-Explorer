@@ -245,9 +245,6 @@ def run_reporter_propagation_tracking(
             continue
 
         segments_path = Path(segments_path)
-        if not segments_path.exists():
-            print(f"Warning: Segmentation file not found: {segments_path}. Skipping tracking.")
-            continue
 
         tracked_img_outpath = Path(tracked_img_outdir, f"{sample_name}_{cell_type}_tracked.zarr")
         tracked_csv_outpath = Path(tracked_csv_outdir, f"{sample_name}_{cell_type}_tracks.csv")

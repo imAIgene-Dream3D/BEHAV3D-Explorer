@@ -37,8 +37,9 @@ def _remove_output(path):
 def _resolve_organoid_segments(sample, organoid_types, plan=None):
     """Segmentation path of every organoid type of the joint run for one sample.
 
-    Raises MissingSegmentationError when a type has none (the group is tracked together,
-    so every type is needed).  Returns ``{}`` when the plan skips the sample.
+    Raises MissingSegmentationError when a type has none, or its recorded file is not on
+    disk (the group is tracked together, so every type is needed).  Returns ``{}`` when
+    the plan skips the sample.
     """
     paths = {}
     for organoid_type in organoid_types:
@@ -48,12 +49,7 @@ def _resolve_organoid_segments(sample, organoid_types, plan=None):
         if col is None:  # the plan skips this sample: nothing to track
             return {}
 
-        segments_path = Path(value)
-        if not segments_path.exists():
-            print(f"Warning: Segmentation file not found: {segments_path}. Skipping {organoid_type}.")
-            continue
-
-        paths[organoid_type] = segments_path
+        paths[organoid_type] = Path(value)
     return paths
 
 
@@ -212,7 +208,7 @@ def run_propagation_tracking_all_organoids(
 
         segments_paths = _resolve_organoid_segments(sample, organoid_types, plan=plan)
         if not segments_paths:
-            print(f"Skipping {sample_name}: no organoid segmentation to track (skipped by the plan, or the files are missing).")
+            print(f"Skipping {sample_name}: skipped by the run plan.")
             continue
 
         if plan is not None and plan.is_excluded(sample_name, ALL_ORGANOIDS):

@@ -197,7 +197,9 @@ def _confirm_tracking_edits(widget, plan, collect_units, log, cancelled_msg):
 
 def _report_missing_segmentation(widget, metadata, out_dir, cell_types, log, plan=None,
                                  show_dialog=True, joint_types=()):
-    """Report samples that would be tracked without segmentation; return the message or ``None``.
+    """Report samples that would be tracked without segmentation, or whose recorded file is gone.
+
+    Returns the message, or ``None`` when every sample to track has its segmentation on disk.
 
     Call before a run starts; when this returns a message the caller must not start the run.
     ``plan`` (the run's skip / run / overwrite choices) decides which samples are tracked;
@@ -208,7 +210,7 @@ def _report_missing_segmentation(widget, metadata, out_dir, cell_types, log, pla
     """
     from behav3d.napari._background_runner import _dialogs_suppressed
     from behav3d.preprocessing.tracking.segments_lookup import (
-        find_missing_segmentation, format_missing_report,
+        find_missing_files, find_missing_segmentation, format_missing_report,
     )
 
     cell_types, joint_types = list(cell_types), list(joint_types)
@@ -220,9 +222,10 @@ def _report_missing_segmentation(widget, metadata, out_dir, cell_types, log, pla
             items += scan_all_organoids_items(metadata, Path(out_dir), joint_types)
         plan = RunPlan.skip_existing(items)
     missing = find_missing_segmentation(metadata, cell_types, plan, joint_types=joint_types)
-    if not missing:
+    files = find_missing_files(metadata, cell_types, plan, joint_types=joint_types)
+    if not missing and not files:
         return None
-    text = format_missing_report(missing)
+    text = format_missing_report(missing, files)
     log(f"\u26a0\ufe0f {text}")
     if show_dialog and not _dialogs_suppressed():
         QMessageBox.warning(widget, "No segmentation found", text)
