@@ -689,7 +689,11 @@ class VisualizationTab(QWidget):
         # Load death mask if present
         dead_col = "dead_mask_path"
         dead_path_val = row.get(dead_col)
-        if not pd.isna(dead_path_val) and str(dead_path_val).strip():
+        # An empty dead_mask_path cell is read from the CSV as the text "nan"
+        # (load_behav3d_metadata casts the column to str): that means "no dead
+        # mask yet", not a missing file.
+        if (not pd.isna(dead_path_val) and str(dead_path_val).strip()
+                and str(dead_path_val).strip().lower() != "nan"):
             dead_path = str(dead_path_val).strip()
             if Path(dead_path).exists():
                 try:

@@ -1,0 +1,2686 @@
+{
+ "behav3d": {
+  "editable": true,
+  "path": "<REPO>",
+  "url": "file://<REPO>",
+  "version": "3.0"
+ },
+ "dists": {
+  "aicspylibczi": [
+   {
+    "installer": "conda",
+    "name": "aicspylibczi",
+    "path": "<PREFIX>/lib/python3.12/site-packages/aicspylibczi-3.3.1.dist-info",
+    "version": "3.3.1"
+   }
+  ],
+  "anndata": [
+   {
+    "installer": "conda",
+    "name": "anndata",
+    "path": "<PREFIX>/lib/python3.12/site-packages/anndata-0.12.19.dist-info",
+    "version": "0.12.19"
+   }
+  ],
+  "annotated-doc": [
+   {
+    "installer": "pip",
+    "name": "annotated-doc",
+    "path": "<PREFIX>/lib/python3.12/site-packages/annotated_doc-0.0.5.dist-info",
+    "version": "0.0.5"
+   }
+  ],
+  "annotated-types": [
+   {
+    "installer": "conda",
+    "name": "annotated-types",
+    "path": "<PREFIX>/lib/python3.12/site-packages/annotated_types-0.8.0.dist-info",
+    "version": "0.8.0"
+   }
+  ],
+  "anyio": [
+   {
+    "installer": "conda",
+    "name": "anyio",
+    "path": "<PREFIX>/lib/python3.12/site-packages/anyio-4.15.1.dist-info",
+    "version": "4.15.1"
+   }
+  ],
+  "apoc": [
+   {
+    "installer": "pip",
+    "name": "apoc",
+    "path": "<PREFIX>/lib/python3.12/site-packages/apoc-0.12.0.dist-info",
+    "version": "0.12.0"
+   }
+  ],
+  "app-model": [
+   {
+    "installer": "pip",
+    "name": "app-model",
+    "path": "<PREFIX>/lib/python3.12/site-packages/app_model-0.5.1.dist-info",
+    "version": "0.5.1"
+   }
+  ],
+  "appnope": [
+   {
+    "installer": "conda",
+    "name": "appnope",
+    "path": "<PREFIX>/lib/python3.12/site-packages/appnope-1.0.0.dist-info",
+    "version": "1.0.0"
+   }
+  ],
+  "argon2-cffi": [
+   {
+    "installer": "conda",
+    "name": "argon2-cffi",
+    "path": "<PREFIX>/lib/python3.12/site-packages/argon2_cffi-25.1.0.dist-info",
+    "version": "25.1.0"
+   }
+  ],
+  "argon2-cffi-bindings": [
+   {
+    "installer": "conda",
+    "name": "argon2-cffi-bindings",
+    "path": "<PREFIX>/lib/python3.12/site-packages/argon2_cffi_bindings-26.1.0.dist-info",
+    "version": "26.1.0"
+   }
+  ],
+  "array-api-compat": [
+   {
+    "installer": "conda",
+    "name": "array-api-compat",
+    "path": "<PREFIX>/lib/python3.12/site-packages/array_api_compat-1.15.0.dist-info",
+    "version": "1.15.0"
+   }
+  ],
+  "arrow": [
+   {
+    "installer": "conda",
+    "name": "arrow",
+    "path": "<PREFIX>/lib/python3.12/site-packages/arrow-1.4.0.dist-info",
+    "version": "1.4.0"
+   }
+  ],
+  "asttokens": [
+   {
+    "installer": "conda",
+    "name": "asttokens",
+    "path": "<PREFIX>/lib/python3.12/site-packages/asttokens-3.0.2.dist-info",
+    "version": "3.0.2"
+   }
+  ],
+  "async-lru": [
+   {
+    "installer": "conda",
+    "name": "async-lru",
+    "path": "<PREFIX>/lib/python3.12/site-packages/async_lru-2.4.0.dist-info",
+    "version": "2.4.0"
+   }
+  ],
+  "attrs": [
+   {
+    "installer": "conda",
+    "name": "attrs",
+    "path": "<PREFIX>/lib/python3.12/site-packages/attrs-26.1.0.dist-info",
+    "version": "26.1.0"
+   }
+  ],
+  "babel": [
+   {
+    "installer": "conda",
+    "name": "babel",
+    "path": "<PREFIX>/lib/python3.12/site-packages/babel-2.18.0.dist-info",
+    "version": "2.18.0"
+   }
+  ],
+  "backports-zstd": [
+   {
+    "installer": "conda",
+    "name": "backports.zstd",
+    "path": "<PREFIX>/lib/python3.12/site-packages/backports_zstd-1.8.0.dist-info",
+    "version": "1.8.0"
+   }
+  ],
+  "beautifulsoup4": [
+   {
+    "installer": "conda",
+    "name": "beautifulsoup4",
+    "path": "<PREFIX>/lib/python3.12/site-packages/beautifulsoup4-4.15.0.dist-info",
+    "version": "4.15.0"
+   }
+  ],
+  "behav3d": [
+   {
+    "installer": "pip",
+    "name": "BEHAV3D",
+    "path": "<PREFIX>/lib/python3.12/site-packages/behav3d-3.0.dist-info",
+    "version": "3.0"
+   }
+  ],
+  "bleach": [
+   {
+    "installer": "conda",
+    "name": "bleach",
+    "path": "<PREFIX>/lib/python3.12/site-packages/bleach-6.4.0.dist-info",
+    "version": "6.4.0"
+   }
+  ],
+  "brotli": [
+   {
+    "installer": "conda",
+    "name": "Brotli",
+    "path": "<PREFIX>/lib/python3.12/site-packages/brotli-1.2.0.dist-info",
+    "version": "1.2.0"
+   }
+  ],
+  "btrack": [
+   {
+    "installer": "pip",
+    "name": "btrack",
+    "path": "<PREFIX>/lib/python3.12/site-packages/btrack-0.7.0.dist-info",
+    "version": "0.7.0"
+   }
+  ],
+  "build": [
+   {
+    "installer": "pip",
+    "name": "build",
+    "path": "<PREFIX>/lib/python3.12/site-packages/build-1.6.1.dist-info",
+    "version": "1.6.1"
+   }
+  ],
+  "cached-property": [
+   {
+    "installer": "conda",
+    "name": "cached-property",
+    "path": "<PREFIX>/lib/python3.12/site-packages/cached_property-2.0.1.dist-info",
+    "version": "2.0.1"
+   }
+  ],
+  "cachey": [
+   {
+    "installer": "pip",
+    "name": "cachey",
+    "path": "<PREFIX>/lib/python3.12/site-packages/cachey-0.2.1.dist-info",
+    "version": "0.2.1"
+   }
+  ],
+  "catboost": [
+   {
+    "installer": "pip",
+    "name": "catboost",
+    "path": "<PREFIX>/lib/python3.12/site-packages/catboost-1.2.10.dist-info",
+    "version": "1.2.10"
+   }
+  ],
+  "cellpose": [
+   {
+    "installer": "pip",
+    "name": "cellpose",
+    "path": "<PREFIX>/lib/python3.12/site-packages/cellpose-3.1.1.2.dist-info",
+    "version": "3.1.1.2"
+   }
+  ],
+  "certifi": [
+   {
+    "installer": "conda",
+    "name": "certifi",
+    "path": "<PREFIX>/lib/python3.12/site-packages/certifi-2026.7.22.dist-info",
+    "version": "2026.7.22"
+   }
+  ],
+  "cffi": [
+   {
+    "installer": "conda",
+    "name": "cffi",
+    "path": "<PREFIX>/lib/python3.12/site-packages/cffi-2.1.1.dist-info",
+    "version": "2.1.1"
+   }
+  ],
+  "charset-normalizer": [
+   {
+    "installer": "conda",
+    "name": "charset-normalizer",
+    "path": "<PREFIX>/lib/python3.12/site-packages/charset_normalizer-3.5.1.dist-info",
+    "version": "3.5.1"
+   }
+  ],
+  "choreographer": [
+   {
+    "installer": "pip",
+    "name": "choreographer",
+    "path": "<PREFIX>/lib/python3.12/site-packages/choreographer-1.4.0.dist-info",
+    "version": "1.4.0"
+   }
+  ],
+  "click": [
+   {
+    "installer": "conda",
+    "name": "click",
+    "path": "<PREFIX>/lib/python3.12/site-packages/click-8.5.0.dist-info",
+    "version": "8.5.0"
+   }
+  ],
+  "cloudpickle": [
+   {
+    "installer": "conda",
+    "name": "cloudpickle",
+    "path": "<PREFIX>/lib/python3.12/site-packages/cloudpickle-3.1.2.dist-info",
+    "version": "3.1.2"
+   }
+  ],
+  "colorama": [
+   {
+    "installer": "pip",
+    "name": "colorama",
+    "path": "<PREFIX>/lib/python3.12/site-packages/colorama-0.4.6.dist-info",
+    "version": "0.4.6"
+   }
+  ],
+  "comm": [
+   {
+    "installer": "conda",
+    "name": "comm",
+    "path": "<PREFIX>/lib/python3.12/site-packages/comm-0.2.3.dist-info",
+    "version": "0.2.3"
+   }
+  ],
+  "contourpy": [
+   {
+    "installer": "pip",
+    "name": "contourpy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/contourpy-1.3.3.dist-info",
+    "version": "1.3.3"
+   }
+  ],
+  "cvxopt": [
+   {
+    "installer": "pip",
+    "name": "cvxopt",
+    "path": "<PREFIX>/lib/python3.12/site-packages/cvxopt-1.3.3.dist-info",
+    "version": "1.3.3"
+   }
+  ],
+  "cycler": [
+   {
+    "installer": "conda",
+    "name": "cycler",
+    "path": "<PREFIX>/lib/python3.12/site-packages/cycler-0.12.1.dist-info",
+    "version": "0.12.1"
+   }
+  ],
+  "czifile": [
+   {
+    "installer": "conda",
+    "name": "czifile",
+    "path": "<PREFIX>/lib/python3.12/site-packages/czifile-2026.10.14.dist-info",
+    "version": "2026.10.14"
+   }
+  ],
+  "dask": [
+   {
+    "installer": "conda",
+    "name": "dask",
+    "path": "<PREFIX>/lib/python3.12/site-packages/dask-2026.8.0.dist-info",
+    "version": "2026.8.0"
+   }
+  ],
+  "debugpy": [
+   {
+    "installer": "conda",
+    "name": "debugpy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/debugpy-1.8.22.dist-info",
+    "version": "1.8.22"
+   }
+  ],
+  "defusedxml": [
+   {
+    "installer": "conda",
+    "name": "defusedxml",
+    "path": "<PREFIX>/lib/python3.12/site-packages/defusedxml-0.7.1.dist-info",
+    "version": "0.7.1"
+   }
+  ],
+  "docstring-parser": [
+   {
+    "installer": "pip",
+    "name": "docstring_parser",
+    "path": "<PREFIX>/lib/python3.12/site-packages/docstring_parser-0.18.0.dist-info",
+    "version": "0.18.0"
+   }
+  ],
+  "donfig": [
+   {
+    "installer": "conda",
+    "name": "donfig",
+    "path": "<PREFIX>/lib/python3.12/site-packages/donfig-0.8.1.post1.dist-info",
+    "version": "0.8.1.post1"
+   }
+  ],
+  "dtaidistance": [
+   {
+    "installer": "conda",
+    "name": "dtaidistance",
+    "path": "<PREFIX>/lib/python3.12/site-packages/dtaidistance-2.5.1.dist-info",
+    "version": "2.5.1"
+   }
+  ],
+  "einops": [
+   {
+    "installer": "pip",
+    "name": "einops",
+    "path": "<PREFIX>/lib/python3.12/site-packages/einops-0.8.2.dist-info",
+    "version": "0.8.2"
+   }
+  ],
+  "executing": [
+   {
+    "installer": "conda",
+    "name": "executing",
+    "path": "<PREFIX>/lib/python3.12/site-packages/executing-2.3.0.dist-info",
+    "version": "2.3.0"
+   }
+  ],
+  "fast-array-utils": [
+   {
+    "installer": "conda",
+    "name": "fast-array-utils",
+    "path": "<PREFIX>/lib/python3.12/site-packages/fast_array_utils-1.5.1.dist-info",
+    "version": "1.5.1"
+   }
+  ],
+  "fastjsonschema": [
+   {
+    "installer": "conda",
+    "name": "fastjsonschema",
+    "path": "<PREFIX>/lib/python3.12/site-packages/fastjsonschema-2.22.2.dist-info",
+    "version": "2.22.2"
+   }
+  ],
+  "fastremap": [
+   {
+    "installer": "pip",
+    "name": "fastremap",
+    "path": "<PREFIX>/lib/python3.12/site-packages/fastremap-1.21.0.dist-info",
+    "version": "1.21.0"
+   }
+  ],
+  "filelock": [
+   {
+    "installer": "pip",
+    "name": "filelock",
+    "path": "<PREFIX>/lib/python3.12/site-packages/filelock-4.2.4.dist-info",
+    "version": "4.2.4"
+   }
+  ],
+  "fill-voids": [
+   {
+    "installer": "pip",
+    "name": "fill_voids",
+    "path": "<PREFIX>/lib/python3.12/site-packages/fill_voids-2.1.2.dist-info",
+    "version": "2.1.2"
+   }
+  ],
+  "flexcache": [
+   {
+    "installer": "pip",
+    "name": "flexcache",
+    "path": "<PREFIX>/lib/python3.12/site-packages/flexcache-0.3.dist-info",
+    "version": "0.3"
+   }
+  ],
+  "flexparser": [
+   {
+    "installer": "pip",
+    "name": "flexparser",
+    "path": "<PREFIX>/lib/python3.12/site-packages/flexparser-0.4.dist-info",
+    "version": "0.4"
+   }
+  ],
+  "fonttools": [
+   {
+    "installer": "conda",
+    "name": "fonttools",
+    "path": "<PREFIX>/lib/python3.12/site-packages/fonttools-4.67.0.dist-info",
+    "version": "4.67.0"
+   }
+  ],
+  "formulaic": [
+   {
+    "installer": "conda",
+    "name": "formulaic",
+    "path": "<PREFIX>/lib/python3.12/site-packages/formulaic-1.2.2.dist-info",
+    "version": "1.2.2"
+   }
+  ],
+  "fqdn": [
+   {
+    "installer": "conda",
+    "name": "fqdn",
+    "path": "<PREFIX>/lib/python3.12/site-packages/fqdn-1.6.0.dist-info",
+    "version": "1.6.0"
+   }
+  ],
+  "freetype-py": [
+   {
+    "installer": "pip",
+    "name": "freetype-py",
+    "path": "<PREFIX>/lib/python3.12/site-packages/freetype_py-2.5.1.dist-info",
+    "version": "2.5.1"
+   }
+  ],
+  "fsspec": [
+   {
+    "installer": "conda",
+    "name": "fsspec",
+    "path": "<PREFIX>/lib/python3.12/site-packages/fsspec-2026.9.0.dist-info",
+    "version": "2026.9.0"
+   }
+  ],
+  "google-crc32c": [
+   {
+    "installer": "conda",
+    "name": "google-crc32c",
+    "path": "<PREFIX>/lib/python3.12/site-packages/google_crc32c-1.8.0.dist-info",
+    "version": "1.8.0"
+   }
+  ],
+  "graphviz": [
+   {
+    "installer": "pip",
+    "name": "graphviz",
+    "path": "<PREFIX>/lib/python3.12/site-packages/graphviz-0.21.dist-info",
+    "version": "0.21"
+   }
+  ],
+  "h11": [
+   {
+    "installer": "conda",
+    "name": "h11",
+    "path": "<PREFIX>/lib/python3.12/site-packages/h11-0.16.0.dist-info",
+    "version": "0.16.0"
+   }
+  ],
+  "h2": [
+   {
+    "installer": "conda",
+    "name": "h2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/h2-4.4.1.dist-info",
+    "version": "4.4.1"
+   }
+  ],
+  "h5py": [
+   {
+    "installer": "conda",
+    "name": "h5py",
+    "path": "<PREFIX>/lib/python3.12/site-packages/h5py-3.16.0.dist-info",
+    "version": "3.16.0"
+   }
+  ],
+  "heapdict": [
+   {
+    "installer": "pip",
+    "name": "HeapDict",
+    "path": "<PREFIX>/lib/python3.12/site-packages/HeapDict-1.0.1.dist-info",
+    "version": "1.0.1"
+   }
+  ],
+  "hf-xet": [
+   {
+    "installer": "pip",
+    "name": "hf-xet",
+    "path": "<PREFIX>/lib/python3.12/site-packages/hf_xet-1.7.0.dist-info",
+    "version": "1.7.0"
+   }
+  ],
+  "hmmlearn": [
+   {
+    "installer": "conda",
+    "name": "hmmlearn",
+    "path": "<PREFIX>/lib/python3.12/site-packages/hmmlearn-0.3.3.dist-info",
+    "version": "0.3.3"
+   }
+  ],
+  "hpack": [
+   {
+    "installer": "conda",
+    "name": "hpack",
+    "path": "<PREFIX>/lib/python3.12/site-packages/hpack-4.2.0.dist-info",
+    "version": "4.2.0"
+   }
+  ],
+  "hsluv": [
+   {
+    "installer": "pip",
+    "name": "hsluv",
+    "path": "<PREFIX>/lib/python3.12/site-packages/hsluv-5.0.4.dist-info",
+    "version": "5.0.4"
+   }
+  ],
+  "httpcore": [
+   {
+    "installer": "conda",
+    "name": "httpcore",
+    "path": "<PREFIX>/lib/python3.12/site-packages/httpcore-1.0.9.dist-info",
+    "version": "1.0.9"
+   }
+  ],
+  "httpcore2": [
+   {
+    "installer": "pip",
+    "name": "httpcore2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/httpcore2-2.14.0.dist-info",
+    "version": "2.14.0"
+   }
+  ],
+  "httpx": [
+   {
+    "installer": "conda",
+    "name": "httpx",
+    "path": "<PREFIX>/lib/python3.12/site-packages/httpx-0.28.1.dist-info",
+    "version": "0.28.1"
+   }
+  ],
+  "httpx2": [
+   {
+    "installer": "pip",
+    "name": "httpx2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/httpx2-2.14.0.dist-info",
+    "version": "2.14.0"
+   }
+  ],
+  "huggingface-hub": [
+   {
+    "installer": "pip",
+    "name": "huggingface_hub",
+    "path": "<PREFIX>/lib/python3.12/site-packages/huggingface_hub-2.2.0.dist-info",
+    "version": "2.2.0"
+   }
+  ],
+  "hyperframe": [
+   {
+    "installer": "conda",
+    "name": "hyperframe",
+    "path": "<PREFIX>/lib/python3.12/site-packages/hyperframe-6.1.0.dist-info",
+    "version": "6.1.0"
+   }
+  ],
+  "idna": [
+   {
+    "installer": "conda",
+    "name": "idna",
+    "path": "<PREFIX>/lib/python3.12/site-packages/idna-3.20.dist-info",
+    "version": "3.20"
+   }
+  ],
+  "igraph": [
+   {
+    "installer": "conda",
+    "name": "igraph",
+    "path": "<PREFIX>/lib/python3.12/site-packages/igraph-1.0.0.dist-info",
+    "version": "1.0.0"
+   }
+  ],
+  "imagecodecs": [
+   {
+    "installer": "pip",
+    "name": "imagecodecs",
+    "path": "<PREFIX>/lib/python3.12/site-packages/imagecodecs-2026.3.6.dist-info",
+    "version": "2026.3.6"
+   }
+  ],
+  "imageio": [
+   {
+    "installer": "conda",
+    "name": "ImageIO",
+    "path": "<PREFIX>/lib/python3.12/site-packages/imageio-2.38.1.dist-info",
+    "version": "2.38.1"
+   }
+  ],
+  "imageio-ffmpeg": [
+   {
+    "installer": "pip",
+    "name": "imageio-ffmpeg",
+    "path": "<PREFIX>/lib/python3.12/site-packages/imageio_ffmpeg-0.6.0.dist-info",
+    "version": "0.6.0"
+   }
+  ],
+  "importlib-metadata": [
+   {
+    "installer": "conda",
+    "name": "importlib_metadata",
+    "path": "<PREFIX>/lib/python3.12/site-packages/importlib_metadata-9.0.1.dist-info",
+    "version": "9.0.1"
+   }
+  ],
+  "in-n-out": [
+   {
+    "installer": "pip",
+    "name": "in-n-out",
+    "path": "<PREFIX>/lib/python3.12/site-packages/in_n_out-0.2.1.dist-info",
+    "version": "0.2.1"
+   }
+  ],
+  "iniconfig": [
+   {
+    "installer": "pip",
+    "name": "iniconfig",
+    "path": "<PREFIX>/lib/python3.12/site-packages/iniconfig-2.3.1.dist-info",
+    "version": "2.3.1"
+   }
+  ],
+  "interface-meta": [
+   {
+    "installer": "conda",
+    "name": "interface_meta",
+    "path": "<PREFIX>/lib/python3.12/site-packages/interface_meta-1.3.0.dist-info",
+    "version": "1.3.0"
+   }
+  ],
+  "ipyfilechooser": [
+   {
+    "installer": "conda",
+    "name": "ipyfilechooser",
+    "path": "<PREFIX>/lib/python3.12/site-packages/ipyfilechooser-0.6.0.dist-info",
+    "version": "0.6.0"
+   }
+  ],
+  "ipykernel": [
+   {
+    "installer": "pip",
+    "name": "ipykernel",
+    "path": "<PREFIX>/lib/python3.12/site-packages/ipykernel-6.31.0.dist-info",
+    "version": "6.31.0"
+   }
+  ],
+  "ipython": [
+   {
+    "installer": "conda",
+    "name": "ipython",
+    "path": "<PREFIX>/lib/python3.12/site-packages/ipython-9.17.1.dist-info",
+    "version": "9.17.1"
+   }
+  ],
+  "ipython-pygments-lexers": [
+   {
+    "installer": "conda",
+    "name": "ipython_pygments_lexers",
+    "path": "<PREFIX>/lib/python3.12/site-packages/ipython_pygments_lexers-1.1.1.dist-info",
+    "version": "1.1.1"
+   }
+  ],
+  "ipywidgets": [
+   {
+    "installer": "conda",
+    "name": "ipywidgets",
+    "path": "<PREFIX>/lib/python3.12/site-packages/ipywidgets-8.1.9.dist-info",
+    "version": "8.1.9"
+   }
+  ],
+  "isoduration": [
+   {
+    "installer": "conda",
+    "name": "isoduration",
+    "path": "<PREFIX>/lib/python3.12/site-packages/isoduration-20.11.0.dist-info",
+    "version": "20.11.0"
+   }
+  ],
+  "jedi": [
+   {
+    "installer": "conda",
+    "name": "jedi",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jedi-0.20.1.dist-info",
+    "version": "0.20.1"
+   }
+  ],
+  "jinja2": [
+   {
+    "installer": "conda",
+    "name": "Jinja2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jinja2-3.1.6.dist-info",
+    "version": "3.1.6"
+   }
+  ],
+  "joblib": [
+   {
+    "installer": "conda",
+    "name": "joblib",
+    "path": "<PREFIX>/lib/python3.12/site-packages/joblib-1.6.0.dist-info",
+    "version": "1.6.0"
+   }
+  ],
+  "json5": [
+   {
+    "installer": "conda",
+    "name": "json5",
+    "path": "<PREFIX>/lib/python3.12/site-packages/json5-0.17.3.dist-info",
+    "version": "0.17.3"
+   }
+  ],
+  "jsonpointer": [
+   {
+    "installer": "conda",
+    "name": "jsonpointer",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jsonpointer-3.3.dist-info",
+    "version": "3.3"
+   }
+  ],
+  "jsonschema": [
+   {
+    "installer": "conda",
+    "name": "jsonschema",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jsonschema-4.26.0.dist-info",
+    "version": "4.26.0"
+   }
+  ],
+  "jsonschema-specifications": [
+   {
+    "installer": "conda",
+    "name": "jsonschema-specifications",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jsonschema_specifications-2025.9.1.dist-info",
+    "version": "2025.9.1"
+   }
+  ],
+  "jupyter": [
+   {
+    "installer": "conda",
+    "name": "jupyter",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter-1.1.1.dist-info",
+    "version": "1.1.1"
+   }
+  ],
+  "jupyter-builder": [
+   {
+    "installer": "conda",
+    "name": "jupyter_builder",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_builder-1.2.3.dist-info",
+    "version": "1.2.3"
+   }
+  ],
+  "jupyter-client": [
+   {
+    "installer": "conda",
+    "name": "jupyter_client",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_client-8.10.0.dist-info",
+    "version": "8.10.0"
+   }
+  ],
+  "jupyter-console": [
+   {
+    "installer": "conda",
+    "name": "jupyter-console",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_console-6.6.3.dist-info",
+    "version": "6.6.3"
+   }
+  ],
+  "jupyter-core": [
+   {
+    "installer": "conda",
+    "name": "jupyter_core",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_core-5.9.1.dist-info",
+    "version": "5.9.1"
+   }
+  ],
+  "jupyter-events": [
+   {
+    "installer": "conda",
+    "name": "jupyter-events",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_events-0.12.1.dist-info",
+    "version": "0.12.1"
+   }
+  ],
+  "jupyter-lsp": [
+   {
+    "installer": "conda",
+    "name": "jupyter-lsp",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_lsp-2.3.1.dist-info",
+    "version": "2.3.1"
+   }
+  ],
+  "jupyter-server": [
+   {
+    "installer": "conda",
+    "name": "jupyter_server",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_server-2.21.1.dist-info",
+    "version": "2.21.1"
+   }
+  ],
+  "jupyter-server-terminals": [
+   {
+    "installer": "conda",
+    "name": "jupyter_server_terminals",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyter_server_terminals-0.5.4.dist-info",
+    "version": "0.5.4"
+   }
+  ],
+  "jupyterlab": [
+   {
+    "installer": "conda",
+    "name": "jupyterlab",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyterlab-4.6.4.dist-info",
+    "version": "4.6.4"
+   }
+  ],
+  "jupyterlab-pygments": [
+   {
+    "installer": "conda",
+    "name": "jupyterlab_pygments",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyterlab_pygments-0.3.0.dist-info",
+    "version": "0.3.0"
+   }
+  ],
+  "jupyterlab-server": [
+   {
+    "installer": "conda",
+    "name": "jupyterlab_server",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyterlab_server-2.28.1.dist-info",
+    "version": "2.28.1"
+   }
+  ],
+  "jupyterlab-widgets": [
+   {
+    "installer": "conda",
+    "name": "jupyterlab_widgets",
+    "path": "<PREFIX>/lib/python3.12/site-packages/jupyterlab_widgets-3.0.17.dist-info",
+    "version": "3.0.17"
+   }
+  ],
+  "kaleido": [
+   {
+    "installer": "pip",
+    "name": "kaleido",
+    "path": "<PREFIX>/lib/python3.12/site-packages/kaleido-1.5.0.dist-info",
+    "version": "1.5.0"
+   }
+  ],
+  "kiwisolver": [
+   {
+    "installer": "conda",
+    "name": "kiwisolver",
+    "path": "<PREFIX>/lib/python3.12/site-packages/kiwisolver-1.5.1.dist-info",
+    "version": "1.5.1"
+   }
+  ],
+  "laptrack": [
+   {
+    "installer": "conda",
+    "name": "laptrack",
+    "path": "<PREFIX>/lib/python3.12/site-packages/laptrack-0.17.1.dist-info",
+    "version": "0.17.1"
+   }
+  ],
+  "lark": [
+   {
+    "installer": "conda",
+    "name": "lark",
+    "path": "<PREFIX>/lib/python3.12/site-packages/lark-1.3.1.dist-info",
+    "version": "1.3.1"
+   }
+  ],
+  "lazy-loader": [
+   {
+    "installer": "conda",
+    "name": "lazy-loader",
+    "path": "<PREFIX>/lib/python3.12/site-packages/lazy_loader-0.6.dist-info",
+    "version": "0.6"
+   }
+  ],
+  "legacy-api-wrap": [
+   {
+    "installer": "conda",
+    "name": "legacy-api-wrap",
+    "path": "<PREFIX>/lib/python3.12/site-packages/legacy_api_wrap-1.5.dist-info",
+    "version": "1.5"
+   }
+  ],
+  "leidenalg": [
+   {
+    "installer": "conda",
+    "name": "leidenalg",
+    "path": "<PREFIX>/lib/python3.12/site-packages/leidenalg-0.12.0.dist-info",
+    "version": "0.12.0"
+   }
+  ],
+  "llvmlite": [
+   {
+    "installer": "conda",
+    "name": "llvmlite",
+    "path": "<PREFIX>/lib/python3.12/site-packages/llvmlite-0.50.0.dist-info",
+    "version": "0.50.0"
+   }
+  ],
+  "locket": [
+   {
+    "installer": "conda",
+    "name": "locket",
+    "path": "<PREFIX>/lib/python3.12/site-packages/locket-1.0.0.dist-info",
+    "version": "1.0.0"
+   }
+  ],
+  "logistro": [
+   {
+    "installer": "pip",
+    "name": "logistro",
+    "path": "<PREFIX>/lib/python3.12/site-packages/logistro-2.0.1.dist-info",
+    "version": "2.0.1"
+   }
+  ],
+  "looseversion": [
+   {
+    "installer": "conda",
+    "name": "looseversion",
+    "path": "<PREFIX>/lib/python3.12/site-packages/looseversion-1.3.0.dist-info",
+    "version": "1.3.0"
+   }
+  ],
+  "lxml": [
+   {
+    "installer": "pip",
+    "name": "lxml",
+    "path": "<PREFIX>/lib/python3.12/site-packages/lxml-6.1.3.dist-info",
+    "version": "6.1.3"
+   }
+  ],
+  "magicgui": [
+   {
+    "installer": "pip",
+    "name": "magicgui",
+    "path": "<PREFIX>/lib/python3.12/site-packages/magicgui-0.10.2.dist-info",
+    "version": "0.10.2"
+   }
+  ],
+  "mako": [
+   {
+    "installer": "conda",
+    "name": "Mako",
+    "path": "<PREFIX>/lib/python3.12/site-packages/mako-1.4.3.dist-info",
+    "version": "1.4.3"
+   }
+  ],
+  "markdown-it-py": [
+   {
+    "installer": "pip",
+    "name": "markdown-it-py",
+    "path": "<PREFIX>/lib/python3.12/site-packages/markdown_it_py-4.2.0.dist-info",
+    "version": "4.2.0"
+   }
+  ],
+  "markupsafe": [
+   {
+    "installer": "conda",
+    "name": "MarkupSafe",
+    "path": "<PREFIX>/lib/python3.12/site-packages/markupsafe-3.0.4.dist-info",
+    "version": "3.0.4"
+   }
+  ],
+  "matplotlib": [
+   {
+    "installer": "conda",
+    "name": "matplotlib",
+    "path": "<PREFIX>/lib/python3.12/site-packages/matplotlib-3.11.2.dist-info",
+    "version": "3.11.2"
+   }
+  ],
+  "matplotlib-inline": [
+   {
+    "installer": "conda",
+    "name": "matplotlib-inline",
+    "path": "<PREFIX>/lib/python3.12/site-packages/matplotlib_inline-0.2.2.dist-info",
+    "version": "0.2.2"
+   }
+  ],
+  "mdurl": [
+   {
+    "installer": "pip",
+    "name": "mdurl",
+    "path": "<PREFIX>/lib/python3.12/site-packages/mdurl-0.1.2.dist-info",
+    "version": "0.1.2"
+   }
+  ],
+  "mistune": [
+   {
+    "installer": "conda",
+    "name": "mistune",
+    "path": "<PREFIX>/lib/python3.12/site-packages/mistune-3.3.4.dist-info",
+    "version": "3.3.4"
+   }
+  ],
+  "mpmath": [
+   {
+    "installer": "pip",
+    "name": "mpmath",
+    "path": "<PREFIX>/lib/python3.12/site-packages/mpmath-1.3.0.dist-info",
+    "version": "1.3.0"
+   }
+  ],
+  "msgpack": [
+   {
+    "installer": "conda",
+    "name": "msgpack",
+    "path": "<PREFIX>/lib/python3.12/site-packages/msgpack-1.2.3.dist-info",
+    "version": "1.2.3"
+   }
+  ],
+  "msgspec": [
+   {
+    "installer": "conda",
+    "name": "msgspec",
+    "path": "<PREFIX>/lib/python3.12/site-packages/msgspec-0.22.0.dist-info",
+    "version": "0.22.0"
+   }
+  ],
+  "munkres": [
+   {
+    "installer": "",
+    "name": "munkres",
+    "path": "<PREFIX>/lib/python3.12/site-packages/munkres-1.1.4-py3.9.egg-info",
+    "version": "1.1.4"
+   }
+  ],
+  "napari": [
+   {
+    "installer": "pip",
+    "name": "napari",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari-0.9.2.dist-info",
+    "version": "0.9.2"
+   }
+  ],
+  "napari-annotation-project": [
+   {
+    "installer": "pip",
+    "name": "napari-annotation-project",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_annotation_project-0.2.0.dist-info",
+    "version": "0.2.0"
+   }
+  ],
+  "napari-console": [
+   {
+    "installer": "pip",
+    "name": "napari-console",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_console-0.1.4.dist-info",
+    "version": "0.1.4"
+   }
+  ],
+  "napari-convpaint": [
+   {
+    "installer": "pip",
+    "name": "napari-convpaint",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_convpaint-1.1.0.dist-info",
+    "version": "1.1.0"
+   }
+  ],
+  "napari-guitils": [
+   {
+    "installer": "pip",
+    "name": "napari-guitils",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_guitils-0.2.0.dist-info",
+    "version": "0.2.0"
+   }
+  ],
+  "napari-plugin-engine": [
+   {
+    "installer": "pip",
+    "name": "napari-plugin-engine",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_plugin_engine-0.2.1.dist-info",
+    "version": "0.2.1"
+   }
+  ],
+  "napari-resources": [
+   {
+    "installer": "pip",
+    "name": "napari-resources",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_resources-1.0.1.dist-info",
+    "version": "1.0.1"
+   }
+  ],
+  "napari-svg": [
+   {
+    "installer": "pip",
+    "name": "napari-svg",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_svg-0.2.1.dist-info",
+    "version": "0.2.1"
+   }
+  ],
+  "napari-track-classes": [
+   {
+    "installer": "pip",
+    "name": "napari-track-classes",
+    "path": "<PREFIX>/lib/python3.12/site-packages/napari_track_classes-0.1.0.dist-info",
+    "version": "0.1.0"
+   },
+   {
+    "installer": "",
+    "name": "napari-track-classes",
+    "path": "<HOME>/<OTHER>/napari_track_classes.egg-info",
+    "version": "0.1.0"
+   }
+  ],
+  "narwhals": [
+   {
+    "installer": "conda",
+    "name": "narwhals",
+    "path": "<PREFIX>/lib/python3.12/site-packages/narwhals-2.27.1.dist-info",
+    "version": "2.27.1"
+   }
+  ],
+  "natsort": [
+   {
+    "installer": "conda",
+    "name": "natsort",
+    "path": "<PREFIX>/lib/python3.12/site-packages/natsort-8.4.0.dist-info",
+    "version": "8.4.0"
+   }
+  ],
+  "nbclient": [
+   {
+    "installer": "conda",
+    "name": "nbclient",
+    "path": "<PREFIX>/lib/python3.12/site-packages/nbclient-0.11.0.dist-info",
+    "version": "0.11.0"
+   }
+  ],
+  "nbconvert": [
+   {
+    "installer": "conda",
+    "name": "nbconvert",
+    "path": "<PREFIX>/lib/python3.12/site-packages/nbconvert-7.17.2.dist-info",
+    "version": "7.17.2"
+   }
+  ],
+  "nbformat": [
+   {
+    "installer": "conda",
+    "name": "nbformat",
+    "path": "<PREFIX>/lib/python3.12/site-packages/nbformat-5.11.1.dist-info",
+    "version": "5.11.1"
+   }
+  ],
+  "nest-asyncio": [
+   {
+    "installer": "pip",
+    "name": "nest-asyncio",
+    "path": "<PREFIX>/lib/python3.12/site-packages/nest_asyncio-1.6.0.dist-info",
+    "version": "1.6.0"
+   }
+  ],
+  "nest-asyncio2": [
+   {
+    "installer": "conda",
+    "name": "nest-asyncio2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/nest_asyncio2-1.7.3.dist-info",
+    "version": "1.7.3"
+   }
+  ],
+  "networkx": [
+   {
+    "installer": "conda",
+    "name": "networkx",
+    "path": "<PREFIX>/lib/python3.12/site-packages/networkx-3.7.dist-info",
+    "version": "3.7"
+   }
+  ],
+  "notebook": [
+   {
+    "installer": "conda",
+    "name": "notebook",
+    "path": "<PREFIX>/lib/python3.12/site-packages/notebook-7.6.3.dist-info",
+    "version": "7.6.3"
+   }
+  ],
+  "notebook-shim": [
+   {
+    "installer": "conda",
+    "name": "notebook_shim",
+    "path": "<PREFIX>/lib/python3.12/site-packages/notebook_shim-0.2.4.dist-info",
+    "version": "0.2.4"
+   }
+  ],
+  "npe2": [
+   {
+    "installer": "pip",
+    "name": "npe2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/npe2-0.10.0.dist-info",
+    "version": "0.10.0"
+   }
+  ],
+  "numba": [
+   {
+    "installer": "conda",
+    "name": "numba",
+    "path": "<PREFIX>/lib/python3.12/site-packages/numba-0.68.0.dist-info",
+    "version": "0.68.0"
+   }
+  ],
+  "numcodecs": [
+   {
+    "installer": "conda",
+    "name": "numcodecs",
+    "path": "<PREFIX>/lib/python3.12/site-packages/numcodecs-0.17.0.dist-info",
+    "version": "0.17.0"
+   }
+  ],
+  "numpy": [
+   {
+    "installer": "pip",
+    "name": "numpy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/numpy-2.0.2.dist-info",
+    "version": "2.0.2"
+   }
+  ],
+  "omegaconf": [
+   {
+    "installer": "pip",
+    "name": "omegaconf",
+    "path": "<PREFIX>/lib/python3.12/site-packages/omegaconf-2.4.0.dist-info",
+    "version": "2.4.0"
+   }
+  ],
+  "opencv-python-headless": [
+   {
+    "installer": "pip",
+    "name": "opencv-python-headless",
+    "path": "<PREFIX>/lib/python3.12/site-packages/opencv_python_headless-5.0.0.93.dist-info",
+    "version": "5.0.0.93"
+   }
+  ],
+  "overrides": [
+   {
+    "installer": "conda",
+    "name": "overrides",
+    "path": "<PREFIX>/lib/python3.12/site-packages/overrides-7.7.0.dist-info",
+    "version": "7.7.0"
+   }
+  ],
+  "packaging": [
+   {
+    "installer": "conda",
+    "name": "packaging",
+    "path": "<PREFIX>/lib/python3.12/site-packages/packaging-26.3.dist-info",
+    "version": "26.3"
+   }
+  ],
+  "pandas": [
+   {
+    "installer": "conda",
+    "name": "pandas",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pandas-2.3.3.dist-info",
+    "version": "2.3.3"
+   }
+  ],
+  "pandocfilters": [
+   {
+    "installer": "conda",
+    "name": "pandocfilters",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pandocfilters-1.5.1.dist-info",
+    "version": "1.5.1"
+   }
+  ],
+  "parso": [
+   {
+    "installer": "conda",
+    "name": "parso",
+    "path": "<PREFIX>/lib/python3.12/site-packages/parso-0.8.7.dist-info",
+    "version": "0.8.7"
+   }
+  ],
+  "partd": [
+   {
+    "installer": "conda",
+    "name": "partd",
+    "path": "<PREFIX>/lib/python3.12/site-packages/partd-1.4.2.dist-info",
+    "version": "1.4.2"
+   }
+  ],
+  "patsy": [
+   {
+    "installer": "conda",
+    "name": "patsy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/patsy-1.0.3.dist-info",
+    "version": "1.0.3"
+   }
+  ],
+  "pexpect": [
+   {
+    "installer": "conda",
+    "name": "pexpect",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pexpect-4.9.0.dist-info",
+    "version": "4.9.0"
+   }
+  ],
+  "pillow": [
+   {
+    "installer": "conda",
+    "name": "pillow",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pillow-12.3.0.dist-info",
+    "version": "12.3.0"
+   }
+  ],
+  "pint": [
+   {
+    "installer": "pip",
+    "name": "Pint",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pint-0.26.1.dist-info",
+    "version": "0.26.1"
+   }
+  ],
+  "pip": [
+   {
+    "installer": "conda",
+    "name": "pip",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pip-26.2.1.dist-info",
+    "version": "26.2.1"
+   }
+  ],
+  "platformdirs": [
+   {
+    "installer": "conda",
+    "name": "platformdirs",
+    "path": "<PREFIX>/lib/python3.12/site-packages/platformdirs-4.13.4.dist-info",
+    "version": "4.13.4"
+   }
+  ],
+  "plotly": [
+   {
+    "installer": "conda",
+    "name": "plotly",
+    "path": "<PREFIX>/lib/python3.12/site-packages/plotly-7.1.0.dist-info",
+    "version": "7.1.0"
+   }
+  ],
+  "pluggy": [
+   {
+    "installer": "pip",
+    "name": "pluggy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pluggy-1.7.0.dist-info",
+    "version": "1.7.0"
+   }
+  ],
+  "pooch": [
+   {
+    "installer": "conda",
+    "name": "pooch",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pooch-1.9.0.dist-info",
+    "version": "1.9.0"
+   }
+  ],
+  "prometheus-client": [
+   {
+    "installer": "conda",
+    "name": "prometheus_client",
+    "path": "<PREFIX>/lib/python3.12/site-packages/prometheus_client-0.26.0.dist-info",
+    "version": "0.26.0"
+   }
+  ],
+  "prompt-toolkit": [
+   {
+    "installer": "conda",
+    "name": "prompt_toolkit",
+    "path": "<PREFIX>/lib/python3.12/site-packages/prompt_toolkit-3.0.53.dist-info",
+    "version": "3.0.53"
+   }
+  ],
+  "psutil": [
+   {
+    "installer": "conda",
+    "name": "psutil",
+    "path": "<PREFIX>/lib/python3.12/site-packages/psutil-7.2.2.dist-info",
+    "version": "7.2.2"
+   }
+  ],
+  "psygnal": [
+   {
+    "installer": "pip",
+    "name": "psygnal",
+    "path": "<PREFIX>/lib/python3.12/site-packages/psygnal-0.16.1.dist-info",
+    "version": "0.16.1"
+   }
+  ],
+  "ptyprocess": [
+   {
+    "installer": "conda",
+    "name": "ptyprocess",
+    "path": "<PREFIX>/lib/python3.12/site-packages/ptyprocess-0.7.0.dist-info",
+    "version": "0.7.0"
+   }
+  ],
+  "pure-eval": [
+   {
+    "installer": "conda",
+    "name": "pure_eval",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pure_eval-0.2.4.dist-info",
+    "version": "0.2.4"
+   }
+  ],
+  "pyclesperanto-prototype": [
+   {
+    "installer": "pip",
+    "name": "pyclesperanto_prototype",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyclesperanto_prototype-0.24.6.dist-info",
+    "version": "0.24.6"
+   }
+  ],
+  "pyconify": [
+   {
+    "installer": "pip",
+    "name": "pyconify",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyconify-0.2.1.dist-info",
+    "version": "0.2.1"
+   }
+  ],
+  "pycparser": [
+   {
+    "installer": "conda",
+    "name": "pycparser",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pycparser-3.11.dist-info",
+    "version": "3.11"
+   }
+  ],
+  "pydantic": [
+   {
+    "installer": "conda",
+    "name": "pydantic",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pydantic-2.14.1.dist-info",
+    "version": "2.14.1"
+   }
+  ],
+  "pydantic-core": [
+   {
+    "installer": "conda",
+    "name": "pydantic_core",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pydantic_core-2.50.1.dist-info",
+    "version": "2.50.1"
+   }
+  ],
+  "pydantic-extra-types": [
+   {
+    "installer": "pip",
+    "name": "pydantic-extra-types",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pydantic_extra_types-2.11.1.dist-info",
+    "version": "2.11.1"
+   }
+  ],
+  "pydantic-settings": [
+   {
+    "installer": "pip",
+    "name": "pydantic-settings",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pydantic_settings-2.16.0.dist-info",
+    "version": "2.16.0"
+   }
+  ],
+  "pygments": [
+   {
+    "installer": "conda",
+    "name": "Pygments",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pygments-2.21.0.dist-info",
+    "version": "2.21.0"
+   }
+  ],
+  "pynndescent": [
+   {
+    "installer": "conda",
+    "name": "pynndescent",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pynndescent-0.6.0.dist-info",
+    "version": "0.6.0"
+   }
+  ],
+  "pyobjc-core": [
+   {
+    "installer": "conda",
+    "name": "pyobjc-core",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyobjc_core-12.2.2.dist-info",
+    "version": "12.2.2"
+   }
+  ],
+  "pyobjc-framework-cocoa": [
+   {
+    "installer": "conda",
+    "name": "pyobjc-framework-Cocoa",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyobjc_framework_cocoa-12.2.2.dist-info",
+    "version": "12.2.2"
+   }
+  ],
+  "pyopencl": [
+   {
+    "installer": "conda",
+    "name": "pyopencl",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyopencl-2025.2.7.dist-info",
+    "version": "2025.2.7"
+   }
+  ],
+  "pyopengl": [
+   {
+    "installer": "pip",
+    "name": "PyOpenGL",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyopengl-3.1.10.dist-info",
+    "version": "3.1.10"
+   }
+  ],
+  "pyparsing": [
+   {
+    "installer": "conda",
+    "name": "pyparsing",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyparsing-3.3.3.dist-info",
+    "version": "3.3.3"
+   }
+  ],
+  "pypdf": [
+   {
+    "installer": "pip",
+    "name": "pypdf",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pypdf-6.21.1.dist-info",
+    "version": "6.21.1"
+   }
+  ],
+  "pypdfium2": [
+   {
+    "installer": "pip",
+    "name": "pypdfium2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pypdfium2-4.30.0.dist-info",
+    "version": "4.30.0"
+   }
+  ],
+  "pyproject-hooks": [
+   {
+    "installer": "pip",
+    "name": "pyproject_hooks",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyproject_hooks-1.3.3.dist-info",
+    "version": "1.3.3"
+   }
+  ],
+  "pyqt6": [
+   {
+    "installer": "pip",
+    "name": "PyQt6",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyqt6-6.10.2.dist-info",
+    "version": "6.10.2"
+   }
+  ],
+  "pyqt6-qt6": [
+   {
+    "installer": "pip",
+    "name": "PyQt6-Qt6",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyqt6_qt6-6.10.2.dist-info",
+    "version": "6.10.2"
+   }
+  ],
+  "pyqt6-sip": [
+   {
+    "installer": "pip",
+    "name": "PyQt6_sip",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyqt6_sip-13.13.0.dist-info",
+    "version": "13.13.0"
+   }
+  ],
+  "pyqtgraph": [
+   {
+    "installer": "pip",
+    "name": "pyqtgraph",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyqtgraph-0.14.0.dist-info",
+    "version": "0.14.0"
+   }
+  ],
+  "pysocks": [
+   {
+    "installer": "conda",
+    "name": "PySocks",
+    "path": "<PREFIX>/lib/python3.12/site-packages/PySocks-1.7.1.dist-info",
+    "version": "1.7.1"
+   }
+  ],
+  "pytest": [
+   {
+    "installer": "pip",
+    "name": "pytest",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pytest-9.1.1.dist-info",
+    "version": "9.1.1"
+   }
+  ],
+  "python-dateutil": [
+   {
+    "installer": "conda",
+    "name": "python-dateutil",
+    "path": "<PREFIX>/lib/python3.12/site-packages/python_dateutil-2.9.0.post0.dist-info",
+    "version": "2.9.0.post0"
+   }
+  ],
+  "python-dotenv": [
+   {
+    "installer": "pip",
+    "name": "python-dotenv",
+    "path": "<PREFIX>/lib/python3.12/site-packages/python_dotenv-1.2.4.dist-info",
+    "version": "1.2.4"
+   }
+  ],
+  "python-json-logger": [
+   {
+    "installer": "conda",
+    "name": "python-json-logger",
+    "path": "<PREFIX>/lib/python3.12/site-packages/python_json_logger-4.2.0.dist-info",
+    "version": "4.2.0"
+   }
+  ],
+  "pytools": [
+   {
+    "installer": "conda",
+    "name": "pytools",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pytools-2026.1.1.dist-info",
+    "version": "2026.1.1"
+   }
+  ],
+  "pytz": [
+   {
+    "installer": "conda",
+    "name": "pytz",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pytz-2026.5.dist-info",
+    "version": "2026.5"
+   }
+  ],
+  "pywavelets": [
+   {
+    "installer": "conda",
+    "name": "PyWavelets",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pywavelets-1.10.0.dist-info",
+    "version": "1.10.0"
+   }
+  ],
+  "pyyaml": [
+   {
+    "installer": "conda",
+    "name": "PyYAML",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyyaml-6.0.3.dist-info",
+    "version": "6.0.3"
+   }
+  ],
+  "pyzmq": [
+   {
+    "installer": "conda",
+    "name": "pyzmq",
+    "path": "<PREFIX>/lib/python3.12/site-packages/pyzmq-27.2.0.dist-info",
+    "version": "27.2.0"
+   }
+  ],
+  "qtconsole": [
+   {
+    "installer": "pip",
+    "name": "qtconsole",
+    "path": "<PREFIX>/lib/python3.12/site-packages/qtconsole-5.7.2.dist-info",
+    "version": "5.7.2"
+   }
+  ],
+  "qtpy": [
+   {
+    "installer": "pip",
+    "name": "QtPy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/QtPy-2.4.3.dist-info",
+    "version": "2.4.3"
+   }
+  ],
+  "readlif": [
+   {
+    "installer": "conda",
+    "name": "readlif",
+    "path": "<PREFIX>/lib/python3.12/site-packages/readlif-0.6.6.dist-info",
+    "version": "0.6.6"
+   }
+  ],
+  "referencing": [
+   {
+    "installer": "conda",
+    "name": "referencing",
+    "path": "<PREFIX>/lib/python3.12/site-packages/referencing-0.37.0.dist-info",
+    "version": "0.37.0"
+   }
+  ],
+  "requests": [
+   {
+    "installer": "conda",
+    "name": "requests",
+    "path": "<PREFIX>/lib/python3.12/site-packages/requests-2.34.2.dist-info",
+    "version": "2.34.2"
+   }
+  ],
+  "rfc3339-validator": [
+   {
+    "installer": "conda",
+    "name": "rfc3339_validator",
+    "path": "<PREFIX>/lib/python3.12/site-packages/rfc3339_validator-0.1.4.dist-info",
+    "version": "0.1.4"
+   }
+  ],
+  "rfc3986-validator": [
+   {
+    "installer": "conda",
+    "name": "rfc3986-validator",
+    "path": "<PREFIX>/lib/python3.12/site-packages/rfc3986_validator-0.1.1.dist-info",
+    "version": "0.1.1"
+   }
+  ],
+  "rfc3987-syntax": [
+   {
+    "installer": "conda",
+    "name": "rfc3987-syntax",
+    "path": "<PREFIX>/lib/python3.12/site-packages/rfc3987_syntax-1.1.0.dist-info",
+    "version": "1.1.0"
+   }
+  ],
+  "rich": [
+   {
+    "installer": "pip",
+    "name": "rich",
+    "path": "<PREFIX>/lib/python3.12/site-packages/rich-15.0.0.dist-info",
+    "version": "15.0.0"
+   }
+  ],
+  "roifile": [
+   {
+    "installer": "pip",
+    "name": "roifile",
+    "path": "<PREFIX>/lib/python3.12/site-packages/roifile-2026.2.10.dist-info",
+    "version": "2026.2.10"
+   }
+  ],
+  "rpds-py": [
+   {
+    "installer": "conda",
+    "name": "rpds-py",
+    "path": "<PREFIX>/lib/python3.12/site-packages/rpds_py-2026.9.1.dist-info",
+    "version": "2026.9.1"
+   }
+  ],
+  "safetensors": [
+   {
+    "installer": "pip",
+    "name": "safetensors",
+    "path": "<PREFIX>/lib/python3.12/site-packages/safetensors-0.8.0.dist-info",
+    "version": "0.8.0"
+   }
+  ],
+  "scanpy": [
+   {
+    "installer": "conda",
+    "name": "scanpy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/scanpy-1.12.4.dist-info",
+    "version": "1.12.4"
+   }
+  ],
+  "scikit-image": [
+   {
+    "installer": "conda",
+    "name": "scikit-image",
+    "path": "<PREFIX>/lib/python3.12/site-packages/scikit_image-0.25.2.dist-info",
+    "version": "0.25.2"
+   }
+  ],
+  "scikit-learn": [
+   {
+    "installer": "conda",
+    "name": "scikit-learn",
+    "path": "<PREFIX>/lib/python3.12/site-packages/scikit_learn-1.9.1.dist-info",
+    "version": "1.9.1"
+   }
+  ],
+  "scipy": [
+   {
+    "installer": "pip",
+    "name": "scipy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/scipy-1.17.1.dist-info",
+    "version": "1.17.1"
+   }
+  ],
+  "scverse-misc": [
+   {
+    "installer": "conda",
+    "name": "scverse-misc",
+    "path": "<PREFIX>/lib/python3.12/site-packages/scverse_misc-0.1.7.dist-info",
+    "version": "0.1.7"
+   }
+  ],
+  "seaborn": [
+   {
+    "installer": "conda",
+    "name": "seaborn",
+    "path": "<PREFIX>/lib/python3.12/site-packages/seaborn-0.13.2.dist-info",
+    "version": "0.13.2"
+   }
+  ],
+  "send2trash": [
+   {
+    "installer": "conda",
+    "name": "Send2Trash",
+    "path": "<PREFIX>/lib/python3.12/site-packages/send2trash-2.1.0.dist-info",
+    "version": "2.1.0"
+   }
+  ],
+  "session-info2": [
+   {
+    "installer": "conda",
+    "name": "session-info2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/session_info2-0.4.2.dist-info",
+    "version": "0.4.2"
+   }
+  ],
+  "setuptools": [
+   {
+    "installer": "",
+    "name": "setuptools",
+    "path": "<PREFIX>/lib/python3.12/site-packages/setuptools-84.0.0-py3.10.egg-info",
+    "version": "84.0.0"
+   }
+  ],
+  "shellingham": [
+   {
+    "installer": "pip",
+    "name": "shellingham",
+    "path": "<PREFIX>/lib/python3.12/site-packages/shellingham-1.5.4.dist-info",
+    "version": "1.5.4"
+   }
+  ],
+  "simplejson": [
+   {
+    "installer": "pip",
+    "name": "simplejson",
+    "path": "<PREFIX>/lib/python3.12/site-packages/simplejson-4.2.0.dist-info",
+    "version": "4.2.0"
+   }
+  ],
+  "siphash24": [
+   {
+    "installer": "conda",
+    "name": "siphash24",
+    "path": "<PREFIX>/lib/python3.12/site-packages/siphash24-1.9.dist-info",
+    "version": "1.9"
+   }
+  ],
+  "six": [
+   {
+    "installer": "conda",
+    "name": "six",
+    "path": "<PREFIX>/lib/python3.12/site-packages/six-1.17.0.dist-info",
+    "version": "1.17.0"
+   }
+  ],
+  "sniffio": [
+   {
+    "installer": "conda",
+    "name": "sniffio",
+    "path": "<PREFIX>/lib/python3.12/site-packages/sniffio-1.3.1.dist-info",
+    "version": "1.3.1"
+   }
+  ],
+  "soupsieve": [
+   {
+    "installer": "conda",
+    "name": "soupsieve",
+    "path": "<PREFIX>/lib/python3.12/site-packages/soupsieve-3.0.3.dist-info",
+    "version": "3.0.3"
+   }
+  ],
+  "stack-data": [
+   {
+    "installer": "conda",
+    "name": "stack_data",
+    "path": "<PREFIX>/lib/python3.12/site-packages/stack_data-0.6.3.dist-info",
+    "version": "0.6.3"
+   }
+  ],
+  "statsmodels": [
+   {
+    "installer": "conda",
+    "name": "statsmodels",
+    "path": "<PREFIX>/lib/python3.12/site-packages/statsmodels-0.15.0.dist-info",
+    "version": "0.15.0"
+   }
+  ],
+  "superqt": [
+   {
+    "installer": "pip",
+    "name": "superqt",
+    "path": "<PREFIX>/lib/python3.12/site-packages/superqt-0.9.0.dist-info",
+    "version": "0.9.0"
+   }
+  ],
+  "sympy": [
+   {
+    "installer": "pip",
+    "name": "sympy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/sympy-1.14.0.dist-info",
+    "version": "1.14.0"
+   }
+  ],
+  "terminado": [
+   {
+    "installer": "conda",
+    "name": "terminado",
+    "path": "<PREFIX>/lib/python3.12/site-packages/terminado-0.18.1.dist-info",
+    "version": "0.18.1"
+   }
+  ],
+  "texttable": [
+   {
+    "installer": "conda",
+    "name": "texttable",
+    "path": "<PREFIX>/lib/python3.12/site-packages/texttable-1.7.2.dist-info",
+    "version": "1.7.2"
+   }
+  ],
+  "threadpoolctl": [
+   {
+    "installer": "conda",
+    "name": "threadpoolctl",
+    "path": "<PREFIX>/lib/python3.12/site-packages/threadpoolctl-3.7.0.dist-info",
+    "version": "3.7.0"
+   }
+  ],
+  "tifffile": [
+   {
+    "installer": "pip",
+    "name": "tifffile",
+    "path": "<PREFIX>/lib/python3.12/site-packages/tifffile-2026.3.3.dist-info",
+    "version": "2026.3.3"
+   }
+  ],
+  "timm": [
+   {
+    "installer": "pip",
+    "name": "timm",
+    "path": "<PREFIX>/lib/python3.12/site-packages/timm-1.0.30.dist-info",
+    "version": "1.0.30"
+   }
+  ],
+  "tinycss2": [
+   {
+    "installer": "conda",
+    "name": "tinycss2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/tinycss2-1.4.0.dist-info",
+    "version": "1.4.0"
+   }
+  ],
+  "tomli": [
+   {
+    "installer": "conda",
+    "name": "tomli",
+    "path": "<PREFIX>/lib/python3.12/site-packages/tomli-2.5.0.dist-info",
+    "version": "2.5.0"
+   }
+  ],
+  "tomli-w": [
+   {
+    "installer": "pip",
+    "name": "tomli_w",
+    "path": "<PREFIX>/lib/python3.12/site-packages/tomli_w-1.2.0.dist-info",
+    "version": "1.2.0"
+   }
+  ],
+  "toolz": [
+   {
+    "installer": "conda",
+    "name": "toolz",
+    "path": "<PREFIX>/lib/python3.12/site-packages/toolz-1.2.0.dist-info",
+    "version": "1.2.0"
+   }
+  ],
+  "torch": [
+   {
+    "installer": "pip",
+    "name": "torch",
+    "path": "<PREFIX>/lib/python3.12/site-packages/torch-2.14.1.dist-info",
+    "version": "2.14.1"
+   }
+  ],
+  "torchaudio": [
+   {
+    "installer": "pip",
+    "name": "torchaudio",
+    "path": "<PREFIX>/lib/python3.12/site-packages/torchaudio-2.11.0.dist-info",
+    "version": "2.11.0"
+   }
+  ],
+  "torchsummary": [
+   {
+    "installer": "pip",
+    "name": "torchsummary",
+    "path": "<PREFIX>/lib/python3.12/site-packages/torchsummary-1.5.1.dist-info",
+    "version": "1.5.1"
+   }
+  ],
+  "torchvision": [
+   {
+    "installer": "pip",
+    "name": "torchvision",
+    "path": "<PREFIX>/lib/python3.12/site-packages/torchvision-0.29.1.dist-info",
+    "version": "0.29.1"
+   }
+  ],
+  "tornado": [
+   {
+    "installer": "conda",
+    "name": "tornado",
+    "path": "<PREFIX>/lib/python3.12/site-packages/tornado-6.5.10.dist-info",
+    "version": "6.5.10"
+   }
+  ],
+  "tqdm": [
+   {
+    "installer": "conda",
+    "name": "tqdm",
+    "path": "<PREFIX>/lib/python3.12/site-packages/tqdm-4.70.1.dist-info",
+    "version": "4.70.1"
+   }
+  ],
+  "trackpy": [
+   {
+    "installer": "conda",
+    "name": "trackpy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/trackpy-0.7.dist-info",
+    "version": "0.7"
+   }
+  ],
+  "traitlets": [
+   {
+    "installer": "conda",
+    "name": "traitlets",
+    "path": "<PREFIX>/lib/python3.12/site-packages/traitlets-5.16.1.dist-info",
+    "version": "5.16.1"
+   }
+  ],
+  "transforms3d": [
+   {
+    "installer": "pip",
+    "name": "transforms3d",
+    "path": "<PREFIX>/lib/python3.12/site-packages/transforms3d-0.4.2.dist-info",
+    "version": "0.4.2"
+   }
+  ],
+  "truststore": [
+   {
+    "installer": "pip",
+    "name": "truststore",
+    "path": "<PREFIX>/lib/python3.12/site-packages/truststore-0.10.5.dist-info",
+    "version": "0.10.5"
+   }
+  ],
+  "typer": [
+   {
+    "installer": "pip",
+    "name": "typer",
+    "path": "<PREFIX>/lib/python3.12/site-packages/typer-0.27.3.dist-info",
+    "version": "0.27.3"
+   }
+  ],
+  "typing-extensions": [
+   {
+    "installer": "conda",
+    "name": "typing_extensions",
+    "path": "<PREFIX>/lib/python3.12/site-packages/typing_extensions-4.16.0.dist-info",
+    "version": "4.16.0"
+   }
+  ],
+  "typing-inspection": [
+   {
+    "installer": "conda",
+    "name": "typing-inspection",
+    "path": "<PREFIX>/lib/python3.12/site-packages/typing_inspection-0.4.4.dist-info",
+    "version": "0.4.4"
+   }
+  ],
+  "typing-utils": [
+   {
+    "installer": "conda",
+    "name": "typing_utils",
+    "path": "<PREFIX>/lib/python3.12/site-packages/typing_utils-0.1.0.dist-info",
+    "version": "0.1.0"
+   }
+  ],
+  "tzdata": [
+   {
+    "installer": "conda",
+    "name": "tzdata",
+    "path": "<PREFIX>/lib/python3.12/site-packages/tzdata-2026.5.dist-info",
+    "version": "2026.5"
+   }
+  ],
+  "umap-learn": [
+   {
+    "installer": "conda",
+    "name": "umap-learn",
+    "path": "<PREFIX>/lib/python3.12/site-packages/umap_learn-0.5.12.dist-info",
+    "version": "0.5.12"
+   }
+  ],
+  "unicodedata2": [
+   {
+    "installer": "conda",
+    "name": "unicodedata2",
+    "path": "<PREFIX>/lib/python3.12/site-packages/unicodedata2-18.0.0.dist-info",
+    "version": "18.0.0"
+   }
+  ],
+  "uri-template": [
+   {
+    "installer": "conda",
+    "name": "uri-template",
+    "path": "<PREFIX>/lib/python3.12/site-packages/uri_template-1.3.0.dist-info",
+    "version": "1.3.0"
+   }
+  ],
+  "urllib3": [
+   {
+    "installer": "conda",
+    "name": "urllib3",
+    "path": "<PREFIX>/lib/python3.12/site-packages/urllib3-2.8.0.dist-info",
+    "version": "2.8.0"
+   }
+  ],
+  "vispy": [
+   {
+    "installer": "pip",
+    "name": "vispy",
+    "path": "<PREFIX>/lib/python3.12/site-packages/vispy-0.17.0.dist-info",
+    "version": "0.17.0"
+   }
+  ],
+  "wcwidth": [
+   {
+    "installer": "conda",
+    "name": "wcwidth",
+    "path": "<PREFIX>/lib/python3.12/site-packages/wcwidth-0.9.2.dist-info",
+    "version": "0.9.2"
+   }
+  ],
+  "webcolors": [
+   {
+    "installer": "conda",
+    "name": "webcolors",
+    "path": "<PREFIX>/lib/python3.12/site-packages/webcolors-25.10.0.dist-info",
+    "version": "25.10.0"
+   }
+  ],
+  "webencodings": [
+   {
+    "installer": "conda",
+    "name": "webencodings",
+    "path": "<PREFIX>/lib/python3.12/site-packages/webencodings-0.5.1.dist-info",
+    "version": "0.5.1"
+   }
+  ],
+  "websocket-client": [
+   {
+    "installer": "conda",
+    "name": "websocket-client",
+    "path": "<PREFIX>/lib/python3.12/site-packages/websocket_client-1.9.2.dist-info",
+    "version": "1.9.2"
+   }
+  ],
+  "wheel": [
+   {
+    "installer": "",
+    "name": "wheel",
+    "path": "<PREFIX>/lib/python3.12/site-packages/wheel-0.48.0.dist-info",
+    "version": "0.48.0"
+   }
+  ],
+  "widgetsnbextension": [
+   {
+    "installer": "conda",
+    "name": "widgetsnbextension",
+    "path": "<PREFIX>/lib/python3.12/site-packages/widgetsnbextension-4.0.16.dist-info",
+    "version": "4.0.16"
+   }
+  ],
+  "wrapt": [
+   {
+    "installer": "conda",
+    "name": "wrapt",
+    "path": "<PREFIX>/lib/python3.12/site-packages/wrapt-2.5.1.dist-info",
+    "version": "2.5.1"
+   }
+  ],
+  "xarray": [
+   {
+    "installer": "conda",
+    "name": "xarray",
+    "path": "<PREFIX>/lib/python3.12/site-packages/xarray-2026.9.0.dist-info",
+    "version": "2026.9.0"
+   }
+  ],
+  "zarr": [
+   {
+    "installer": "conda",
+    "name": "zarr",
+    "path": "<PREFIX>/lib/python3.12/site-packages/zarr-3.4.1.dist-info",
+    "version": "3.4.1"
+   }
+  ],
+  "zipp": [
+   {
+    "installer": "conda",
+    "name": "zipp",
+    "path": "<PREFIX>/lib/python3.12/site-packages/zipp-4.1.1.dist-info",
+    "version": "4.1.1"
+   }
+  ]
+ },
+ "executable": "<PREFIX>/bin/python",
+ "omp": {
+  "cvxopt": [
+   {
+    "path": "<PREFIX>/lib/python3.12/site-packages/cvxopt/.dylibs/libgomp.1.dylib",
+    "realpath": "<PREFIX>/lib/python3.12/site-packages/cvxopt/.dylibs/libgomp.1.dylib"
+   }
+  ],
+  "lib_dir": "<PREFIX>/lib",
+  "prefix_lib": [
+   "<PREFIX>/lib/libomp.dylib"
+  ],
+  "site": "<PREFIX>/lib/python3.12/site-packages",
+  "torch": [
+   {
+    "path": "<PREFIX>/lib/python3.12/site-packages/torch/lib/libomp.dylib",
+    "realpath": "<PREFIX>/lib/python3.12/site-packages/torch/lib/libomp.dylib"
+   }
+  ]
+ },
+ "prefix": "<PREFIX>",
+ "python": "3.12",
+ "spec_ok": {
+  "cellpose": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "3.1.1.2"
+  },
+  "conda:aicspylibczi:aicspylibczi": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "3.3.1"
+  },
+  "conda:anndata:anndata": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.12.19"
+  },
+  "conda:czifile:czifile": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "2026.10.14"
+  },
+  "conda:dask-core:dask": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "2026.8.0"
+  },
+  "conda:dtaidistance:dtaidistance": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "2.5.1"
+  },
+  "conda:h5py:h5py": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "3.16.0"
+  },
+  "conda:hmmlearn:hmmlearn": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.3.3"
+  },
+  "conda:igraph:igraph": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "1.0.0"
+  },
+  "conda:imageio:imageio": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "2.38.1"
+  },
+  "conda:ipyfilechooser:ipyfilechooser": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.6.0"
+  },
+  "conda:ipykernel:ipykernel": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "6.31.0"
+  },
+  "conda:ipython:ipython": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "9.17.1"
+  },
+  "conda:ipywidgets:ipywidgets": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "8.1.9"
+  },
+  "conda:joblib:joblib": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "1.6.0"
+  },
+  "conda:jupyter-client:jupyter-client": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "8.10.0"
+  },
+  "conda:jupyter:jupyter": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "1.1.1"
+  },
+  "conda:jupyterlab-widgets:jupyterlab-widgets": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "3.0.17"
+  },
+  "conda:jupyterlab:jupyterlab": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "4.6.4"
+  },
+  "conda:laptrack:laptrack": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.17.1"
+  },
+  "conda:leidenalg:leidenalg": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.12.0"
+  },
+  "conda:matplotlib-base:matplotlib": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "3.11.2"
+  },
+  "conda:networkx:networkx": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "3.7"
+  },
+  "conda:numba:numba": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.68.0"
+  },
+  "conda:numcodecs:numcodecs": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.17.0"
+  },
+  "conda:numpy:numpy": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "2.0.2"
+  },
+  "conda:pandas:pandas": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "2.3.3"
+  },
+  "conda:pillow:pillow": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "12.3.0"
+  },
+  "conda:pip:pip": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "26.2.1"
+  },
+  "conda:plotly:plotly": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "7.1.0"
+  },
+  "conda:pocl:pocl": {
+   "installer": null,
+   "status": "missing",
+   "version": null
+  },
+  "conda:psutil:psutil": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "7.2.2"
+  },
+  "conda:pyopencl:pyopencl": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "2025.2.7"
+  },
+  "conda:pyyaml:pyyaml": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "6.0.3"
+  },
+  "conda:readlif:readlif": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.6.6"
+  },
+  "conda:scanpy:scanpy": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "1.12.4"
+  },
+  "conda:scikit-image:scikit-image": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.25.2"
+  },
+  "conda:scikit-learn:scikit-learn": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "1.9.1"
+  },
+  "conda:scipy:scipy": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "1.17.1"
+  },
+  "conda:seaborn:seaborn": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.13.2"
+  },
+  "conda:setuptools:setuptools": {
+   "installer": "",
+   "status": "ok",
+   "version": "84.0.0"
+  },
+  "conda:threadpoolctl:threadpoolctl": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "3.7.0"
+  },
+  "conda:tifffile:tifffile": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "2026.3.3"
+  },
+  "conda:tqdm:tqdm": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "4.70.1"
+  },
+  "conda:trackpy:trackpy": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.7"
+  },
+  "conda:traitlets:traitlets": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "5.16.1"
+  },
+  "conda:umap-learn:umap-learn": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "0.5.12"
+  },
+  "conda:wheel:wheel": {
+   "installer": "",
+   "status": "ok",
+   "version": "0.48.0"
+  },
+  "conda:zarr:zarr": {
+   "installer": "conda",
+   "status": "ok",
+   "version": "3.4.1"
+  },
+  "convpaint": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "1.1.0"
+  },
+  "pip:PyQt6-Qt6!=6.11.0,!=6.11.1": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "6.10.2"
+  },
+  "pip:PyQt6>6.5,!=6.11.0,!=6.11.1": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "6.10.2"
+  },
+  "pip:anthropic>=2.5,<3": {
+   "installer": null,
+   "status": "missing",
+   "version": null
+  },
+  "pip:apoc>=0.12": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.12.0"
+  },
+  "pip:btrack>=0.6": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.7.0"
+  },
+  "pip:imageio-ffmpeg>=0.5.1": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.6.0"
+  },
+  "pip:kaleido>=1.2": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "1.5.0"
+  },
+  "pip:keyring>=25.7": {
+   "installer": null,
+   "status": "missing",
+   "version": null
+  },
+  "pip:magicgui>=0.10": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.10.2"
+  },
+  "pip:napari-console>=0.1.4": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.1.4"
+  },
+  "pip:napari-svg>=0.2": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.2.1"
+  },
+  "pip:napari[pyqt6]>=0.9.2,<0.10": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.9.2"
+  },
+  "pip:openai>=3.46,<4": {
+   "installer": null,
+   "status": "missing",
+   "version": null
+  },
+  "pip:pyopengl>=3.1.10": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "3.1.10"
+  },
+  "pip:pypdf>=6.7": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "6.21.1"
+  },
+  "pip:pypdfium2>=4,<5": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "4.30.0"
+  },
+  "pip:qtpy>=2.4": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "2.4.3"
+  },
+  "pip:superqt>=0.7.8": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.9.0"
+  },
+  "pip:torchsummary>=1.5.1": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "1.5.1"
+  },
+  "pip:vispy>=0.17,<0.18": {
+   "installer": "pip",
+   "status": "ok",
+   "version": "0.17.0"
+  }
+ },
+ "ver_ok": {
+  "record:aicspylibczi": "ok",
+  "record:anndata": "ok",
+  "record:czifile": "ok",
+  "record:dask-core": "ok",
+  "record:dtaidistance": "ok",
+  "record:h5py": "ok",
+  "record:hmmlearn": "ok",
+  "record:igraph": "ok",
+  "record:imageio": "ok",
+  "record:ipyfilechooser": "ok",
+  "record:ipykernel": "ok",
+  "record:ipython": "ok",
+  "record:ipywidgets": "ok",
+  "record:joblib": "ok",
+  "record:jupyter": "ok",
+  "record:jupyter-client": "ok",
+  "record:jupyterlab": "ok",
+  "record:jupyterlab-widgets": "ok",
+  "record:laptrack": "ok",
+  "record:leidenalg": "ok",
+  "record:matplotlib-base": "ok",
+  "record:networkx": "ok",
+  "record:numba": "ok",
+  "record:numcodecs": "ok",
+  "record:numpy": "ok",
+  "record:pandas": "ok",
+  "record:pillow": "ok",
+  "record:pip": "ok",
+  "record:plotly": "ok",
+  "record:psutil": "ok",
+  "record:pyopencl": "ok",
+  "record:pyyaml": "ok",
+  "record:readlif": "ok",
+  "record:scanpy": "ok",
+  "record:scikit-image": "ok",
+  "record:scikit-learn": "ok",
+  "record:scipy": "ok",
+  "record:seaborn": "ok",
+  "record:setuptools": "ok",
+  "record:tifffile": "ok",
+  "record:tqdm": "ok",
+  "record:trackpy": "ok",
+  "record:traitlets": "ok",
+  "record:umap-learn": "ok",
+  "record:wheel": "ok",
+  "record:zarr": "ok"
+ }
+}

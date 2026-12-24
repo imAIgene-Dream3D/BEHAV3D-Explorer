@@ -20,9 +20,17 @@ The buffer wraps a zarr-backed dask array (the on-disk
 
 The on-disk file is touched **only** by :meth:`save`; until then every
 edit lives in memory and can be discarded with :meth:`discard`.
+
+Thread safety: the editor builds the lifetime index in a background thread
+(:meth:`EditBuffer.build_lifetime_index`) while the user keeps editing on the
+GUI thread. One re-entrant lock guards the frame cache, the dirty frames, the
+array reference and the lifetime / max-label caches; slow reads and scans run
+outside the lock. :meth:`save` and :meth:`discard` bump a generation counter,
+so a read or scan that started before them never stores its (stale) result.
 """
 from __future__ import annotations
 
+import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -103,6 +111,25 @@ class EditBuffer:
         # when it was written (set by save()).
         self.last_record_error: Optional[str] = None
 
+        # --- Thread safety (see module docstring) -------------------------
+        # Guards _cache, _dirty, _darr, _lifetime_cache, _max_label, _gen and
+        # the scan bookkeeping below. Re-entrant, because commit() and save()
+        # may be called while the same thread is inside peek().
+        self._lock = threading.RLock()
+        # Bumped by save()/discard() in the same locked section that clears
+        # the caches and swaps _darr. A read or scan only stores its result
+        # if the generation is unchanged.
+        self._gen: int = 0
+        # Number of cache-filling scans running, and the labels invalidated
+        # (by commit()/invalidate_lifetime()) while any of them ran; a scan
+        # does not write those labels.
+        self._scans_running: int = 0
+        self._invalidated_during_scan: set = set()
+        # Highest label in any frame committed since the last save/discard.
+        # Folded into scan results, so a commit that races a max-label scan
+        # can never make max_label() too low.
+        self._dirty_max: int = 0
+
     # ------------------------------------------------------------------
     # Listener / observer API
     # ------------------------------------------------------------------
@@ -122,17 +149,40 @@ class EditBuffer:
     def peek(self, t: int) -> np.ndarray:
         """Return the current state of frame ``t`` (dirty or on-disk)."""
         t = int(t)
-        if t in self._dirty:
-            return self._dirty[t]
-        if t in self._cache:
+        with self._lock:
+            if t in self._dirty:
+                return self._dirty[t]
+            if t in self._cache:
+                self._cache.move_to_end(t)
+                return self._cache[t]
+            gen, darr = self._gen, self._darr
+        # Slow disk read outside the lock.
+        frame = np.asarray(darr[t])
+        with self._lock:
+            if t in self._dirty:
+                return self._dirty[t]
+            if self._gen != gen:
+                # save()/discard() ran during the read: the frame may be
+                # stale, so return it without caching.
+                return frame
+            self._cache[t] = frame
             self._cache.move_to_end(t)
-            return self._cache[t]
-        frame = np.asarray(self._darr[t])
-        self._cache[t] = frame
-        if len(self._cache) > self.cache_size:
-            # Drop oldest unmutated frame.
-            self._cache.popitem(last=False)
+            if len(self._cache) > self.cache_size:
+                # Drop oldest unmutated frame.
+                self._cache.popitem(last=False)
         return frame
+
+    def _begin_scan(self) -> int:
+        """Register a cache-filling scan; return the generation it started in."""
+        with self._lock:
+            self._scans_running += 1
+            return self._gen
+
+    def _end_scan(self) -> None:
+        with self._lock:
+            self._scans_running -= 1
+            if self._scans_running == 0:
+                self._invalidated_during_scan.clear()
 
     def unique_labels(self) -> np.ndarray:
         """Return the set of unique non-zero labels across the whole volume.
@@ -157,17 +207,27 @@ class EditBuffer:
 
         The cache is cleared by :meth:`save` / :meth:`discard`.
         """
-        if self._max_label is not None:
-            return self._max_label
-        # First call: full scan.
-        T = int(self.shape[0])
-        cur_max = 0
-        for t in range(T):
-            frame = self.peek(t)
-            if frame.size:
-                cur_max = max(cur_max, int(frame.max()))
-        self._max_label = cur_max
-        return self._max_label
+        with self._lock:
+            if self._max_label is not None:
+                return self._max_label
+        # First call: full scan (outside the lock).
+        gen = self._begin_scan()
+        try:
+            T = int(self.shape[0])
+            cur_max = 0
+            for t in range(T):
+                frame = self.peek(t)
+                if frame.size:
+                    cur_max = max(cur_max, int(frame.max()))
+            with self._lock:
+                cur_max = max(cur_max, self._dirty_max)
+                if self._max_label is not None:
+                    cur_max = max(cur_max, self._max_label)
+                if self._gen == gen:
+                    self._max_label = cur_max
+            return cur_max
+        finally:
+            self._end_scan()
 
     # ------------------------------------------------------------------
     # Lifetime cache helpers
@@ -184,24 +244,33 @@ class EditBuffer:
         scans on first use.
         """
         label_id = int(label_id)
-        if label_id in self._lifetime_cache:
-            return self._lifetime_cache[label_id]
-        T = int(self.shape[0])
-        first: Optional[int] = None
-        last: Optional[int] = None
-        for t in range(T):
-            frame = self.peek(t)
-            if (frame == label_id).any():
-                if first is None:
-                    first = t
-                last = t
-        if first is not None:
-            self._lifetime_cache[label_id] = (first, last)  # type: ignore[assignment]
-        return first, last
+        with self._lock:
+            if label_id in self._lifetime_cache:
+                return self._lifetime_cache[label_id]
+        # Cache miss: full scan (outside the lock).
+        gen = self._begin_scan()
+        try:
+            T = int(self.shape[0])
+            first: Optional[int] = None
+            last: Optional[int] = None
+            for t in range(T):
+                frame = self.peek(t)
+                if (frame == label_id).any():
+                    if first is None:
+                        first = t
+                    last = t
+            with self._lock:
+                if (first is not None and self._gen == gen
+                        and label_id not in self._invalidated_during_scan):
+                    self._lifetime_cache[label_id] = (first, last)  # type: ignore[assignment]
+            return first, last
+        finally:
+            self._end_scan()
 
     def build_lifetime_index(
         self,
         progress_cb: Optional[Callable[[int, int], None]] = None,
+        is_interrupted: Optional[Callable[[], bool]] = None,
     ) -> None:
         """Scan the entire volume once and populate the lifetime cache.
 
@@ -211,51 +280,73 @@ class EditBuffer:
         This is called in a background thread when the editor opens so
         the user does not block on first label click.
 
+        Edits made while the scan runs are safe: labels touched by
+        :meth:`commit` / :meth:`invalidate_lifetime` are not written, and
+        nothing is written at all if :meth:`save` or :meth:`discard` ran.
+
         Parameters
         ----------
         progress_cb:
             Optional ``(current_frame, total_frames)`` callback invoked
             after each timepoint is processed.
         is_interrupted:
-            Optional callback returning True if the scan should abort early.
+            Optional callback returning True if the scan should abort early;
+            checked before each timepoint. An interrupted scan writes
+            nothing.
         """
-        T = int(self.shape[0])
-        # first_seen[label] → t_first, last_seen[label] → t_last
-        first_seen: Dict[int, int] = {}
-        last_seen: Dict[int, int] = {}
-        cur_max = 0
+        gen = self._begin_scan()
+        try:
+            T = int(self.shape[0])
+            # first_seen[label] → t_first, last_seen[label] → t_last
+            first_seen: Dict[int, int] = {}
+            last_seen: Dict[int, int] = {}
+            cur_max = 0
 
-        for t in range(T):
-            if is_interrupted is not None and is_interrupted():
-                return
-            frame = self.peek(t)
-            if frame.size:
-                cur_max = max(cur_max, int(frame.max()))
-            for lbl in np.unique(frame):
-                lbl = int(lbl)
-                if lbl == 0:
-                    continue
-                if lbl not in first_seen:
-                    first_seen[lbl] = t
-                last_seen[lbl] = t
-            if progress_cb is not None:
-                progress_cb(t + 1, T)
+            for t in range(T):
+                if is_interrupted is not None and is_interrupted():
+                    return
+                frame = self.peek(t)
+                if frame.size:
+                    cur_max = max(cur_max, int(frame.max()))
+                for lbl in np.unique(frame):
+                    lbl = int(lbl)
+                    if lbl == 0:
+                        continue
+                    if lbl not in first_seen:
+                        first_seen[lbl] = t
+                    last_seen[lbl] = t
+                if progress_cb is not None:
+                    progress_cb(t + 1, T)
 
-        # Bulk-write to cache (don't overwrite entries that were already
-        # invalidated / re-populated by edits that raced with the scan).
-        for lbl, t_first in first_seen.items():
-            if lbl not in self._lifetime_cache:
-                self._lifetime_cache[lbl] = (t_first, last_seen[lbl])
-        if self._max_label is None:
-            self._max_label = cur_max
+            with self._lock:
+                if self._gen != gen:
+                    # save()/discard() ran during the scan: its results
+                    # describe frames that no longer exist.
+                    return
+                # Bulk-write to cache (don't overwrite entries that were
+                # already re-populated, or invalidated by edits that raced
+                # with the scan).
+                for lbl, t_first in first_seen.items():
+                    if (lbl not in self._lifetime_cache
+                            and lbl not in self._invalidated_during_scan):
+                        self._lifetime_cache[lbl] = (t_first, last_seen[lbl])
+                if self._max_label is None:
+                    self._max_label = max(cur_max, self._dirty_max)
+        finally:
+            self._end_scan()
 
     def invalidate_lifetime(self, label_id: int) -> None:
         """Remove ``label_id`` from the lifetime cache.
 
         Called by :meth:`commit` for every label touched by an operation
         so that the next :meth:`get_lifetime` call performs a fresh scan.
+        A scan running at the same time will not write this label.
         """
-        self._lifetime_cache.pop(int(label_id), None)
+        label_id = int(label_id)
+        with self._lock:
+            self._lifetime_cache.pop(label_id, None)
+            if self._scans_running:
+                self._invalidated_during_scan.add(label_id)
 
     # ------------------------------------------------------------------
     # Commit
@@ -273,18 +364,22 @@ class EditBuffer:
             return
 
         changed: List[int] = []
-        for t, post_frame in op.new_frames.items():
-            t = int(t)
-            self._dirty[t] = np.asarray(post_frame).astype(self.dtype, copy=False)
-            changed.append(t)
+        with self._lock:
+            for t, post_frame in op.new_frames.items():
+                t = int(t)
+                self._dirty[t] = np.asarray(post_frame).astype(self.dtype, copy=False)
+                self._cache.pop(t, None)
+                changed.append(t)
 
-        # --- Update performance caches -----------------------------------
-        if self._max_label is not None:
+            # --- Update performance caches -------------------------------
             for frame in op.new_frames.values():
                 if frame.size:
-                    self._max_label = max(self._max_label, int(frame.max()))
-        for label_id in op.affected_labels:
-            self.invalidate_lifetime(label_id)
+                    fmax = int(np.asarray(frame).max())
+                    self._dirty_max = max(self._dirty_max, fmax)
+                    if self._max_label is not None:
+                        self._max_label = max(self._max_label, fmax)
+            for label_id in op.affected_labels:
+                self.invalidate_lifetime(label_id)
 
         self._emit(changed)
 
@@ -316,8 +411,40 @@ class EditBuffer:
 
         Returns a tuple ``(n_frames_written, csv_path_or_None)``.
         """
-        if not self._dirty:
+        with self._lock:
+            n, saved_frames = self._write_dirty_locked()
+        if n == 0:
             return 0, None
+
+        # The frames are on disk, so the edits exist: record them before the
+        # CSV is regenerated (a CSV failure must not leave them unrecorded).
+        # A record failure never undoes or hides the saved frames.
+        try:
+            record_save(self.zarr_path, saved_frames)
+        except Exception as exc:  # noqa: BLE001  (RecordNotWritable or anything else)
+            self.last_record_error = str(exc) or type(exc).__name__
+
+        out_csv: Optional[Path] = None
+        if regenerate_csv and self.csv_path is not None:
+            self.csv_path.parent.mkdir(parents=True, exist_ok=True)
+            convert_tracked_image_to_csv(
+                img_path=self.zarr_path,
+                outpath=self.csv_path,
+                element_size_x=self.pixel_size_xy,
+                element_size_y=self.pixel_size_xy,
+                element_size_z=self.pixel_size_z,
+            )
+            out_csv = self.csv_path
+        return n, out_csv
+
+    def _write_dirty_locked(self) -> Tuple[int, List[int]]:
+        """Write the dirty frames to disk and reset the caches (lock held).
+
+        Returns ``(n_frames_written, saved_frames)``; ``(0, [])`` when nothing
+        was dirty.
+        """
+        if not self._dirty:
+            return 0, []
         self.last_record_error = None
         # Captured before the dirty set is cleared: the record lists these.
         saved_frames = sorted(int(t) for t in self._dirty)
@@ -350,38 +477,25 @@ class EditBuffer:
         # The dirty data is now on disk: clear in-memory mutations and
         # refresh the underlying dask view so subsequent peek()s read
         # the new bytes.
+        self._reset_locked()
+        return n, saved_frames
+
+    def _reset_locked(self) -> None:
+        """Clear all frame caches, swap in a fresh array, bump the generation.
+
+        Caller holds the lock; this is one section, so no reader can see the
+        new array with the old generation or vice versa.
+        """
         self._dirty.clear()
         self._cache.clear()
         self._max_label = None
+        self._dirty_max = 0
         self._lifetime_cache.clear()
         self._darr = load_zarr(self.zarr_path)
-
-        # The frames are on disk, so the edits exist: record them before the
-        # CSV is regenerated (a CSV failure must not leave them unrecorded).
-        # A record failure never undoes or hides the saved frames.
-        try:
-            record_save(self.zarr_path, saved_frames)
-        except Exception as exc:  # noqa: BLE001  (RecordNotWritable or anything else)
-            self.last_record_error = str(exc) or type(exc).__name__
-
-        out_csv: Optional[Path] = None
-        if regenerate_csv and self.csv_path is not None:
-            self.csv_path.parent.mkdir(parents=True, exist_ok=True)
-            convert_tracked_image_to_csv(
-                img_path=self.zarr_path,
-                outpath=self.csv_path,
-                element_size_x=self.pixel_size_xy,
-                element_size_y=self.pixel_size_xy,
-                element_size_z=self.pixel_size_z,
-            )
-            out_csv = self.csv_path
-        return n, out_csv
+        self._gen += 1
 
     def discard(self) -> None:
         """Drop every staged edit; the next :meth:`peek` re-reads disk."""
-        self._dirty.clear()
-        self._cache.clear()
-        self._max_label = None
-        self._lifetime_cache.clear()
-        self._darr = load_zarr(self.zarr_path)
+        with self._lock:
+            self._reset_locked()
         self._emit(list(range(int(self.shape[0]))))

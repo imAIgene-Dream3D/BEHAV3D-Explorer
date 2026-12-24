@@ -71,6 +71,14 @@ def _frame_array(arr, idx):
     return np.asarray(frame)
 
 
+def _ensure_dead_mask_column(metadata, has_death):
+    """Add an empty ``dead_mask_path`` column (object dtype) when the run makes
+    death masks and the metadata has no such column yet, so the mask path can
+    be recorded. A no-op otherwise."""
+    if has_death and 'dead_mask_path' not in metadata.columns:
+        metadata['dead_mask_path'] = pd.Series(np.nan, index=metadata.index, dtype=object)
+
+
 def _log_mem(tag, log_func=print):
     """Log current process memory usage (RSS in MB)."""
     if _HAS_PSUTIL:
@@ -1814,7 +1822,8 @@ def run_pixel_classifier_segmentation(
                 if chosen_value is not None:
                     metadata.at[idx, path_col] = chosen_value
 
-            if has_death and 'dead_mask_path' in metadata.columns:
+            _ensure_dead_mask_column(metadata, has_death)
+            if has_death:
                 metadata['dead_mask_path'] = metadata['dead_mask_path'].astype('object')
                 current_dead = metadata.at[idx, 'dead_mask_path']
                 chosen_dead = _existing_valid_path(current_dead) if preserve_existing else None
@@ -1834,6 +1843,7 @@ def run_pixel_classifier_segmentation(
                         and not pd.isna(metadata.at[idx, path_col]):
                     metadata.at[idx, path_col] = pd.NA
                     changed = True
+            _ensure_dead_mask_column(metadata, has_death)
             if dead and 'dead_mask_path' in metadata.columns \
                     and not pd.isna(metadata.at[idx, 'dead_mask_path']):
                 metadata['dead_mask_path'] = metadata['dead_mask_path'].astype('object')
@@ -2545,7 +2555,8 @@ def run_pixel_classifier_segmentation(
         for cell_type in all_cell_types:
             if segments_outpaths[cell_type].exists():
                 log(f"  Saved {cell_type} segments: {segments_outpaths[cell_type]}")
-        if has_death and 'dead_mask_path' in metadata.columns and death_mask_outpath.exists():
+        _ensure_dead_mask_column(metadata, has_death)
+        if has_death and death_mask_outpath.exists():
             log(f"  Updated dead_mask_path: {death_mask_outpath}")
         if has_work:
             _emit("sample_finished", sample_key)

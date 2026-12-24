@@ -121,8 +121,9 @@ For Behavioral State and State Trajectory, see
 
 Inspect the track-length distribution (**📊 See Track Length Distributions**) before
 choosing **Min length**. **Trim tracks to maximum length** is on by default (`30`,
-splitting longer tracks into 30-timepoint pieces): untick it unless you need tracks of
-equal length; when you do, equal minimum and maximum values are valid. Run Filtering
+splitting longer tracks into 30-timepoint pieces and keeping a shorter last piece when it
+meets **Min length**): untick it unless you need tracks of limited length. For pieces of
+exactly the maximum length, set the minimum and maximum to the same value. Run Filtering
 even with all filters disabled: Population Dynamics reads only the filtered table, and
 the other analyses use it whenever it exists.
 

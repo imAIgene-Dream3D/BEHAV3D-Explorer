@@ -19,6 +19,7 @@ Design notes
 """
 from __future__ import annotations
 
+import logging
 import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -65,6 +66,8 @@ from behav3d.napari._background_runner import detach_from_tqdm_terminal
 from behav3d.napari._widgets import HelpButton
 from behav3d.napari._loaders import tracked_segments_paths_for
 from behav3d.napari._tutorial_dialog import TutorialButton, TutorialStep
+
+logger = logging.getLogger(__name__)
 
 try:
     from napari.utils import progress as _NapariProgress
@@ -162,16 +165,20 @@ class _IndexWorker(QObject):
     """Builds the lifetime index for an :class:`~behav3d.editing.EditBuffer`
     in a background thread.
 
-    Emits ``done()`` when finished (or silently absorbs errors), followed by
-    ``finished()`` so the owning QThread can be told to quit.
+    Emits ``done(ok)`` when finished, followed by ``finished()`` so the owning
+    QThread can be told to quit. ``ok`` is False when the build raised; the
+    exception is logged and the editor keeps working with the slower
+    per-label lookups. A cancelled build (the editor is closing) emits only
+    ``finished()``: the index is incomplete, so nothing is reported as ready.
     """
-    done = Signal()
+    done = Signal(bool)
     finished = Signal()
 
     def __init__(self, buf) -> None:
         super().__init__()
         self._buf = buf
         self._is_cancelled = False
+        self.ok = True
 
     def cancel(self) -> None:
         self._is_cancelled = True
@@ -180,9 +187,11 @@ class _IndexWorker(QObject):
         try:
             self._buf.build_lifetime_index(is_interrupted=lambda: self._is_cancelled)
         except Exception:
-            pass
+            self.ok = False
+            logger.exception("Building the segment editor's label index failed")
         finally:
-            self.done.emit()
+            if not self._is_cancelled:
+                self.done.emit(self.ok)
             self.finished.emit()
 
 
@@ -1448,7 +1457,7 @@ class TrackedSegmentEditor(QWidget):
         self._index_worker = worker
         thread.start()
 
-    def _on_index_build_done(self) -> None:
+    def _on_index_build_done(self, ok: bool = True) -> None:
         """Called on Qt thread when lifetime index build finishes."""
         pb = getattr(self, "progress_bar", None)
         lbl = getattr(self, "lbl_progress", None)
@@ -1456,7 +1465,14 @@ class TrackedSegmentEditor(QWidget):
             pb.setVisible(False)
         if lbl is not None:
             lbl.setVisible(False)
-        self._log_msg("  ✅ Label index ready — label clicks will be fast.")
+        if ok:
+            self._log_msg("  ✅ Label index ready — label clicks will be fast.")
+        else:
+            logger.warning("Segment editor label index not built; using per-label lookups")
+            self._log_msg(
+                "  ⚠️ Label index could not be built — editing still works, "
+                "but the first click on each label may be slower."
+            )
 
     def _on_index_thread_finished(self) -> None:
         """Called on the Qt thread when the index worker OS thread has fully stopped."""

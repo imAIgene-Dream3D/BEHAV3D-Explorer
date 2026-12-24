@@ -9,7 +9,9 @@
 #   -n NAME           Set custom environment name (default: behav3d)
 #   --cpu-only        Force CPU-only installation
 #   --reinstall       Remove and reinstall if environment exists
-#   --keep-existing   Keep existing environment, only update PyTorch/Cellpose
+#   --update          Update existing environment: only what is missing/outdated
+#   --dry-run         Show what --update would change; change nothing
+#   --keep-existing   Keep existing environment, re-run PyTorch/Cellpose/ConvPaint steps
 #   --check           Only check system information
 #
 # Examples:

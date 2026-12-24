@@ -111,6 +111,8 @@ With pixel sizes in the metadata, EDT threshold and Min size are displayed in µ
 - **🔁 Re-run preview** re-applies the post-processing of the active tab (a cell-type tab or **Dead**) to the stored classifier output, without re-extracting features — iterate on watershed parameters with it.
 - **💾 Save User Labels** saves the label layers (see [Labeling foreground and background](./index.md#labeling-foreground-and-background)).
 
+The death classifier uses the same feature extractor and classifier settings as the multi-class model, but always reads its channels as **Multichannel**, so it works whatever you choose under **Channels:**.
+
 These buttons sit in the **Training** panel pinned at the bottom of the page, so they stay in view while you scroll the settings (see [Training and Apply panels](./index.md#training-and-apply-panels)). The panel is shown once training data is loaded. From top to bottom: **💾 Save User Labels**, **▶ Train Classifier** and **🔁 Re-run preview**, then a status line showing the progress of a save. Folded, the panel keeps **💾 Save User Labels**, **▶ Train Classifier** and the status line.
 
 Preview layers in the viewer: `Pixel Classification (Unified)` (the multi-class prediction), `<Cell type> Segments` (instance preview), `Probability Map (<Cell type>)` (probability strategy only; hidden by default) and `Pixel Classification (Dead)` (death mask). They are stored in the `PixelClassification` folder and restored the next time you load the training data.
@@ -165,6 +167,10 @@ The **Apply** panel at the bottom of the page is always visible and starts folde
 | Death mask (dead channel only) | `<output_dir>/images/<sample>/<sample>_mask_dead.zarr` |
 | Trained ConvPaint models | `<output_dir>/images/PixelClassification/` — `ConvPaintModel_Unified.pkl` (multi-class model, with its label map) and `ConvPaintModel_Dead.pkl` (death model). Treat the files as a set; don't edit them. |
 | Saved labels and previews | `<output_dir>/images/PixelClassification/` |
+
+```{note}
+**Models saved with an earlier version.** A death model, or a **Single channel** model trained on one channel, saved with an earlier version of BEHAV3D EXPLORER could stop segmentation with an error. These models now work without retraining. An earlier death model used your feature extractor but napari-convpaint's defaults for the other settings; click **▶ Train Classifier** again if you want it to use your current settings.
+```
 
 ## Good practices & tips
 

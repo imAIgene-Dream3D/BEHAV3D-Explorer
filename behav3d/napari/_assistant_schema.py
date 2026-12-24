@@ -153,7 +153,7 @@ _DESCRIPTIONS: dict[str, str] = {
     "exp_duration_enabled": "Whether to apply the experiment-duration based filter.",
     "min_track_length": "Optionally discard tracks shorter than this many timepoints. State analysis supports unequal lengths, but removing short tracks can reduce noise and computation.",
     "min_track_length_enabled": "Whether the minimum-track-length filter is active.",
-    "max_track_length": "Trim retained tracks to this common length for analyses that require uniform trajectory windows.",
+    "max_track_length": "Cut retained tracks to at most this length. With split long tracks on, longer tracks become pieces of this length and a shorter last piece is kept if it meets the minimum track length.",
     "max_track_length_enabled": "Whether the maximum-track-length filter is active.",
     # analysis
     "umap_min_dist": "UMAP min_dist: lower packs clusters tighter, higher spreads points out (0–1).",

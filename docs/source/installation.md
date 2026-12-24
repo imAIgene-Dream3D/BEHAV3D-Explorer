@@ -81,12 +81,12 @@ Without options, the installer first asks for the **environment name** (press En
 1. Detects your system and GPU: **NVIDIA (CUDA)**, **Apple Silicon (MPS)** or **CPU only**.
 2. Finds conda (it prefers `mamba`, then `micromamba`, then `conda`). If none is found it offers to install **Miniforge**; you may then be asked to close the window and start the installer again.
 3. **Windows only:** checks *long path support* (see the warning below).
-4. If the environment already exists, asks whether to **[1] Remove and reinstall** it (clean install), **[2] Keep it and only update PyTorch/Cellpose**, or **[3] Cancel**.
+4. If the environment already exists, asks what to do: **[1] Update** (the default; press Enter): install only what is missing, outdated or from the wrong source, see [Updating an existing environment](#updating-an-existing-environment); **[2] Keep it** and only re-run the PyTorch/Cellpose/ConvPaint steps; **[3] Remove and reinstall** it (clean install); or **[4] Cancel**.
 5. Creates the conda environment with all dependencies, including napari.
-6. Installs **PyTorch** for your hardware: with CUDA support when an NVIDIA GPU is detected, with Apple-GPU (MPS) support on macOS, otherwise the CPU-only version.
+6. Installs **PyTorch** for your hardware: with CUDA support when an NVIDIA GPU is detected, with Apple-GPU (MPS) support on macOS, otherwise the CPU-only version. On macOS and Linux PyTorch comes from conda-forge (see [Why PyTorch comes from conda-forge](#why-pytorch-comes-from-conda-forge)); on Windows from pip.
 7. Installs **Cellpose v3** (the version used by the Cellpose method and its models), **ConvPaint** and the **BEHAV3D EXPLORER** plugin itself, plus the OpenCL support APOC needs on macOS/Linux.
-8. Checks the installation and prints a summary (PyTorch version, `CUDA: True/False`, Cellpose, ConvPaint, napari, BEHAV3D EXPLORER plugin).
-9. Saves the environment it used for the launchers in `napari/`, then asks whether to **launch napari now**.
+8. Checks the installation and prints a summary (PyTorch version, `CUDA: True/False`, Cellpose, ConvPaint, napari, BEHAV3D EXPLORER plugin), plus a short **OpenMP check** that runs scikit-learn and PyTorch together.
+9. Saves the environment it used for the launchers in `napari/` (an update keeps the launcher on the environment it already opens, see [Updating an existing environment](#updating-an-existing-environment)), then asks whether to **launch napari now**.
 
 ```{warning}
 **Windows: long path support.** Windows limits file paths to 260 characters by default, which makes some packages fail to unpack. If long path support is off, the installer offers to **[1] Enable long path support now** (recommended; Windows asks for **administrator** permission), **[2] Continue without it** (the installer then uses `conda` instead of `mamba`: slower, but avoids long paths) or **[3] Cancel installation**. If you have no administrator rights, choose 2 or ask your IT department to enable long paths.
@@ -104,11 +104,14 @@ All installers accept these options (add them after the installer name, e.g. `ba
 |--------|-------------|
 | `-n NAME` / `--name NAME` | Environment name (default: `behav3d`). Without any option, the installer asks for it. |
 | `--cpu-only` | Install the CPU-only version of PyTorch, even if a GPU is detected. |
+| `--update` | If the environment exists, update it without asking: install only what is missing, outdated or from the wrong source. If it does not exist, create it. |
+| `--dry-run` | Show the update plan, and change nothing. Ends with exit code 2 when the update would leave a step out, or a trial solve fails. |
+| `--set-launcher` | With `--update`: also make the launchers in `napari/` open this environment. |
 | `--reinstall` | If the environment exists, remove and recreate it without asking. |
-| `--keep-existing` | If the environment exists, keep it and only update PyTorch/Cellpose (and re-install the plugin) without asking. |
+| `--keep-existing` | If the environment exists, keep it and only re-run the PyTorch/Cellpose/ConvPaint steps (and re-install the plugin) without asking. |
 | `--pytorch-only` | Only (re)install PyTorch, Cellpose and ConvPaint into an existing environment. |
 | `--with-cellpose-sam` | Also set up the Cellpose-SAM side environment. |
-| `--skip-behav3d` | Do not install the BEHAV3D EXPLORER plugin itself (advanced). |
+| `--skip-behav3d` | Do not install the BEHAV3D EXPLORER plugin itself (advanced). The plugin check at the end is then only a warning. |
 | `--check` | Only show system information (OS, GPU, recommended PyTorch version); install nothing. |
 
 ### Examples
@@ -125,12 +128,49 @@ python install_behav3d.py -n my_behav3d_env
 # Force a CPU-only installation
 python install_behav3d.py --cpu-only
 
+# See what an update would change (changes nothing)
+python install_behav3d.py --dry-run
+
+# Update an existing environment
+python install_behav3d.py --update
+
 # Start again from scratch
 python install_behav3d.py --reinstall
 ```
 
+`--update`, `--keep-existing`, `--reinstall` and `--pytorch-only` cannot be combined. `--dry-run` shows the update plan and cannot be combined with `--reinstall`, `--keep-existing` or `--pytorch-only`.
+
+(updating-an-existing-environment)=
+## 🔄 Updating an existing environment
+
+Choose **[1] Update** in the menu (or pass `--update`) to bring an existing environment up to date without reinstalling it. The update:
+
+- installs only the packages from `environment.yml` that are missing or too old;
+- on macOS and Linux, replaces a PyTorch that came from pip with the conda-forge build;
+- reinstalls Cellpose, ConvPaint or the BEHAV3D EXPLORER plugin only when they are missing, or when the plugin points at another copy of BEHAV3D-Explorer;
+- tries every change first and leaves a step out, with a message, if it would change Python, move NumPy outside the supported range, switch away from OpenBLAS, or break a package that depends on the one being changed, or if that check cannot run. The message shows the command, so you can run it yourself after checking;
+- keeps a list of what was installed before, in the folder `behav3d_update_backups` inside the environment (a reinstall deletes it). The package copies it downloads to undo a step are deleted once that step has worked;
+- leaves the launchers in `napari/` on the environment they already open (see the note below);
+- prints **Nothing to update** when everything is in place, and then still runs the checks.
+
+```{tip}
+Run `python install_behav3d.py --dry-run` first to see the plan. It only reads the environment and asks the conda-forge server for a trial solve; nothing is installed or removed. It ends with exit code 0 when the update would do everything it plans, and 2 when it would leave a step out or a trial solve fails.
+```
+
+The update removes pip copies of the packages it replaces, but never packages you added yourself. For example, running it with `--cpu-only` on an environment that has the CUDA build of PyTorch leaves the CUDA libraries in place; use `--reinstall` for a clean CPU-only environment.
+
+### Why PyTorch comes from conda-forge
+
+BEHAV3D EXPLORER uses scikit-learn (cell classification, clustering, behavioral states) and PyTorch (Cellpose, ConvPaint) in the same napari window. Both use *OpenMP* to run on several processor cores. The pip PyTorch package brings its own copy of OpenMP, while scikit-learn uses the environment's copy; with two copies loaded, napari can crash or freeze, for example when you run Cellpose after the pixel classifier. The conda-forge PyTorch uses the environment's own copy: PyTorch and scikit-learn then share one copy.
+
+On Linux the installer picks the CUDA build when an NVIDIA GPU is found and its driver supports CUDA 12 or newer, otherwise the CPU build. To choose yourself, set `CONDA_OVERRIDE_CUDA` to a CUDA version (for example `12.8`) before running the installer, or set it to empty for the CPU build.
+
 ```{note}
-The launchers in `napari/` always open the environment set up by the **most recent** installer run, whatever its name.
+**Windows is unchanged.** PyTorch still comes from pip on Windows, because conda-forge's Windows PyTorch needs Intel MKL, which this setup leaves out. The OpenMP check is shown on Windows but is not counted as a failure.
+```
+
+```{note}
+The launchers in `napari/` open the environment of the most recent install run other than an update (a full install, reinstall, `--keep-existing` or `--pytorch-only`). An update changes this only when the launchers have no environment yet or already open the updated one; otherwise it says which environment they still open. Add `--set-launcher` to the update to make them open the updated environment.
 ```
 
 ## 🔧 Manual installation
@@ -160,12 +200,16 @@ mamba install nomkl
 
 ```bash
 # PyTorch: choose ONE line
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128   # NVIDIA GPU (Windows/Linux)
-pip install torch torchvision torchaudio                                                     # macOS
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu    # CPU only
+mamba install -c conda-forge pytorch torchvision nomkl "blas=*=openblas"                     # macOS
+mamba install -c conda-forge "pytorch=*=cuda*" torchvision nomkl "blas=*=openblas"           # Linux, NVIDIA GPU
+mamba install -c conda-forge "pytorch=*=cpu*" torchvision nomkl "blas=*=openblas"            # Linux, CPU only
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128             # Windows, NVIDIA GPU
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu               # Windows, CPU only
 
 pip install "cellpose[gui]==3.1.1.2" napari-convpaint
 ```
+
+On macOS and Linux, do not install PyTorch with pip: see [Why PyTorch comes from conda-forge](#why-pytorch-comes-from-conda-forge).
 
 For APOC, also install the OpenCL loader: `mamba install -c conda-forge ocl_icd_wrapper_apple` on macOS, `mamba install -c conda-forge ocl-icd-system` on Linux (not needed on Windows).
 
@@ -192,7 +236,7 @@ The installer ends with a summary: check that the plugin line reads `Plugin OK` 
 
 1. Make sure the NVIDIA driver is installed and up to date: run `nvidia-smi` in a terminal; it should list your card. The installer uses the same check.
 2. Run `python install_behav3d.py --check` to see what the installer detects.
-3. Re-install PyTorch with `python install_behav3d.py --keep-existing`, or start again with `--reinstall`.
+3. Re-install PyTorch with `python install_behav3d.py --keep-existing`, or start again with `--reinstall`. On Linux, the conda-forge CUDA build needs a driver that supports CUDA 12 or newer; `nvidia-smi` shows the supported version at the top right.
 
 ### Conda not found
 
@@ -201,10 +245,27 @@ The installer offers to download and install Miniforge. Afterwards, close the wi
 ### Environment already exists
 
 ```bash
+python install_behav3d.py --update          # install only what is missing or outdated
 python install_behav3d.py --reinstall       # wipe and recreate
-python install_behav3d.py --keep-existing   # keep it, update PyTorch/Cellpose only
+python install_behav3d.py --keep-existing   # keep it, re-run the PyTorch/Cellpose/ConvPaint steps only
 python install_behav3d.py -n behav3d_v2     # create a second environment under a new name
 ```
+
+### napari crashes or freezes after using a classifier and then Cellpose or ConvPaint
+
+On macOS and Linux this is the two-OpenMP-copies problem described in [Why PyTorch comes from conda-forge](#why-pytorch-comes-from-conda-forge). Run the installer again and choose **[1] Update** (or pass `--update`). To check an environment yourself, activate it and run `python openmp_check.py --clash` from the `installation` folder; it prints one line ending in `PASS` or `FAIL`.
+
+### The checks mention "btrack's cvxopt bundles ..."
+
+cvxopt (installed with btrack, used for tracking) brings its own OpenMP library. This is a known second copy and is only reported; it does not count as a failure and needs no action.
+
+### The update warns about "more than one installed copy" or a package "shadowed by a pip copy"
+
+Nothing is broken: Python uses the first copy it finds, and the installer leaves these alone because some are intentional. To clean one up, run `python -m pip uninstall <name>` in the environment until one copy is left, then run the update again.
+
+### "refused, because PyTorch does not come from conda-forge"
+
+On macOS and Linux, Cellpose and ConvPaint are only installed on top of the conda-forge PyTorch. Run the installer's update first (menu option 1, or `--update`).
 
 ### Windows: "extraction failed" / "remove_all: The directory is not empty"
 
@@ -222,7 +283,7 @@ rmdir /s /q "\\?\%USERPROFILE%\miniforge3\pkgs\https"
 
 ### napari does not start on Windows
 
-If napari stops with `DLL load failed while importing QtCore`, or with `Freetype library not found`, re-run the installer with `--keep-existing`: it re-applies the Windows fixes for these two problems.
+If napari stops with `DLL load failed while importing QtCore`, or with `Freetype library not found`, re-run the installer with `--update` (or `--keep-existing`): both re-apply the Windows fixes for these two problems.
 
 ### The launcher closes with "behav3d_env.json not found" or "Package manager not found"
 

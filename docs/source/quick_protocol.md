@@ -116,7 +116,7 @@ Computes, for every cell at every timepoint, the features every later step reads
 Run it for every cell type **even with no filters**: the analyses read its filtered table (Population Dynamics cannot run without it; the others fall back to the unfiltered table). Re-run it after every Feature Extraction, **🔄  Re-run death** or Active Killing run.
 
 1. **📊 See Track Length Distributions** to choose the lengths.
-2. Check the filters. Fresh-project defaults: **Trim full time series to max timepoints** `350`, **Filter tracks shorter than minimal length** `30`, and **Trim tracks to maximum length** `30` with **Split long tracks into chunks** — untick the last one to keep full-length tracks.
+2. Check the filters. Fresh-project defaults: **Trim full time series to max timepoints** `350`, **Filter tracks shorter than minimal length** `30`, and **Trim tracks to maximum length** `30` with **Split long tracks into chunks** (longer tracks are cut into 30-timepoint pieces; a shorter last piece is kept if it meets the minimum length) — untick the last one to keep full-length tracks.
 3. **Filter <Cell type> Tracks & Summarize**, or **Run Batch Filtering (All Cell Types)**.
 
 ## 📊 Analysis

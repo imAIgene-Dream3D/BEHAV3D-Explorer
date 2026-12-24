@@ -71,6 +71,26 @@ def _forward_unique_messages(output, seen):
         print(line)
 
 
+def _slice_to_ndim(arr, expected_ndim, what):
+    """Return one per-Z model output with ``expected_ndim`` dimensions.
+
+    ConvPaint returns an extra length-1 axis in front of ``(Y, X)`` when a
+    model in "single" channel mode is given a one-channel ``(1, Y, X)`` slice
+    (the channel is read as Z). That axis (axis -3) is dropped here so the
+    stacked result keeps its documented shape. Any other unexpected shape is
+    an error rather than being silently reshaped.
+    """
+    arr = np.asarray(arr)
+    if arr.ndim == expected_ndim + 1 and arr.shape[-3] == 1:
+        arr = np.squeeze(arr, axis=-3)
+    if arr.ndim != expected_ndim:
+        raise ValueError(
+            f"ConvPaint {what} returned shape {arr.shape} for one Z slice; "
+            f"expected {expected_ndim} dimensions."
+        )
+    return arr
+
+
 def segment_per_z(model, frame, fe_use_device=None):
     """Segment a ``(C, Z, Y, X)`` frame slice-by-slice and stack over Z.
 
@@ -84,7 +104,7 @@ def segment_per_z(model, frame, fe_use_device=None):
             seg_z, output = _call_deduplicated(
                 model.segment, frame[:, z, :, :], fe_use_device=fe_use_device
             )
-            z_slices.append(np.asarray(seg_z))
+            z_slices.append(_slice_to_ndim(seg_z, 2, "segment"))
             _forward_unique_messages(output, seen)
         return np.stack(z_slices, axis=0)
     seg, output = _call_deduplicated(
@@ -106,7 +126,7 @@ def predict_probas_per_z(model, frame, fe_use_device=None):
             p, output = _call_deduplicated(
                 model.predict_probas, frame[:, z, :, :], fe_use_device=fe_use_device
             )
-            slices.append(np.asarray(p))
+            slices.append(_slice_to_ndim(p, 3, "predict_probas"))
             _forward_unique_messages(output, seen)
         return np.stack(slices, axis=1)
     probas, output = _call_deduplicated(

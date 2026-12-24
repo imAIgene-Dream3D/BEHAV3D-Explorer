@@ -244,6 +244,24 @@ def _death_model_path(pixel_class_outdir):
     return Path(pixel_class_outdir) / "ConvPaintModel_Dead.pkl"
 
 
+def build_death_model(main_model):
+    """Return a new, untrained ConvPaint model for the binary death classifier.
+
+    It copies every setting of ``main_model`` (feature extractor, layers,
+    normalisation, classifier settings, ...) through ``get_params()``, but
+    always uses channel mode "multi": the death model's input channels are
+    chosen separately and need not fit the main model's mode (for example
+    "rgb" needs exactly 3 channels, and "single" would read the channels of a
+    2-D slice as Z). The trained classifier is not copied.
+    """
+    from napari_convpaint import ConvpaintModel
+
+    param = main_model.get_params()
+    param.channel_mode = "multi"
+    param.classifier = None
+    return ConvpaintModel(param=param)
+
+
 def _unique_valid_dead_channels(metadata, n_channels):
     """Return unique in-range dead-channel indices from metadata."""
     if metadata is None or "dead_channel" not in metadata.columns:
@@ -2075,7 +2093,6 @@ class ConvPaintTrainingWidget(QWidget):
         pixel_class_outdir     = Path(self.pixel_class_outdir)
         all_images             = list(self.all_images)  # references; data is lazy
         convpaint_strategy     = self.convpaint_strategy
-        fe_alias               = self.fe_combo.currentData()  # for death model
 
         # Snapshot per-tab params (Qt thread only). Distance/volume spinboxes
         # (edt_threshold_spin, segment_size_min_spin, peak_min_distance_spin)
@@ -2303,14 +2320,9 @@ class ConvPaintTrainingWidget(QWidget):
 
                 if train_d_images:
                     try:
-                        # Build a second model with the same params (already
-                        # saved the unified model above so model.save is safe).
-                        from napari_convpaint import ConvpaintModel
-                        d_model = ConvpaintModel(fe_alias)
-                        try:
-                            d_model.set_params(**model.params)
-                        except Exception:
-                            pass  # older ConvpaintModel may not support all params
+                        # Second model with the main model's settings in
+                        # "multi" channel mode (see build_death_model).
+                        d_model = build_death_model(model)
                         d_model.train(
                             train_d_images, train_d_annots,
                             fe_use_device=fe_device, clf_use_device=fe_device,

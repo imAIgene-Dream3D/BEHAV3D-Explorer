@@ -1,0 +1,2172 @@
+{
+ "about": "Files the end-to-end tests run or read, with hashes and the e2e cases that use them. An edit to one makes test_e2e_in_sync fail until those cases' checks are reviewed/updated and test/run_tests.sh --update-manifest is run.",
+ "files": {
+  "behav3d/__init__.py": {
+   "area": "other",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "behav3d/analysis/__init__.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-death_dynamics",
+    "apoc-shared",
+    "convpaint-gaussian-death",
+    "otsu",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "bca3a8af769dcd9ed8a79bb85d9f30ab3fdceb12689cb6001bc58cb18bdefa8c"
+  },
+  "behav3d/analysis/backprojection.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-feature_backprojection",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "a94a377fabb1e295f98f24e1dd633525a8f8a4baff4f54aeddb0304c45c7b58e"
+  },
+  "behav3d/analysis/behavior/__init__.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "pc"
+   ],
+   "sha256": "7f5e8764e97ea06fdd87924af16d4c0de774e2026f62e7f7c6c39fb6b2bdd1a8"
+  },
+  "behav3d/analysis/behavior/general/__init__.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "pc"
+   ],
+   "sha256": "af080ced946ea6349f856d5f9c3fba9de2dddbfb3b2c3c1879f250f2b02e5310"
+  },
+  "behav3d/analysis/behavior/general/visualization/plots/__init__.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "pc"
+   ],
+   "sha256": "82ef248b5e7a52482e8fcdd55799753c95f7397d624fb23a66acc625253a4fcb"
+  },
+  "behav3d/analysis/behavior/general/visualization/plots/circular_transition_diagram.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm"
+   ],
+   "sha256": "8b084ec4f49760c34feb8dd6ebbc7deda7228a04b61df41256b5cdb13376d6fa"
+  },
+  "behav3d/analysis/behavior/general/visualization/plots/proportion_bars.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "d8a280dabe4654923c651a7faadd0e9a66e9abd95af42a59f40407f49099fbe4"
+  },
+  "behav3d/analysis/behavior/state/classification.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "test_app_chain"
+   ],
+   "sha256": "1a778e17b0bbc98a73518a62f34dac48244c6c3b32ba9075359326deab5649e8"
+  },
+  "behav3d/analysis/behavior/state/filtering.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm"
+   ],
+   "sha256": "7aa96b7069689c3a943412c2fbf27baa688cf9dbb436a67526b277fd6a8437cf"
+  },
+  "behav3d/analysis/behavior/state/hmm.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "test_app_chain"
+   ],
+   "sha256": "1b803047fb31c2c540c6ab922bde857c74a8d6d68f2da3e3c52143620d43666b"
+  },
+  "behav3d/analysis/behavior/state/killing_by_state.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "b992b1af77691a7bdb7648cde6c6ba59fed45a60a383b364311a77c1c5b32b0f"
+  },
+  "behav3d/analysis/behavior/state/utils.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "ed0221e72abab1ea3a4a20f7d0a89ba15d58e55b3fd59c75c40c23d654d5d67b"
+  },
+  "behav3d/analysis/behavior/state/visualization/backprojection.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm"
+   ],
+   "sha256": "c5563ca2d28443f6b2829b9d7437e4db4a6a1a5ca3392aaf90f77432e993d05e"
+  },
+  "behav3d/analysis/behavior/state/visualization/plots/pathway_tree.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm"
+   ],
+   "sha256": "4036bd5ca7e03e181d26bf7209fb401d59a933333b7a6edc36fb206ab42bf4ae"
+  },
+  "behav3d/analysis/behavior/state/visualization/plots/state_composition.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm"
+   ],
+   "sha256": "2cc898ad2fa7add2db76418ecbcf7ab20fd1cd4685d9c940496f02d2211a2607"
+  },
+  "behav3d/analysis/behavior/state/visualization/plots/state_transitions.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm"
+   ],
+   "sha256": "0e12716cdf7cb4dbd8c51943db70843b1307eb82e264d3ee85e9ca05d3a451ef"
+  },
+  "behav3d/analysis/behavior/track/contact_grouping.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "c7f1cebbeb9f2af3991b22ad48938041841b2914943eb8e7951ed04cf580cfc5"
+  },
+  "behav3d/analysis/behavior/track/trajectory_features.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "55643b4f4dc5c4c71ea3ede7fc3e843ba32062f4ac5091b6508e5ebecce8b22d"
+  },
+  "behav3d/analysis/behavior/track/utils.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "7e1318c188ed6aedb7b405163a77477cc11c8f53d08fe662225421c248177f94"
+  },
+  "behav3d/analysis/behavior/track/visualization/plots/feature_heatmap.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "fc9f87bdc17b588b5a517730af05f8721e647f568ad8be1cfe8f15bf11d28669"
+  },
+  "behav3d/analysis/behavior/utils.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "5e74b588ea29c7026fd58f1edcf324c6d40d15539de30a26494c146e5ab09ef4"
+  },
+  "behav3d/analysis/filtering.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-filter-split-short",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "6ee02eb1756a4183b23fbcd851fb6969df7aff9dc1be35b350335be8e81afaa7"
+  },
+  "behav3d/analysis/grouping.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "0387a7c53ade3ba560b813de2376b77b34b9f25cf769e6ac24e409867d730e42"
+  },
+  "behav3d/analysis/interaction_analysis.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "eaa683999112ef7f11c885db15e2d294b8881aa5db8de81284c7b08a496f186a"
+  },
+  "behav3d/analysis/invasiveness_analysis.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "674ce3a701285c05de3af6beb404122d4afcc863db4d445c9d3cef57052631c9"
+  },
+  "behav3d/analysis/organoid_analysis.py": {
+   "area": "analysis",
+   "cases": [
+    "(import)",
+    "analysis-death_dynamics",
+    "test_app_chain"
+   ],
+   "sha256": "5d036d742c460e88d9aa99d300c6664e6fd45d2a5c12d955a78a6617029bc70b"
+  },
+  "behav3d/core/__init__.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "behav3d/core/anndata.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "test_app_chain"
+   ],
+   "sha256": "3f25651c32e62229b62d134927526efdb9c0c9975d804dd1b702cc5d601f250a"
+  },
+  "behav3d/core/column_detection.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "352a88133e536ab8c65e84eff169bd33006dbd634bc98aa83b8d61da18b5e34f"
+  },
+  "behav3d/core/h5_access.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "test_app_chain"
+   ],
+   "sha256": "a2d0460863a51b29c6c4900a24a6e67b80e322fd968d841601cacbd911d7619f"
+  },
+  "behav3d/core/live_run.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "multicolor",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "6dab27398c87f6d5ba3c8637b202d3fae6a78ec0e1017b016233f5dac7f975a4"
+  },
+  "behav3d/core/manual_edits.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-feature_backprojection",
+    "analysis-group",
+    "analysis-hmm",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "a4596672412d75592c09c0f3c28eed2c373c140c693943378169e7f5281f28c3"
+  },
+  "behav3d/core/metadata.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-active_killing",
+    "analysis-death_dynamics",
+    "analysis-edit_roundtrip",
+    "analysis-feature_backprojection",
+    "analysis-group",
+    "analysis-hmm",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-filter-split-short",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "d7e14bf25a1c557ec6137f4f8c92ea3e8af2daa6350fc9c0814014a804c3c0dd"
+  },
+  "behav3d/core/opencl_env.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "apoc-direct",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "0e03f069e53464bcf4543c12b663e5614949b748a1cba848d7329d707735f34a"
+  },
+  "behav3d/core/portable_paths.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-active_killing",
+    "analysis-death_dynamics",
+    "analysis-edit_roundtrip",
+    "analysis-feature_backprojection",
+    "analysis-group",
+    "analysis-hmm",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-filter-split-short",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "f0e985f5f3aed1c1f5260b86e3907cce8f74b039fbabdb7272dbcd7f56c6089b"
+  },
+  "behav3d/core/qt_events.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "a767bac6ab87671da7af05e8b97515b1fdd5c44106f8b55e07715930e9c648ab"
+  },
+  "behav3d/core/qt_help.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "8b7e0af707518a963806c50b586ffd9b5a956f21848d66f05a69044e08ca8e68"
+  },
+  "behav3d/core/queue_artifacts.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "52781dd8dd6540298b52b85097c43baeb3cf564953b337772adde2ceb34d5440"
+  },
+  "behav3d/core/queue_engine.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "f1092e215f0c2bf25a88c2e629378ef86ee862d832aaee349df6833e08a48d74"
+  },
+  "behav3d/core/queue_model.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "cdfd904a180e518610605faad3937717ba46d22e05b3e87285bef605605d8479"
+  },
+  "behav3d/core/run_plan.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-filter-split-short",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "fd81c8db5d653a6b10a3e9a0fd48defaaba69351eb784c8e938b54b56c73d7c1"
+  },
+  "behav3d/core/state_columns.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "8fa882ee1bf3e1b77221b05ba82eccf392277aa4f881022ad0013e7e2c88afff"
+  },
+  "behav3d/core/thread_limits.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-hmm",
+    "test_app_chain"
+   ],
+   "sha256": "db5b2778e1bce9ad7835374e3c7b639caa63c21250a8311d939955768c51c2cd"
+  },
+  "behav3d/core/utils.py": {
+   "area": "core",
+   "cases": [
+    "(import)",
+    "analysis-active_killing",
+    "analysis-death_dynamics",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "analysis-hmm",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-single-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-filter-split-short",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "45056ac8f6f9aa9e465030703ea858139d7a26510c30cc4369660eb6990b9e0b"
+  },
+  "behav3d/editing/__init__.py": {
+   "area": "editing",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip"
+   ],
+   "sha256": "1597aaf54f4b6ca320ac20888752522cd8dc606ecc123a35bbe66914a83bd5f3"
+  },
+  "behav3d/editing/edit_buffer.py": {
+   "area": "editing",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip"
+   ],
+   "sha256": "811ef001546a1552bfef93a93cc606c7e253e7bf5fba718728d6f2f4c0eb476a"
+  },
+  "behav3d/editing/tracked_segments.py": {
+   "area": "editing",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip"
+   ],
+   "sha256": "62075de55890e4191aeb4ff7cfe5d4c9346c05bda0d60feca2f4b020b41bdbb4"
+  },
+  "behav3d/features/__init__.py": {
+   "area": "features",
+   "cases": [
+    "(import)",
+    "pc"
+   ],
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "behav3d/features/advanced_timepoint_features.py": {
+   "area": "features",
+   "cases": [
+    "(import)",
+    "analysis-active_killing",
+    "test_app_chain"
+   ],
+   "sha256": "a98aaf1e17c64a5f491a563722c39baa6bbc398ad2eb2dbabb8339e2a8a66c7f"
+  },
+  "behav3d/features/rolling_window_features.py": {
+   "area": "features",
+   "cases": [
+    "(import)",
+    "analysis-hmm"
+   ],
+   "sha256": "c526ede483e58f45f651dfcb19489bc657fe00d3e107431d57875507f65f71f8"
+  },
+  "behav3d/features/state_descriptive_features.py": {
+   "area": "features",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "6b262c726041009492f98f652394d6545f768784d68542c8d3522741362d7ab5"
+  },
+  "behav3d/features/timepoint_features.py": {
+   "area": "features",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "c675094789aaaa72615fa0816f0df7646131e4cd1b6514c47d8c142f1913356a"
+  },
+  "behav3d/io/formats/czi.py": {
+   "area": "io",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "967514f160e2f4e93e34897c73c2af0535951ee96b9703c3adaf0ae7df70ca60"
+  },
+  "behav3d/io/formats/h5.py": {
+   "area": "io",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "5de5e36a5f8679ce2289ba86b4fb3cecaa1f367e755b33849d11365d7a698a3d"
+  },
+  "behav3d/io/formats/ims.py": {
+   "area": "io",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "700a4f042ff721f9b8f09924261bd266d8f9d5a3aa7b14d166995bcb6f6fb5c6"
+  },
+  "behav3d/io/formats/liff.py": {
+   "area": "io",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "b5a2bc4c9445eed2465f43cb066912ab765294f5a4107f6a2704ebbdf12644c7"
+  },
+  "behav3d/io/formats/tiff.py": {
+   "area": "io",
+   "cases": [
+    "(import)",
+    "import-segmentation",
+    "test_every_method_has_a_case",
+    "track-import"
+   ],
+   "sha256": "ec41adffd66cb34b9e4306f0b41454b6ee730a9718bdffd2fca091ae92426438"
+  },
+  "behav3d/io/formats/zarr.py": {
+   "area": "io",
+   "cases": [
+    "(import)",
+    "analysis-death_dynamics",
+    "analysis-edit_roundtrip",
+    "analysis-feature_backprojection",
+    "analysis-group",
+    "analysis-hmm",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "6f47afba328038dc18e7773437b3b9b63c36f6818f992b1115e1fbe142b1c4a2"
+  },
+  "behav3d/io/images.py": {
+   "area": "io",
+   "cases": [
+    "(import)",
+    "analysis-death_dynamics",
+    "analysis-edit_roundtrip",
+    "analysis-feature_backprojection",
+    "analysis-group",
+    "analysis-hmm",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "f623cfb5610390f5f2bfb72e7325ba62c9977fc6fc3c05a5d28f6e9c26837464"
+  },
+  "behav3d/napari/__init__.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "1f6712ea35bef584e259a2ce8f6519f3c188080ed69fce3eda14ca73ae463b31"
+  },
+  "behav3d/napari/_analysis.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-death_dynamics",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "fba87be80560dd95910efbd4bacb4f27265abe92ec40caab16ce121d5db07a55"
+  },
+  "behav3d/napari/_assistant.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "750fb2bd751e124c0beac4771511ad445b9873cb18744fbe6aad1a046027506c"
+  },
+  "behav3d/napari/_assistant_actions.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "d70e839ab7be20311ff46273276af69a5af542d26d6251bdf1a93ac420f6f63f"
+  },
+  "behav3d/napari/_assistant_client.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "a9e003d4a604c720289411328a0e8c6926087067fb02f0ff7121d2a2a7a39362"
+  },
+  "behav3d/napari/_assistant_context.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "7dffeed1c834efb0bcab33c4ea184e85a93052286f2b8c74eb62745c2995521e"
+  },
+  "behav3d/napari/_assistant_controls.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "c1f1a1cf77384d5c54cd8aa617164b97682c72140c47a9a94e3009aa7c8338dd"
+  },
+  "behav3d/napari/_assistant_plan.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "73c08becfac9324507cbd9e07dabf2a0ebd6a28171ac221e071b40b6d72b8763"
+  },
+  "behav3d/napari/_assistant_providers.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "f3e9448e994d1ab4365c205350583a780aca10bf2faef0475227d7997b2443e3"
+  },
+  "behav3d/napari/_assistant_settings.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "a8aa9d2f512325b2308dcbc08db9d59959bab1aa72046d2f5371e8bc75c5700e"
+  },
+  "behav3d/napari/_assistant_widgets.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "f7a223a3c2812fd3a8f54cc72d7afead279f94a7cc08309cfd1d2dfcc7e50ff9"
+  },
+  "behav3d/napari/_background_runner.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-active_killing",
+    "analysis-death_dynamics",
+    "analysis-edit_roundtrip",
+    "analysis-feature_backprojection",
+    "analysis-group",
+    "analysis-hmm",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-filter-split-short",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "64e0baa63a92a25abe888292e9b581246e048fbb8b546764139ba5dd742f8522"
+  },
+  "behav3d/napari/_btrack_panel.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "db18c0406794be93a19ecbbc937c8fe429eb91f657e6574b6a79d0b19ba07bfc"
+  },
+  "behav3d/napari/_crash_diagnostics.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "pc",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "4ff382777903f9c700a4fe14f81fe756bb8ab6f00b35cf1931c7537539a3d046"
+  },
+  "behav3d/napari/_data_preparation.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "85069d8534a17ca259a63f6949bde0d0216b1f1913b6cedadfed1993f7769e73"
+  },
+  "behav3d/napari/_dock_fit.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "d668cf324e902289cb80019fd58b6bc86c50b2c09fd70c51adcbcdfdc50e8f5e"
+  },
+  "behav3d/napari/_feature_backprojection.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "319ac7099ac545eb0317257ab242bd2ed427b39d55c0797408005ab23ecb3cf8"
+  },
+  "behav3d/napari/_feature_extraction.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "f1789039b7d42dcab2a4e34ef2730e255baca9b7548ec35ceb9883a8a7d1d823"
+  },
+  "behav3d/napari/_filtering.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "e3b944c20d6f309f2829bc04e0544b26c2aff2985900d2f51005735e52d09360"
+  },
+  "behav3d/napari/_global_workers.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "849a724c8ddb006da473cd67b15bc163a5168d7834a7a18a3688308ff6fe204a"
+  },
+  "behav3d/napari/_guided.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "c15ced1958a1db38e2b760aa868c4a8b2e2150ef29aac2292144f04824e760e4"
+  },
+  "behav3d/napari/_live_preview.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "2fa35c200877e0f63ddfd7915b3b849685101a95a7900b39289835b49ccc2fa0"
+  },
+  "behav3d/napari/_live_preview_reader.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "a516fc8832f1f971fc15d239064f9702ec7d361786488a48ae24426579302f47"
+  },
+  "behav3d/napari/_loaders.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip"
+   ],
+   "sha256": "993ccf7ad7578ffac0a8220cfc091548912e1283497fb155396b7005ecb77aa3"
+  },
+  "behav3d/napari/_matplotlib_guard.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "5a5a9598f22af12f1e72dac5d11d37dbec058081a5201de907344eb4c60f9b33"
+  },
+  "behav3d/napari/_napari_patches.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "3b14e49dd9c5198c9c7ee398af26c2f62cc0f5c1fa5b1f12b55182295a7ac4f1"
+  },
+  "behav3d/napari/_overwrite_prompt.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "d5bc3bba41babbeff4904f121b989e2e2de0643985f328d5388541aaa23cbfef"
+  },
+  "behav3d/napari/_pdf_view.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "pc"
+   ],
+   "sha256": "3e5c10b42c349e22ad182f88a4fe7101a7b571952da739f1297dd15fdbe2856a"
+  },
+  "behav3d/napari/_preview_dims.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "cf58e7b8896c95847fab07bc8229ef27dda7bd104331202e7366979535d3b0ee"
+  },
+  "behav3d/napari/_queue.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "d6d736aea02a08bce08fc4b2b32fc84697434428405ba117907526d0c11e2aad"
+  },
+  "behav3d/napari/_queue_existing.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "7b0dbfd052d25d1cc2997dd551fa8977dfed1ac5261c7825756a596ab68beb0b"
+  },
+  "behav3d/napari/_queue_job.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "8481a8885fda4212eaf9098263e0b656aa1b11f685672d4fd71c063922f08feb"
+  },
+  "behav3d/napari/_queue_live.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "9e7a3ffe6b3f0bbd3596400087667c57aa7f2848f8d7c3f781a18473a2557393"
+  },
+  "behav3d/napari/_queue_rows.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "23c2f88df5b6499871134a2834ebfeec2fe8012da4641960c84a3b443052b66e"
+  },
+  "behav3d/napari/_queue_runners.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "f3ab6650a50a0abdc2109484f3736b1e22728384106b7a08eb506c80e38c20e1"
+  },
+  "behav3d/napari/_queue_steps.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "4d48d05094e3e1f5614ab3be582efe4865e51d8cc7031f9f68f0f8721e6f95fa"
+  },
+  "behav3d/napari/_rename_combine_bar.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "pc"
+   ],
+   "sha256": "a193f81a30ed1d7ceb36ddc7cb5f67394cc888e25fc81a33ee49e728ffbe313b"
+  },
+  "behav3d/napari/_rename_dialog.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "4bdf902e1455eeebfc0da2e3021f8baa286621fba2f8d4d5ef995dc9fb9d374d"
+  },
+  "behav3d/napari/_results_catalog.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-death_dynamics",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "716c138e2ff6102c7594ccd4de421df3d643a10567c0c1c283d3a85e89c7660a"
+  },
+  "behav3d/napari/_results_panel.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "fe7e17cc65bb91268e59400861697134816e1220322035a2b478354a9b962238"
+  },
+  "behav3d/napari/_run_controls.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "a3c3807affc7e16ba5452581fa6e8a4eb809b544f79d69de85bb27f00234f012"
+  },
+  "behav3d/napari/_run_dialogs.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "80d997c4be47d05671fd6935d408501cb434d4f91130cedf8836cf469bb23103"
+  },
+  "behav3d/napari/_scrollable_box.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "c6dd08c46bc7f22b68f48d025cd13ff33cc39f61657e4795eec6fbc01079040d"
+  },
+  "behav3d/napari/_seg_live_run.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "780b58d63de9744ce3e3c89d194a7209ec9905fcd511bcd07d673582910edf15"
+  },
+  "behav3d/napari/_segment_editor.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip"
+   ],
+   "sha256": "e32962f82d6f8292e8c6012a8ac182af46837365358fac051694f6757a19a345"
+  },
+  "behav3d/napari/_segmentation.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "import-segmentation",
+    "multicolor",
+    "test_app_chain"
+   ],
+   "sha256": "4fea998cad0adc8441bef13a691c4f1b142b86c4cdd8dcc34d26f726b35df923"
+  },
+  "behav3d/napari/_single_cell.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "ca1c6c8b91c6f25127ff3f5f3cee3f580ce6fc8f71899aa63a8dc2356748116b"
+  },
+  "behav3d/napari/_track_colors.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "9168ec276bb6fd66566c9d292d55f38c687b74b3caebd4d237500441bc197d45"
+  },
+  "behav3d/napari/_tracking.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-import"
+   ],
+   "sha256": "2654ba47427f10207a8a31cd5b65fe1c66b5e2dc59dc341c3b6fa51ba212d603"
+  },
+  "behav3d/napari/_transfer.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "03443a6e492c5a1a2e747abaa0961b2d4df3d6e354c766ccfdbf34301ef4f232"
+  },
+  "behav3d/napari/_tutorial_dialog.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip"
+   ],
+   "sha256": "4b88a2487dc739f9b458b22a3c0c709123b55eb3f3956c8670acff8ee07b876a"
+  },
+  "behav3d/napari/_units.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "f824d4bd52cf72f3ee3b05b386341fec3cdd2797d21166f5c76667574aa05d6d"
+  },
+  "behav3d/napari/_visualization.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "6eba7c0c3cb1c911094def587c064aa9eec0e1101d5b3ae73334832a502c9644"
+  },
+  "behav3d/napari/_widget.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "dfa9da362f0bbe92f1513a3434c4ab31d860db49a5dae4d8016c9757d3feec55"
+  },
+  "behav3d/napari/_widgets.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "import-segmentation",
+    "test_every_method_has_a_case",
+    "track-import"
+   ],
+   "sha256": "af2338b485a0da700d717327b358e6d2bacd2534afeae8f725e3c59c6a0c6bd5"
+  },
+  "behav3d/napari/analysis_guided_copy.py": {
+   "area": "ui",
+   "cases": [
+    "(import)",
+    "test_app_chain"
+   ],
+   "sha256": "993123e533bdc77a7211ab7389a152bd78188ec3641c1f497449403c1ff3bba0"
+  },
+  "behav3d/preprocessing/__init__.py": {
+   "area": "other",
+   "cases": [
+    "(import)",
+    "analysis-death_dynamics",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-shared",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-single-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-propagation-all_organoids",
+    "track-propagation-orga"
+   ],
+   "sha256": "94495f075105c15aac7fab33b3530688eceb15ceb82d390cd1e8361e7e3aa52e"
+  },
+  "behav3d/preprocessing/segmentation/__init__.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-propagation-all_organoids",
+    "track-propagation-orga"
+   ],
+   "sha256": "2c67c0f431dc6fb75105c2edcaa431f2d89cd7f8e3fa21b531a320a0438237f0"
+  },
+  "behav3d/preprocessing/segmentation/_cpsam_worker.py": {
+   "area": "segmentation",
+   "cases": [
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d"
+   ],
+   "sha256": "8bc3f8b109ab60c00e90c83f04cb07f29bd73a401e9af9a540bd8c9fbda078a5"
+  },
+  "behav3d/preprocessing/segmentation/apoc_features.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared"
+   ],
+   "sha256": "ec2a6f99e638427781b062cbf067d6d6c0bc7ca8c98f6e5b7c475a6c1ca97e7b"
+  },
+  "behav3d/preprocessing/segmentation/apoc_forest.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-direct",
+    "apoc-shared"
+   ],
+   "sha256": "3117cec8765671f60ffbbd05a5a819f7ce41c190d78efff0c494f023022d48dd"
+  },
+  "behav3d/preprocessing/segmentation/apoc_header.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "19fefb5c1d7de1597182fe109f0989c568b17ba53cb5ab8db5cfbadba889a0ef"
+  },
+  "behav3d/preprocessing/segmentation/apoc_segment.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared"
+   ],
+   "sha256": "654009db1493c790130607f917a1c3c9d4649b3fa00ad7c14ccfb54bd595a89d"
+  },
+  "behav3d/preprocessing/segmentation/apoc_train.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-direct",
+    "apoc-shared",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "c74de70177fde04e1e20ce3326eedc498241106a5c7964fed8701d32a9f81285"
+  },
+  "behav3d/preprocessing/segmentation/cellpose_prediction.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "otsu",
+    "test_app_chain"
+   ],
+   "sha256": "1ee0926d14917d00b933645bf8b1b0209fd303e56c877c8ca192bf6ba3352852"
+  },
+  "behav3d/preprocessing/segmentation/cellpose_sam_prediction.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "4ae93962615aa51a446ae403cd2a523f805686832bdea5928a499379c053ea92"
+  },
+  "behav3d/preprocessing/segmentation/convpaint_label_map.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "ea944710150ffe45bedf06477acb5ef0dcc3c94e467d881571f6285925fee396"
+  },
+  "behav3d/preprocessing/segmentation/convpaint_postprocess.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "5549abfe181b66e1d54f216ceec1ef0890f7055984aba1f9dff4e8aa1d164787"
+  },
+  "behav3d/preprocessing/segmentation/convpaint_segment.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "bfc6560dcbea712084422d548308f1757fdc3740026c74bfea00d5ef843e8413"
+  },
+  "behav3d/preprocessing/segmentation/convpaint_train.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "convpaint-gaussian-death",
+    "test_app_chain",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "27675d68fd1e46d6b38bdf0f0acadc23d3c30dae5e85d3e6ac2866c6429072f5"
+  },
+  "behav3d/preprocessing/segmentation/cpsam_env.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "efd8f90090d052c78e32f0de5140d150f02f9363488437ddbcb7b90de1b07fdb"
+  },
+  "behav3d/preprocessing/segmentation/models/cellpose_organoids__channel0-organoid": {
+   "area": "segmentation",
+   "cases": [
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "test_openmp_runtime_clash"
+   ],
+   "sha256": "6c9f9259fd497d73020fa6732e740a97cc917f30a718db1317c432428cb6205e"
+  },
+  "behav3d/preprocessing/segmentation/models/cellpose_tcells__channel0-tcell": {
+   "area": "segmentation",
+   "cases": [
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "test_openmp_runtime_clash"
+   ],
+   "sha256": "9790bf47b28684431b830046bc1be2919bbb580090e66580a96c302e12df755e"
+  },
+  "behav3d/preprocessing/segmentation/multicolor_segment_processing.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "multicolor",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "f1a56b955c66d154849ceb528891f6fa91793a203946c5eff577a759d81af1a1"
+  },
+  "behav3d/preprocessing/segmentation/napari_pixelclassifier.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-single-edt",
+    "multicolor",
+    "pc",
+    "test_app_chain"
+   ],
+   "sha256": "11355ab9e1db3c22f19d0ab23f85605748d3a578bdec6d10ec5229cdda6a7f5a"
+  },
+  "behav3d/preprocessing/segmentation/segment_journal.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "58f2fe61a2774fa3291bf1406c04144d6754cb5d08660c2e46d23fecaa4ad36e"
+  },
+  "behav3d/preprocessing/segmentation/segmentation_utils.py": {
+   "area": "segmentation",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob"
+   ],
+   "sha256": "aee6e81818d8033acc4102b903989c8e146a4e4f5d8adafe2a2279f34cce013f"
+  },
+  "behav3d/preprocessing/tracking/__init__.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "analysis-edit_roundtrip",
+    "analysis-group",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "e806d160f27590869daceb11fe5ab01375106d5576dc2bd01a0295e28f5134fa"
+  },
+  "behav3d/preprocessing/tracking/bounded_propagation_tracking.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "track-bounded_propagation",
+    "track-lap"
+   ],
+   "sha256": "e6eee74f6a986295093a11fb3010765092a8d56fa3863a356bc02017645d83ef"
+  },
+  "behav3d/preprocessing/tracking/btrack_config.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "test_every_method_has_a_case",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "b07e80bb6eddbe27c69c2b98373d552b8dbf1f152727c36fef89ac0ddccd417d"
+  },
+  "behav3d/preprocessing/tracking/btrack_tracking.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-lap"
+   ],
+   "sha256": "ca37cecddce1887382c31b76d498280571bb28bf8968cfb795f164ff39618106"
+  },
+  "behav3d/preprocessing/tracking/laptracking.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "apoc-direct",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "track-lap",
+    "track-lap-merge_split"
+   ],
+   "sha256": "a771e5da9e844407bb0588061887ed68fe4dd0746d073df08057aafea1bb49fe"
+  },
+  "behav3d/preprocessing/tracking/models/cell_config.json": {
+   "area": "tracking",
+   "cases": [
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "087508e40f8da233b8f35afbdafedeee3616c034472f5c1f4f3939567066798b"
+  },
+  "behav3d/preprocessing/tracking/models/particle_config.json": {
+   "area": "tracking",
+   "cases": [
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "d2a5d68cc7b750e926515bdf5fd22dc2766c2ec497febe962f45d8752b158eaf"
+  },
+  "behav3d/preprocessing/tracking/models/tcell_dense.json": {
+   "area": "tracking",
+   "cases": [
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "0838602387b5c5b8247755f286e096a9ae85a3300777262ded64f770c9e3d166"
+  },
+  "behav3d/preprocessing/tracking/models/tcell_full_optimum.json": {
+   "area": "tracking",
+   "cases": [
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "282c83358b47e018ed6efc782c06a74a22392e577a07828201cad2f3060b6e83"
+  },
+  "behav3d/preprocessing/tracking/models/tcell_long_interval.json": {
+   "area": "tracking",
+   "cases": [
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "55ee0a721bb210c558aa724139a23c3edf8e57b1c68c41b27d95c4ee414f6ad6"
+  },
+  "behav3d/preprocessing/tracking/models/tcell_noisy_segmentation.json": {
+   "area": "tracking",
+   "cases": [
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "dc3ef018a34d1c3818d5866579c5cafcf7a8c18e24e759ae1781154cd1444a3a"
+  },
+  "behav3d/preprocessing/tracking/models/tcell_tuned.json": {
+   "area": "tracking",
+   "cases": [
+    "test_app_chain",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned"
+   ],
+   "sha256": "2c15179c0972ef4aad66905cbd62c6fda088c4e651ee89c1ffff55156825e8d5"
+  },
+  "behav3d/preprocessing/tracking/multicolor_tracking_processing.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "analysis-group",
+    "multicolor",
+    "test_every_method_has_a_case"
+   ],
+   "sha256": "adddc31fdf1cbe83fe9e66d90ad7a08265b1dd63bb0b6773a45db981d89b6167"
+  },
+  "behav3d/preprocessing/tracking/propagation_tracking.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "apoc-direct",
+    "apoc-shared",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga"
+   ],
+   "sha256": "4fb870bd533a64f7839696a72f76516a032701c005643a045977b5815aa1599e"
+  },
+  "behav3d/preprocessing/tracking/propagation_tracking_all_organoids.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "apoc-direct",
+    "apoc-shared",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "import-segmentation",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-propagation-all_organoids"
+   ],
+   "sha256": "d336d9ec5a46727747545cd675f5e1a8540c40adfacc80e67de857ac3fad6ae0"
+  },
+  "behav3d/preprocessing/tracking/reporter_propagation_tracking.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "track-lap",
+    "track-reporter_propagation-orga"
+   ],
+   "sha256": "d68aa32cb9de7abc4498bff2fde2299ebdcec821ee4b1297a6fe71e421610cdc"
+  },
+  "behav3d/preprocessing/tracking/segments_lookup.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "apoc-advanced",
+    "apoc-direct",
+    "apoc-edt",
+    "apoc-peak_edt",
+    "apoc-prob",
+    "apoc-shared",
+    "cellpose-sam-cpsam-2d",
+    "cellpose-sam-cpsam_v2-2d",
+    "cellpose-v3-organoid",
+    "cellpose-v3-tcell",
+    "convpaint-gaussian-advanced",
+    "convpaint-gaussian-death",
+    "convpaint-gaussian-edt",
+    "convpaint-gaussian-peak_edt",
+    "convpaint-gaussian-prob",
+    "convpaint-gaussian-single-edt",
+    "convpaint-gaussian-single-prob",
+    "import-segmentation",
+    "multicolor",
+    "otsu",
+    "pc",
+    "test_app_chain",
+    "track-bounded_propagation",
+    "track-btrack-cell",
+    "track-btrack-divisions",
+    "track-btrack-particle",
+    "track-btrack-tcell_dense",
+    "track-btrack-tcell_full_optimum",
+    "track-btrack-tcell_long_interval",
+    "track-btrack-tcell_noisy_segmentation",
+    "track-btrack-tcell_tuned",
+    "track-import",
+    "track-lap",
+    "track-lap-merge_split",
+    "track-propagation-all_organoids",
+    "track-propagation-orga",
+    "track-reporter_propagation-orga",
+    "track-trackpy"
+   ],
+   "sha256": "f6f692cd8b6e520d94281d1657dd4c4147874c3ae0caacdedd535008b5ae09c2"
+  },
+  "behav3d/preprocessing/tracking/trackpy_tracking.py": {
+   "area": "tracking",
+   "cases": [
+    "(import)",
+    "track-lap",
+    "track-trackpy"
+   ],
+   "sha256": "fbb27e491301ec624b3fee8c29215efc6baa4af2eaa751e8c10cd89b4f7b59b3"
+  },
+  "behav3d/widgets/__init__.py": {
+   "area": "other",
+   "cases": [
+    "(import)",
+    "analysis-group"
+   ],
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "behav3d/widgets/utils.py": {
+   "area": "other",
+   "cases": [
+    "(import)",
+    "analysis-group",
+    "test_app_chain"
+   ],
+   "sha256": "ae80d370150a91e9f741ab2d3b301139b5ab31d1e2d7311cd8f38701cfabfa59"
+  },
+  "installation/openmp_check.py": {
+   "area": "other",
+   "cases": [
+    "test_openmp_runtime_clash"
+   ],
+   "sha256": "4ee0a91971b50e83e56fc547bb2c96aee55af71cbdd2c86160ee153b5071770d"
+  }
+ }
+}

@@ -4193,10 +4193,10 @@ def test_live_registry_covers_filtering_and_hmm_controls():
     assert "filtering.tcell.dead_at_first_timepoint.enabled" in controls
     assert "filtering.tcell.time_unit" in controls
     assert controls["filtering.tcell.maximum_length.enabled"]["label"].endswith(
-        "Trim retained tracks to a common length"
+        "Cut retained tracks to at most this length"
     )
     assert controls["filtering.tcell.maximum_length.timepoints"]["label"].endswith(
-        "Common output track length"
+        "Maximum track length"
     )
     assert "filtering.tcell.maximum_length.split_long_tracks" in controls
     states = "analysis.state_classification.tcell.number_of_states"

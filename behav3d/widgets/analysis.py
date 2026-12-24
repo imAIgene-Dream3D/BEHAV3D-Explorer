@@ -1037,7 +1037,7 @@ class TrackFilterPanel:
         self.max_track_length = widgets.IntText(description=f"Maximal length ({cfg.get('time_type','frames')})", value=int(cfg.get("max_track_length", 30)), style={'description_width': '180px'})
         self.en_max_length = widgets.Checkbox(description="Trim down tracks to supplied length", value=bool(cfg.get("max_length_enabled", True)), indent=False)
         self.split_long_tracks = widgets.Checkbox(
-            description="Split long tracks into chunks (new TrackIDs)",
+            description="Split long tracks into chunks (last piece kept if long enough)",
             value=bool(cfg.get("split_long_tracks", True)),
             indent=False,
         )

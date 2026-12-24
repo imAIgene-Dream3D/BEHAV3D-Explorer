@@ -152,67 +152,85 @@ def chunk_tracks_to_maximal_length(
     group_cols=["TrackID", "sample_name"],
     relative_time_column="relative_time",
     ):
-    """Split over-long tracks into consecutive fixed-length chunks.
+    """Split over-long tracks into consecutive chunks of at most ``window_tps``.
 
     Instead of keeping only the first ``window_tps`` timepoints of a long
     track and discarding the remainder (see
     :func:`trim_to_maximal_track_length`), this cuts each track into
-    consecutive windows of ``window_tps`` units of ``time_column``:
+    consecutive windows of ``window_tps`` units of ``time_column``, and keeps
+    every piece:
 
-    - the first window keeps the original ``TrackID``;
-    - each subsequent full window gets a new, unique ``TrackID`` (unique
-      within ``sample_name``);
-    - the final partial window (fewer rows than a full window) is
-      discarded.
+    - the first window keeps the original ``TrackID``, so tracks that are not
+      split come back unchanged;
+    - each later window, full or partial, gets a new ``TrackID`` that is
+      unique within ``sample_name``;
+    - the returned frame has a boolean ``__tail`` column that is True only
+      for the rows of a trailing partial window (window index > 0, fewer rows
+      than a full window). The caller decides whether such a tail is long
+      enough to keep (``filter_tracks`` applies the minimum track length to
+      tails only) and then drops the column. ``__tail`` is also added (all
+      False) when nothing is split.
 
     ``window_tps`` is expressed in the same units as ``time_column``
     (unit-spaced integer frames for ``"position_t"``, or real-valued hours
-    for a converted time column). The window is translated into a row
-    count using each track's own median timepoint spacing, so chunking is
-    not tied to unit-spaced frames and works the same regardless of which
-    time axis is used. ``relative_time`` is recomputed per resulting track
-    so each chunk is treated as an independent track downstream. Tracks are
-    assumed to be gap-free (feature extraction interpolates missing
-    timepoints).
+    for a converted time column). The window is translated into a row count
+    per sample, using the median positive spacing between consecutive
+    timepoints in that sample, so samples recorded with different frame
+    intervals each get a window of the same duration. ``relative_time`` is
+    recomputed only for tracks that were actually split, so each piece
+    restarts at 1 and unsplit tracks keep their values. Tracks are assumed to
+    be gap-free (feature extraction interpolates missing timepoints).
     """
     if window_tps is None or df is None or df.empty:
+        if df is not None:
+            df = df.copy()
+            df["__tail"] = False
         return df
     window_tps = float(window_tps)
     if window_tps <= 0:
+        df = df.copy()
+        df["__tail"] = False
         return df
 
     df = df.sort_values(group_cols + [time_column]).reset_index(drop=True)
 
-    # Translate the time-based window into a row count using the typical
-    # (median) positive spacing between consecutive timepoints. For
-    # unit-spaced frames this is 1, reproducing the previous behavior
-    # exactly; for a real-valued hours column it's the sample's frame
-    # interval in hours, so a chunk always covers `window_tps` worth of
-    # time regardless of which axis is being filtered on.
-    diffs = df.groupby(group_cols)[time_column].diff()
-    positive_diffs = diffs[diffs > 0]
-    step = float(positive_diffs.median()) if not positive_diffs.empty else 1.0
-    if not np.isfinite(step) or step <= 0:
-        step = 1.0
-    window_rows = max(1, int(round(window_tps / step)))
-
-    row_pos = df.groupby(group_cols).cumcount()
-    df["__chunk"] = row_pos // window_rows
-
-    # Keep only chunks with a full window's worth of rows; the final,
-    # shorter remainder of each track is discarded.
-    chunk_size = df.groupby(group_cols + ["__chunk"])[time_column].transform("size")
-    df = df[chunk_size >= window_rows].copy()
-    if df.empty:
-        return df.drop(columns=["__chunk"], errors="ignore")
-
-    # Reassign TrackID for every chunk after the first, keeping ids unique
-    # within each sample and clear of existing original ids.
     sample_col = "sample_name" if "sample_name" in df.columns else None
     if sample_col is None:
         df["__sample__"] = 0
         sample_col = "__sample__"
 
+    # Translate the time-based window into a row count per sample, using the
+    # typical (median) positive spacing between consecutive timepoints of
+    # that sample. For unit-spaced frames this is 1 row per timepoint; for a
+    # real-valued hours column it is the sample's frame interval in hours, so
+    # a chunk always covers `window_tps` worth of time.
+    diffs = df.groupby(group_cols)[time_column].diff()
+    window_rows_by_sample = {}
+    for sample, sample_diffs in diffs.groupby(df[sample_col], sort=False):
+        positive = sample_diffs[sample_diffs > 0]
+        step = float(positive.median()) if not positive.empty else 1.0
+        if not np.isfinite(step) or step <= 0:
+            step = 1.0
+        window_rows_by_sample[sample] = max(1, int(round(window_tps / step)))
+    window_rows = df[sample_col].map(window_rows_by_sample).astype(int)
+
+    row_pos = df.groupby(group_cols).cumcount()
+    df["__chunk"] = row_pos // window_rows
+
+    # A trailing partial chunk (after the first) is a tail; it is kept here
+    # and marked so the caller can apply the minimum length to it.
+    chunk_size = df.groupby(group_cols + ["__chunk"])[time_column].transform("size")
+    df["__tail"] = (df["__chunk"] > 0) & (chunk_size < window_rows)
+
+    split_track = df.groupby(group_cols)["__chunk"].transform("max") > 0
+    if not split_track.any():
+        df = df.drop(columns=["__chunk"])
+        if sample_col == "__sample__":
+            df = df.drop(columns=["__sample__"])
+        return df
+
+    # Reassign TrackID for every chunk after the first, keeping ids unique
+    # within each sample and clear of existing original ids.
     parts = []
     for _sample, sdf in df.groupby(sample_col, sort=False):
         sdf = sdf.copy()
@@ -227,17 +245,20 @@ def chunk_tracks_to_maximal_length(
             sdf.loc[idx, "TrackID"] = next_id
             next_id += 1
         parts.append(sdf)
-    df = pd.concat(parts, ignore_index=True)
+    df = pd.concat(parts)  # keeps the row index, so split_track still aligns
 
-    if sample_col == "__sample__":
-        df = df.drop(columns=["__sample__"], errors="ignore")
-
-    # Recompute relative_time so each resulting track starts fresh.
+    # Recompute relative_time only for tracks that were split, so each piece
+    # starts at 1; tracks that were not split keep their values.
     if relative_time_column in df.columns:
-        df = df.sort_values(group_cols + [time_column]).reset_index(drop=True)
-        df[relative_time_column] = df.groupby(group_cols).cumcount() + 1
+        split_track = split_track.reindex(df.index)
+        df = df.sort_values(group_cols + [time_column])
+        new_rel = df.groupby(group_cols).cumcount() + 1
+        df.loc[split_track, relative_time_column] = new_rel[split_track]
 
-    df = df.drop(columns=["__chunk", "__local"], errors="ignore")
+    df = df.drop(columns=["__chunk"])
+    if sample_col == "__sample__":
+        df = df.drop(columns=["__sample__"])
+    df = df.sort_values(group_cols + [time_column])
     return df.reset_index(drop=True)
 
 
@@ -799,10 +820,12 @@ def filter_tracks(
 
     # Cutting down tracks to maximal track length.
     # Either keep only the first window (legacy crop) or split long tracks
-    # into consecutive full-length chunks with new TrackIDs (default).
+    # into consecutive pieces of at most the maximum length, each with its
+    # own TrackID (default). The last, shorter piece of a split track is kept
+    # as its own track when it meets the minimum track length.
     # Supported on both time axes: chunk_tracks_to_maximal_length derives the
-    # equivalent row count from the data itself, so it works the same whether
-    # filtering on frames ('position_t') or real hours ('time').
+    # equivalent row count per sample from the data itself, so it works the
+    # same whether filtering on frames ('position_t') or real hours ('time').
     if split_long_tracks and max_track_length is not None:
         if time_column == "position_t":
             # ``max_track_length`` was decremented by 1 above for 0-indexed
@@ -817,6 +840,25 @@ def filter_tracks(
             time_column=time_column,
             group_cols=resolved_group_cols,
         )
+        # Apply the minimum track length (same span rule as above) to the
+        # trailing shorter pieces only. The first piece already passed it and
+        # full pieces are never removed, so min == max behaves as before.
+        tail = df_all_tracks_filt.get("__tail")
+        if tail is not None:
+            tail = tail.fillna(False).astype(bool)
+            if tail.any():
+                kept_tails = filter_minimal_track_length(
+                    df=df_all_tracks_filt[tail],
+                    min_track_length=min_track_length,
+                    time_column=time_column,
+                    group_cols=resolved_group_cols,
+                )
+                df_all_tracks_filt = (
+                    pd.concat([df_all_tracks_filt[~tail], kept_tails], ignore_index=True)
+                    .sort_values(resolved_group_cols + [time_column])
+                    .reset_index(drop=True)
+                )
+            df_all_tracks_filt = df_all_tracks_filt.drop(columns=["__tail"])
     else:
         df_all_tracks_filt = trim_to_maximal_track_length(
             df=df_all_tracks_filt,
