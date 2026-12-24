@@ -496,3 +496,24 @@ def test_shared_legend_shows_layer_colours_once_the_layer_exists(tmp_path, monke
     colour = _napari_label_color(layer, 3)
     assert f"rgba({colour.red()}, {colour.green()}, {colour.blue()}" in table.cellWidget(2, 1).styleSheet()
     assert not any(grey in table.cellWidget(r, 1).styleSheet() for r in range(table.rowCount()))
+
+
+def test_shared_legend_click_shows_the_layer_it_paints_on(tmp_path, monkeypatch):
+    """A legend click shows the layer it draws on and hides the other user label layers."""
+    _app, page = _apoc_page(tmp_path, monkeypatch)
+    tw = page._training_widget
+    tw.set_classifier_mode("shared")
+    viewer = page.viewer
+    unified = viewer.add_labels(np.zeros((2, 4, 16, 16), np.int16), name="User Provided Labels")
+    dead = viewer.layers["User Provided Labels (Dead)"]
+
+    def visible():
+        return unified.visible, dead.visible
+
+    tw.legend._select_brush("User Provided Labels (Dead)", 1)  # a Dead brush
+    assert visible() == (False, True)
+    tw.legend._on_cell_clicked(1, 0)  # a cell-type row paints on the shared layer
+    assert visible() == (True, False)
+    assert unified.selected_label == int(tw.legend.table.item(1, 0).text())
+    tw.legend._select_brush("User Provided Labels (Dead)", 2)
+    assert visible() == (False, True)

@@ -631,6 +631,17 @@ class AnnotationLegendTab(QWidget):
 
     # ── Click handler ───────────────────────────────────────────────
 
+    def _focus_user_layer(self, layer):
+        """Show the layer that the click paints on and hide the other user label layers.
+
+        Only one user label layer is painted on at a time (the shared layer or the Dead
+        layer). Unlike the per-class legend of APOC, prediction layers are left alone.
+        """
+        for lyr in self.viewer.layers:
+            if lyr is not layer and lyr.name.startswith("User Provided Labels"):
+                lyr.visible = False
+        layer.visible = True
+
     def _on_cell_clicked(self, row, _col):
         idx_item = self.table.item(row, 0)
         if idx_item is None:
@@ -648,6 +659,7 @@ class AnnotationLegendTab(QWidget):
         if layer is None:
             return
 
+        self._focus_user_layer(layer)
         layer.selected_label = label_idx
         try:
             layer.mode = "paint"
@@ -669,7 +681,8 @@ class AnnotationLegendTab(QWidget):
                 break
         if layer is None:
             return
-        
+
+        self._focus_user_layer(layer)
         layer.selected_label = label_idx
         try:
             layer.mode = "paint"
