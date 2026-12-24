@@ -1,0 +1,180 @@
+{
+ "actions": {
+  "LINK": [
+   {
+    "base_url": null,
+    "build_string": "hc364b38_0",
+    "channel": "conda-forge",
+    "name": "pybind11-abi",
+    "version": "12"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyh5ded981_0",
+    "channel": "conda-forge",
+    "name": "filelock",
+    "version": "4.7.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyhd8ed1ab_0",
+    "channel": "conda-forge",
+    "name": "mpmath",
+    "version": "1.4.1"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyh5ded981_0",
+    "channel": "conda-forge",
+    "name": "exceptiongroup",
+    "version": "1.3.2"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyhd8ed1ab_0",
+    "channel": "conda-forge",
+    "name": "pathspec",
+    "version": "1.1.1"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyh648e204_0",
+    "channel": "conda-forge",
+    "name": "pybind11-global",
+    "version": "3.1.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyhcb39dcd_0",
+    "channel": "conda-forge",
+    "name": "scikit-build-core",
+    "version": "1.2.1"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyh293190f_0",
+    "channel": "conda-forge",
+    "name": "pybind11",
+    "version": "3.1.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "h4c53d1a_2",
+    "channel": "conda-forge",
+    "name": "libjpeg-turbo",
+    "version": "3.2.2"
+   },
+   {
+    "base_url": null,
+    "build_string": "h99e4e11_1",
+    "channel": "conda-forge",
+    "name": "fmt",
+    "version": "12.1.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "cxx17_h08226d7_2",
+    "channel": "conda-forge",
+    "name": "libabseil",
+    "version": "20260817.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "h1a92334_1",
+    "channel": "conda-forge",
+    "name": "libuv",
+    "version": "1.52.1"
+   },
+   {
+    "base_url": null,
+    "build_string": "omp_h6e26794_0",
+    "channel": "conda-forge",
+    "name": "onednn",
+    "version": "3.15"
+   },
+   {
+    "base_url": null,
+    "build_string": "py312h1178310_3",
+    "channel": "conda-forge",
+    "name": "optree",
+    "version": "0.20.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "h8f3337e_1",
+    "channel": "conda-forge",
+    "name": "sleef",
+    "version": "3.9.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "h72846b0_1",
+    "channel": "conda-forge",
+    "name": "mpfr",
+    "version": "4.2.2"
+   },
+   {
+    "base_url": null,
+    "build_string": "hcde48f4_4",
+    "channel": "conda-forge",
+    "name": "libprotobuf",
+    "version": "7.35.1"
+   },
+   {
+    "base_url": null,
+    "build_string": "h071a35a_0",
+    "channel": "conda-forge",
+    "name": "mpc",
+    "version": "1.4.1"
+   },
+   {
+    "base_url": null,
+    "build_string": "cpu_generic_h7a36818_4",
+    "channel": "conda-forge",
+    "name": "libtorch",
+    "version": "2.15.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "py312h29232bd_1",
+    "channel": "conda-forge",
+    "name": "gmpy2",
+    "version": "2.3.2"
+   },
+   {
+    "base_url": null,
+    "build_string": "pyh2585a3b_106",
+    "channel": "conda-forge",
+    "name": "sympy",
+    "version": "1.14.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "cpu_generic_py312_h6ee3779_4",
+    "channel": "conda-forge",
+    "name": "pytorch",
+    "version": "2.15.0"
+   },
+   {
+    "base_url": null,
+    "build_string": "cpu_py312_haae3838_2",
+    "channel": "conda-forge",
+    "name": "torchvision",
+    "version": "0.29.2"
+   }
+  ],
+  "PREFIX": "<PREFIX>",
+  "UNLINK": [
+   {
+    "base_url": null,
+    "build_string": "h84a0fba_1",
+    "channel": "https://conda.anaconda.org/conda-forge/osx-arm64",
+    "name": "libjpeg-turbo",
+    "version": "3.2.0"
+   }
+  ]
+ },
+ "dry_run": true,
+ "prefix": "<PREFIX>",
+ "success": true
+}

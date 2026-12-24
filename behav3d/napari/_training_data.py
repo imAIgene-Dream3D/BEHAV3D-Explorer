@@ -305,6 +305,36 @@ def _pad_and_stack(image_list: List[np.ndarray]) -> np.ndarray:
     return np.stack(image_list, axis=0)  # (T_total, C, Z, Y, X)
 
 
+def restore_unified_labels(pixel_class_outdir, all_cell_types, label_shape, log: Callable[[str], None]):
+    """The saved unified labels when their shape and numbering still fit, else empty labels."""
+    from behav3d.io.images import load_zarr
+    from behav3d.preprocessing.segmentation.convpaint_label_map import (
+        label_map_matches, saved_user_labels_map, unified_user_labels_path,
+    )
+
+    path = unified_user_labels_path(pixel_class_outdir)
+    empty = np.zeros(label_shape, dtype=np.int16)
+    if not path.exists():
+        return empty
+    try:
+        existing = np.asarray(load_zarr(path))
+    except Exception as exc:
+        log(f"  ⚠️ Could not restore unified labels: {exc}")
+        return empty
+    if existing.shape != tuple(label_shape):
+        log(f"  ⚠️ Unified labels shape mismatch ({existing.shape} vs {tuple(label_shape)}); starting fresh.")
+        return empty
+    saved_map = saved_user_labels_map(pixel_class_outdir)
+    if saved_map is None:
+        log("  ↩ Restored unified labels (no map sidecar).")
+        return existing
+    if not label_map_matches(saved_map, all_cell_types):
+        log("  ⚠️ Cached unified labels were painted for a different cell-type set — starting fresh.")
+        return empty
+    log(f"  ↩ Restored unified labels ({path.name})")
+    return existing
+
+
 # ---------------------------------------------------------------------------
 # APOC
 # ---------------------------------------------------------------------------
@@ -377,6 +407,21 @@ def build_apoc_training_payload(snap: Dict[str, Any], log: Callable[[str], None]
             _restore_labels(dead_path, "dead"), tag="user_labels", opacity=0.5,
         ))
 
+    # The shared classifier's labels (1 = background, 2, 3, … = cell types), the
+    # same layer and file ConvPaint paints on. Shown by the APOC widget in shared mode.
+    if all_cell_types:
+        from behav3d.preprocessing.segmentation.convpaint_train import UNIFIED_LABELS_LAYER_NAME
+
+        progress_cb(0, 0, "Restoring shared labels…")
+        layers.append(_layer(
+            "labels", UNIFIED_LABELS_LAYER_NAME,
+            restore_unified_labels(pixel_class_outdir, all_cell_types, label_shape, log),
+            # Not "user_labels": that styles a binary layer (labels 0–2, and a
+            # selected label above 2 is reset to 2), but this layer has one
+            # label per cell type. Added as ConvPaint adds it.
+            opacity=0.5, visible=False,
+        ))
+
     def _try_load(path: Optional[Path]):
         """Previously generated predictions are optional: ignore unreadable ones."""
         if not (path and path.exists()):
@@ -443,9 +488,7 @@ def build_convpaint_training_payload(snap: Dict[str, Any], log: Callable[[str], 
     """
     from behav3d.io.images import load_zarr
     from behav3d.preprocessing.segmentation.convpaint_label_map import (
-        build_label_map, label_map_matches, load_label_map,
-        unified_label_map_path, unified_predicted_labels_path,
-        unified_user_labels_path,
+        build_label_map, unified_predicted_labels_path,
     )
     from behav3d.preprocessing.segmentation.convpaint_train import (
         CHANNEL_COLORS, DEAD_LABELS_LAYER_NAME, DEAD_PREDICTED_LAYER_NAME,
@@ -496,33 +539,7 @@ def build_convpaint_training_payload(snap: Dict[str, Any], log: Callable[[str], 
 
     # Restore/create the unified User Provided Labels.
     label_map = build_label_map(all_cell_types)
-    unified_path = unified_user_labels_path(pixel_class_outdir)
-    saved_map_path = unified_label_map_path(pixel_class_outdir)
-    unified_data = np.zeros(label_shape, dtype=np.int16)
-    if unified_path.exists():
-        try:
-            existing = np.asarray(load_zarr(unified_path))
-            if existing.shape == label_shape:
-                if saved_map_path.exists():
-                    saved_map = load_label_map(saved_map_path)
-                    if label_map_matches(saved_map, all_cell_types):
-                        unified_data = existing
-                        log(f"  ↩ Restored unified labels ({unified_path.name})")
-                    else:
-                        log(
-                            "  ⚠️ Cached unified labels were trained with a "
-                            "different cell-type set — starting fresh."
-                        )
-                else:
-                    unified_data = existing
-                    log("  ↩ Restored unified labels (no map sidecar).")
-            else:
-                log(
-                    f"  ⚠️ Unified labels shape mismatch ({existing.shape} vs "
-                    f"{label_shape}); starting fresh."
-                )
-        except Exception as exc:
-            log(f"  ⚠️ Could not restore unified labels: {exc}")
+    unified_data = restore_unified_labels(pixel_class_outdir, all_cell_types, label_shape, log)
     layers.append(_layer("labels", UNIFIED_LABELS_LAYER_NAME, unified_data, opacity=0.5))
 
     if has_death:

@@ -28,6 +28,7 @@ from qtpy.QtWidgets import (
     QLabel,
     QSizePolicy,
     QSpinBox,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -155,11 +156,19 @@ class UnitGroupManager:
 
     # -- widget construction -------------------------------------------
     def header_row(self, label="Units:", show_help=True):
-        """Return a small ``QWidget`` row: ``label  px [switch] µm``."""
+        """Return a small ``QWidget`` row: ``label  px [switch] µm``.
+
+        The "(no resolution in metadata)" note, when shown, goes on a line of
+        its own underneath, so the row stays narrow.
+        """
         row = QWidget()
-        lay = QHBoxLayout(row)
+        outer = QVBoxLayout(row)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        lay = QHBoxLayout()
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
+        outer.addLayout(lay)
         if label:
             lay.addWidget(QLabel(label))
         lay.addWidget(QLabel("px"))
@@ -169,8 +178,8 @@ class UnitGroupManager:
         # show/hide it in place once metadata loads, without rebuilding the row.
         self._note_label = QLabel("(no resolution in metadata)")
         self._note_label.setStyleSheet("color:#999; font-style:italic; font-size:10px;")
+        self._note_label.setWordWrap(True)  # wraps instead of widening a narrow panel
         self._note_label.setVisible(not self.valid)
-        lay.addWidget(self._note_label)
         if show_help:
             lay.addWidget(HelpButton(
                 "Physical vs. Pixel Units",
@@ -181,6 +190,7 @@ class UnitGroupManager:
                 "is greyed out, the metadata has no pixel size."
             ))
         lay.addStretch(1)
+        outer.addWidget(self._note_label)
         return row
 
     # -- registration ---------------------------------------------------

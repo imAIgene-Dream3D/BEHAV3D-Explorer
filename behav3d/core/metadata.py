@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 from pathlib import Path
 import re
@@ -334,12 +335,53 @@ def load_behav3d_metadata(
     for col, dtype in dtype_dict.items():
         if col in metadata.columns:
             try:
-                metadata[col] = metadata[col].astype(dtype)
+                if col == "dead_mask_path":
+                    # Keep empty cells empty: astype(str) would turn them into
+                    # the text "nan", which readers then take for a file path.
+                    s = metadata[col].astype(object)
+                    metadata[col] = s.where(s.isna(), s.astype(str))
+                else:
+                    metadata[col] = metadata[col].astype(dtype)
             except:
                 pass  # Skip if conversion fails
 
+    # A metadata CSV made before segmentation may lack the path columns that
+    # segmentation and tracking fill in. Add them empty (in memory only; the
+    # file is not changed here), so every reader can rely on them.
+    _add_missing_path_columns(metadata)
+
     metadata = metadata.dropna(how="all").reset_index(drop=True)
     return metadata
+
+
+_CELL_TYPE_PATH_SUFFIXES = ("_segments_image_path", "_tracks_image_path", "_tracks_csv_path")
+
+
+def _add_missing_path_columns(metadata):
+    """Add missing per-cell-type path columns and ``dead_mask_path`` as empty.
+
+    Cell types are taken from the ``{or,im,ot}_<type>_line_condition``
+    columns, the columns :func:`check_behav3d_metadata` requires; derived
+    multicolor outputs (``*_merged`` / ``*_grouped``) are skipped, as there.
+    ``dead_mask_path`` is added when a ``dead_channel`` column exists. New
+    columns hold ``np.nan`` with object dtype, like an empty path column read
+    from a CSV. Modifies ``metadata`` in place.
+    """
+    for col in list(metadata.columns):
+        if not col.endswith("_line_condition"):
+            continue
+        prefix = col[:3]
+        if prefix not in ("or_", "im_", "ot_"):
+            continue
+        cell_type = col[3:-len("_line_condition")]
+        if not cell_type or is_combined_multicolor_celltype(cell_type):
+            continue
+        for suffix in _CELL_TYPE_PATH_SUFFIXES:
+            name = f"{prefix}{cell_type}{suffix}"
+            if name not in metadata.columns:
+                metadata[name] = pd.Series(np.nan, index=metadata.index, dtype=object)
+    if "dead_channel" in metadata.columns and "dead_mask_path" not in metadata.columns:
+        metadata["dead_mask_path"] = pd.Series(np.nan, index=metadata.index, dtype=object)
 
 
 def _clean_path_value(value):
@@ -756,34 +798,38 @@ def check_behav3d_metadata(
             str(sample_metadata['dead_channel']).strip().lower() != 'nan'
         )
         
-        if 'dead_mask_path' in sample_metadata.index:
-            dead_mask_val = sample_metadata['dead_mask_path']
-            # Check if it's a valid non-empty value (not NaN, not empty string, not 'nan' string)
-            is_valid_value = (
-                pd.notna(dead_mask_val) and 
-                str(dead_mask_val).strip() and 
-                str(dead_mask_val).strip().lower() != 'nan'
-            )
-            if is_valid_value:
-                # Add robustness: strip quotes
-                dead_mask_val = str(dead_mask_val).strip().strip('"').strip("'")
-                if not Path(dead_mask_val).exists():
-                    print(f"!!! dead_mask_path '{dead_mask_val}' does not exist. Please run segmentation below.")
-                    ok = False
-            elif has_dead_channel_val:
-                # dead_channel is set but dead_mask_path is missing
-                print(f"!!! No dead mask image. Please run segmentation below.")
+        # The column may be absent (CSV made before segmentation): .get()
+        dead_mask_val = sample_metadata.get('dead_mask_path')
+        # Check if it's a valid non-empty value (not NaN, not empty string, not 'nan' string)
+        is_valid_value = (
+            pd.notna(dead_mask_val) and
+            str(dead_mask_val).strip() and
+            str(dead_mask_val).strip().lower() != 'nan'
+        )
+        if is_valid_value:
+            # Add robustness: strip quotes
+            dead_mask_val = str(dead_mask_val).strip().strip('"').strip("'")
+            if not Path(dead_mask_val).exists():
+                print(f"!!! dead_mask_path '{dead_mask_val}' does not exist. Please run segmentation below.")
                 ok = False
+        elif has_dead_channel_val:
+            # dead_channel is set but dead_mask_path is missing
+            print(f"!!! No dead mask image. Please run segmentation below.")
+            ok = False
         
-        # Check each cell type's paths
+        # Check each cell type's paths (columns may be absent before
+        # segmentation, hence .get(): a missing column reads as empty)
         for prefix_type, display_type in all_cell_types:
             segments_col = f"{prefix_type}_segments_image_path"
             tracks_img_col = f"{prefix_type}_tracks_image_path"
             tracks_csv_col = f"{prefix_type}_tracks_csv_path"
-            
+            segments_val = sample_metadata.get(segments_col)
+            tracks_img_val = sample_metadata.get(tracks_img_col)
+            tracks_csv_val = sample_metadata.get(tracks_csv_col)
+
             # Check segments
-            if not pd.isna(sample_metadata[segments_col]) and sample_metadata[segments_col]:
-                p = str(sample_metadata[segments_col]).strip().strip('"').strip("'")
+            if not pd.isna(segments_val) and segments_val:
+                p = str(segments_val).strip().strip('"').strip("'")
                 if not Path(p).exists():
                     print(f"⚠️ {segments_col} path does not exist: '{p}'")
             else:
@@ -791,8 +837,8 @@ def check_behav3d_metadata(
                 ok = False
             
             # Check tracks image
-            if not pd.isna(sample_metadata[tracks_img_col]) and sample_metadata[tracks_img_col]:
-                p = str(sample_metadata[tracks_img_col]).strip().strip('"').strip("'")
+            if not pd.isna(tracks_img_val) and tracks_img_val:
+                p = str(tracks_img_val).strip().strip('"').strip("'")
                 if not Path(p).exists():
                     print(f"⚠️ {tracks_img_col} path does not exist: '{p}'")
             else:
@@ -800,8 +846,8 @@ def check_behav3d_metadata(
                 ok = False
             
             # Check tracks CSV
-            if not pd.isna(sample_metadata[tracks_csv_col]) and sample_metadata[tracks_csv_col]:
-                p = str(sample_metadata[tracks_csv_col]).strip().strip('"').strip("'")
+            if not pd.isna(tracks_csv_val) and tracks_csv_val:
+                p = str(tracks_csv_val).strip().strip('"').strip("'")
                 if not Path(p).exists():
                     print(f"⚠️ {tracks_csv_col} path does not exist: '{p}'")
             else:

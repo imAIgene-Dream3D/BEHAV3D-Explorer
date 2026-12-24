@@ -19,6 +19,7 @@ Design notes
 """
 from __future__ import annotations
 
+import logging
 import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -65,6 +66,8 @@ from behav3d.napari._background_runner import detach_from_tqdm_terminal
 from behav3d.napari._widgets import HelpButton
 from behav3d.napari._loaders import tracked_segments_paths_for
 from behav3d.napari._tutorial_dialog import TutorialButton, TutorialStep
+
+logger = logging.getLogger(__name__)
 
 try:
     from napari.utils import progress as _NapariProgress
@@ -162,16 +165,20 @@ class _IndexWorker(QObject):
     """Builds the lifetime index for an :class:`~behav3d.editing.EditBuffer`
     in a background thread.
 
-    Emits ``done()`` when finished (or silently absorbs errors), followed by
-    ``finished()`` so the owning QThread can be told to quit.
+    Emits ``done(ok)`` when finished, followed by ``finished()`` so the owning
+    QThread can be told to quit. ``ok`` is False when the build raised; the
+    exception is logged and the editor keeps working with the slower
+    per-label lookups. A cancelled build (the editor is closing) emits only
+    ``finished()``: the index is incomplete, so nothing is reported as ready.
     """
-    done = Signal()
+    done = Signal(bool)
     finished = Signal()
 
     def __init__(self, buf) -> None:
         super().__init__()
         self._buf = buf
         self._is_cancelled = False
+        self.ok = True
 
     def cancel(self) -> None:
         self._is_cancelled = True
@@ -180,9 +187,11 @@ class _IndexWorker(QObject):
         try:
             self._buf.build_lifetime_index(is_interrupted=lambda: self._is_cancelled)
         except Exception:
-            pass
+            self.ok = False
+            logger.exception("Building the segment editor's label index failed")
         finally:
-            self.done.emit()
+            if not self._is_cancelled:
+                self.done.emit(self.ok)
             self.finished.emit()
 
 
@@ -316,6 +325,8 @@ class TrackedSegmentEditor(QWidget):
         self._edit_thread: Optional[QThread] = None
         self._edit_worker: Optional[_EditWorker] = None
         self._pending_on_success = None  # optional callback(op) after _commit_op
+        # Record-failure line of a "Save and close" (read by the Visualization tab).
+        self.exit_record_note: Optional[str] = None
         self._pending_preview_tool: Optional[str] = None
         # Preview state — frames placed here are shown in the napari layer
         # without touching the EditBuffer or the undo stack.  Cleared before
@@ -1446,7 +1457,7 @@ class TrackedSegmentEditor(QWidget):
         self._index_worker = worker
         thread.start()
 
-    def _on_index_build_done(self) -> None:
+    def _on_index_build_done(self, ok: bool = True) -> None:
         """Called on Qt thread when lifetime index build finishes."""
         pb = getattr(self, "progress_bar", None)
         lbl = getattr(self, "lbl_progress", None)
@@ -1454,7 +1465,14 @@ class TrackedSegmentEditor(QWidget):
             pb.setVisible(False)
         if lbl is not None:
             lbl.setVisible(False)
-        self._log_msg("  ✅ Label index ready — label clicks will be fast.")
+        if ok:
+            self._log_msg("  ✅ Label index ready — label clicks will be fast.")
+        else:
+            logger.warning("Segment editor label index not built; using per-label lookups")
+            self._log_msg(
+                "  ⚠️ Label index could not be built — editing still works, "
+                "but the first click on each label may be slower."
+            )
 
     def _on_index_thread_finished(self) -> None:
         """Called on the Qt thread when the index worker OS thread has fully stopped."""
@@ -2349,6 +2367,7 @@ class TrackedSegmentEditor(QWidget):
             f"💾 Saved {n} frame(s) → {self._zarr_path.name}"
             + (f"; rewrote CSV {csv_path.name}" if csv_path else "")
         )
+        self._log_record_error()
         # After saving, _dirty is cleared and buffer._darr is reloaded from the
         # freshly-written zarr.  We need to:
         #   1. Give the new dask array a unique token so napari / dask cannot
@@ -2388,6 +2407,21 @@ class TrackedSegmentEditor(QWidget):
             except Exception:
                 traceback.print_exc()
         self._refresh_buttons()
+
+    def _log_record_error(self) -> Optional[str]:
+        """Log that the last save's edit record could not be written (spec R-27).
+
+        Returns the logged line, or None when the record was written.
+        """
+        reason = getattr(self.buffer, "last_record_error", None)
+        if not reason:
+            return None
+        line = (
+            "⚠ Edits saved, but the edit record could not be written: the "
+            f"overwrite warning will not know about these edits ({reason})"
+        )
+        self._log_msg(line)
+        return line
 
     def _on_discard(self) -> None:
         self._clear_preview()
@@ -2459,6 +2493,8 @@ class TrackedSegmentEditor(QWidget):
                 traceback.print_exc()
                 QMessageBox.critical(self, "Save failed", str(exc))
                 return False
+            # Kept for the Visualization tab, whose log outlives this widget.
+            self.exit_record_note = self._log_record_error()
         else:
             self.buffer.discard()
         self._cleanup()

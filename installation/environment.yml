@@ -10,6 +10,23 @@
 #   conda activate behav3d
 #   # Then run: python install_behav3d.py --pytorch-only
 #
+# Existing environment: `python install_behav3d.py --update` installs only what is missing
+# or older than this file asks for (`--dry-run` shows the plan and changes nothing). It reads
+# this file with a small built-in parser: keep to one spec per line, the nested `- pip:` list,
+# and `#` comments.
+#
+# -----------------------------------------------------------------------------
+# PyTorch: conda-forge on macOS/Linux, pip on Windows
+# -----------------------------------------------------------------------------
+# install_behav3d.py installs pytorch + torchvision from conda-forge on macOS/Linux
+# (Linux: "pytorch=*=cuda*" with an NVIDIA driver for CUDA >= 12, else "pytorch=*=cpu*").
+# The conda-forge build links the env's llvm-openmp, the same OpenMP runtime scikit-learn and
+# numba use. The pip wheel bundles its own libomp, and two OpenMP runtimes in one process crash
+# or hang (scikit-learn then Cellpose, torch then KMeans/HMM). Windows keeps the pip wheel:
+# conda-forge's Windows torch needs MKL, which the nomkl/OpenBLAS setup excludes.
+# Cellpose/ConvPaint stay on pip, installed with a constraints file that keeps the installed
+# torch/torchvision and this file's numpy range.
+#
 # -----------------------------------------------------------------------------
 # GUI stack: PyQt6 + napari 0.9
 # -----------------------------------------------------------------------------

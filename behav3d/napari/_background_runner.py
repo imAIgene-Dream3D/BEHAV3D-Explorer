@@ -567,49 +567,78 @@ def redispatch_to_gui_thread(fn: Callable[..., Any], *args: Any) -> bool:
 # ---------------------------------------------------------------------------
 # Tab-side progress widget
 # ---------------------------------------------------------------------------
+_PROGRESS_LABEL_QSS = "color:#9aa1aa; font-size:11px; min-width:140px;"
+_FAILED_LABEL_QSS = "color:#ff6b6b; font-size:11px; min-width:140px;"
+_PROGRESS_BAR_WIDTH = 120
+
+
 class ProgressBarRow(QWidget):
     """Tiny progress bar + status label embedded in a tab.
 
     The widget is hidden by default; call :meth:`start` to make it visible
     in busy/indeterminate mode, :meth:`update` to switch to determinate
     mode, and :meth:`finish` to hide it again.
+
+    The label takes the free width; text that does not fit is elided at the
+    end ("…") and the full text becomes its tooltip. The bar shows the same
+    rounded percentage as the label.
+
+    After a run, :meth:`set_outcome` keeps the row up with a grey "Stopped at
+    …" or red "Failed at …" label until the next run. A row shared by several
+    pages shows that label only while the page that ran is selected
+    (:meth:`set_owner`, :meth:`show_for`).
     """
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        from qtpy.QtWidgets import QSizePolicy
+
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         self.lbl = QLabel("")
-        self.lbl.setStyleSheet("color:#555; font-size:11px; min-width:140px;")
+        self.lbl.setStyleSheet(_PROGRESS_LABEL_QSS)
+        # The label never asks for more width than it gets: long text is elided.
+        self.lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)  # indeterminate by default
         self.bar.setMaximumHeight(14)
         self.bar.setTextVisible(True)
-        lay.addWidget(self.lbl)
-        lay.addWidget(self.bar, stretch=1)
+        self.bar.setFixedWidth(_PROGRESS_BAR_WIDTH)
+        lay.addWidget(self.lbl, stretch=1)
+        lay.addWidget(self.bar, stretch=0)
         self.setVisible(False)
         # Wall-clock when the current run started (set in start/set_busy).
         # Used to derive an ETA shown on the label during update().
         self._start_time: Optional[float] = None
+        self._full_text = ""
+        self._active = False  # between start/set_busy/update and finish
+        self._outcome: Optional[str] = None  # "stopped" | "failed" | None
+        self._last_progress: Optional[Tuple[int, int]] = None
+        self._owner: Any = None
+        self._shown_page: Any = None
+        self.lbl.installEventFilter(self)
 
     # -- public API ----------------------------------------------------
     def start(self, desc: str = "Running…") -> None:
         """Show in busy/indeterminate mode."""
+        self._begin()
+        self._last_progress = None
         self._start_time = time.time()
-        self.lbl.setText(desc)
-        self.bar.setRange(0, 0)
-        self.bar.setValue(0)
+        self._set_label(desc)
+        self._set_indeterminate()
         self.setVisible(True)
 
     def set_busy(self, desc: Optional[str] = None) -> None:
         """Switch back to indeterminate (busy) mode."""
+        if not self._active:  # a new run, not a switch back during one
+            self._last_progress = None
+        self._begin()
         if self._start_time is None:
             self._start_time = time.time()
         if desc is not None:
-            self.lbl.setText(desc)
-        self.bar.setRange(0, 0)
-        self.bar.setValue(0)
+            self._set_label(desc)
+        self._set_indeterminate()
         self.setVisible(True)
 
     def update(self, current: int, total: int, label: str = "") -> None:
@@ -621,35 +650,140 @@ class ProgressBarRow(QWidget):
         percentage and estimated time even when the backend only emits a
         bare description.
         """
+        self._begin()
         if total > 0:
-            if self.bar.maximum() != total:
+            if self.bar.maximum() != total or self.bar.minimum() != 0:
                 self.bar.setRange(0, total)
-            self.bar.setValue(max(0, min(current, total)))
+            value = max(0, min(current, total))
+            self.bar.setValue(value)
+            # Qt truncates its own "%p%"; show the label's rounded percentage.
+            self.bar.setFormat(f"{self._percent(value, total)}%")
+            self._last_progress = (value, total)
         else:
-            self.bar.setRange(0, 0)
+            self._set_indeterminate()
 
-        base_label = label if label else self.lbl.text().split(" — ")[0]
+        base_label = label if label else self._full_text.split(" — ")[0]
         suffix = self._format_progress_suffix(current, total)
         full_label = f"{base_label}{suffix}" if suffix else base_label
         if full_label:
-            self.lbl.setText(full_label)
+            self._set_label(full_label)
         self.setVisible(True)
 
     def finish(self) -> None:
         """Hide the row."""
+        self._active = False
+        self._clear_outcome()
         self.setVisible(False)
-        self.lbl.setText("")
-        self.bar.setRange(0, 0)
-        self.bar.setValue(0)
+        self._set_label("")
+        self._set_indeterminate()
         self._start_time = None
 
+    def set_outcome(self, kind: Optional[str], text: str = "") -> None:
+        """Show how a run ended until the next run (D18).
+
+        ``kind`` ``"stopped"`` shows ``text`` in the normal grey, ``"failed"``
+        in red (#ff6b6b); the bar keeps the last progress it showed. ``None``
+        removes the outcome (the row hides unless a run is going). The label
+        is shown only while the owning page is selected (:meth:`show_for`).
+        """
+        if kind is None:
+            if self._outcome is None:
+                return
+            self._clear_outcome()
+            if not self._active:
+                self.setVisible(False)
+                self._set_label("")
+            return
+        if kind not in ("stopped", "failed"):
+            raise ValueError(f"unknown outcome {kind!r}; expected 'stopped', 'failed' or None")
+        self._active = False
+        self._start_time = None
+        self._outcome = kind
+        self.lbl.setStyleSheet(_FAILED_LABEL_QSS if kind == "failed" else _PROGRESS_LABEL_QSS)
+        if self._last_progress is not None:
+            value, total = self._last_progress
+            self.bar.setRange(0, total)
+            self.bar.setValue(value)
+            self.bar.setFormat(f"{self._percent(value, total)}%")
+            self.bar.setVisible(True)
+        else:  # nothing was measured: no busy animation after the run
+            self.bar.setVisible(False)
+        self._set_label(text)
+        self.setVisible(self._outcome_visible())
+
+    @property
+    def outcome(self) -> Optional[str]:
+        """``"stopped"``, ``"failed"`` or ``None``."""
+        return self._outcome
+
+    def set_owner(self, page: Any) -> None:
+        """The page whose run (and outcome label) this row shows."""
+        self._owner = page
+        if self._outcome is not None:
+            self.setVisible(self._outcome_visible())
+
+    def show_for(self, page: Any) -> None:
+        """``page`` is now selected: an outcome label shows only on its owner's page.
+
+        While a run goes, or when there is no outcome, visibility is unchanged.
+        """
+        self._shown_page = page
+        if self._outcome is not None:
+            self.setVisible(self._outcome_visible())
+
     # -- helpers -------------------------------------------------------
+    @staticmethod
+    def _percent(current: int, total: int) -> int:
+        """The percentage shown on both the label and the bar."""
+        if total <= 0:
+            return 0
+        return max(0, min(int(round(100.0 * current / total)), 100))
+
+    def _begin(self) -> None:
+        """A run is (still) going: drop the last run's outcome."""
+        self._active = True
+        if self._outcome is not None:
+            self._clear_outcome()
+
+    def _clear_outcome(self) -> None:
+        self._outcome = None
+        self.lbl.setStyleSheet(_PROGRESS_LABEL_QSS)
+        self.bar.setVisible(True)
+
+    def _outcome_visible(self) -> bool:
+        return self._shown_page is None or self._owner is None or self._shown_page is self._owner
+
+    def _set_indeterminate(self) -> None:
+        self.bar.setRange(0, 0)
+        self.bar.setValue(0)
+        self.bar.setFormat("%p%")
+
+    def _set_label(self, text: str) -> None:
+        self._full_text = str(text)
+        self._render_label()
+
+    def _render_label(self) -> None:
+        """Elide the label at the end when it does not fit; the full text goes to the tooltip."""
+        full = self._full_text
+        lbl = self.lbl
+        shown = full
+        if full and lbl.isVisible() and lbl.width() > 0:
+            lbl.ensurePolished()
+            width = max(0, lbl.contentsRect().width())
+            shown = lbl.fontMetrics().elidedText(full, Qt.ElideRight, width) or "\u2026"
+        lbl.setText(shown)
+        lbl.setToolTip(full if shown != full else "")
+
+    def eventFilter(self, obj, event):  # noqa: N802 (Qt API)
+        if obj is self.lbl and event.type() in (QEvent.Resize, QEvent.Show):
+            self._render_label()
+        return False
+
     def _format_progress_suffix(self, current: int, total: int) -> str:
         """Return ``" — NN% — ETA H:MM:SS"`` (or just ``" — NN%"``)."""
         if total <= 0 or current < 0:
             return ""
-        pct = int(round(100.0 * current / total))
-        pct = max(0, min(pct, 100))
+        pct = self._percent(current, total)
         if self._start_time is None or current <= 0:
             return f" — {pct}%"
         elapsed = max(0.0, time.time() - self._start_time)

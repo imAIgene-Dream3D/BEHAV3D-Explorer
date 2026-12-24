@@ -979,6 +979,16 @@ class TrackingPanel:
                     (self._organoids_together_enabled() and self._is_first_organoid_panel())
                     or (method == "propagation_all_organoids")
                 )
+                from behav3d.preprocessing.tracking.segments_lookup import (
+                    find_missing_files, find_missing_segmentation, format_missing_report,
+                )
+                joint = list(self.organoid_group_context.get("organoid_types", [])) if run_all_organoids else []
+                check = (self.metadata_loader.metadata, [] if run_all_organoids else [self.cell_type])
+                missing = find_missing_segmentation(*check, joint_types=joint)
+                files = find_missing_files(*check, joint_types=joint)
+                if missing or files:  # nothing is tracked unless every sample is segmented
+                    print(format_missing_report(missing, files))
+                    return
                 if method == "lap":
                     tc = int(round(self._lap_unit_mgr.get_native(self.track_cost_dist)))**2
                     gc = int(round(self._lap_unit_mgr.get_native(self.gap_cost_dist)))**2

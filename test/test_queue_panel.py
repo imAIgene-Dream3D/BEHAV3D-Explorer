@@ -371,3 +371,218 @@ def test_the_queue_waits_while_the_finished_jobs_dialog_is_open(tmp_path, monkey
     panel._check_external(idle_before=True)
     assert [s.step_type for s in launched] == [StepType.TRACK]
     panel.engine.complete(launched[0].id)
+
+
+# ── a step stopped on its page (spec D10, R-14, R-4) ────────────────────
+#
+# The pages send ``on_stopped`` / ``on_message`` from queue runs in a later
+# task; here stub launches call the callbacks the panel hands out.
+
+def _stub_launch(monkeypatch, script):
+    """Replace step launching; ``script(step, callbacks)`` reports the outcome."""
+    launched = []
+
+    def launch(owner, step, *, plan, skip_existing, callbacks):
+        launched.append(step)
+        script(step, callbacks)
+        return None
+
+    monkeypatch.setattr(_queue_steps, "launch", launch)
+    return launched
+
+
+def _settle():
+    for _ in range(20):
+        app.processEvents()
+
+
+def _stopping_queue(tmp_path, monkeypatch, *, done_too=False):
+    """Segment + Track; the segmentation step sends a row message, then Stop."""
+    _segments_on_disk(tmp_path)  # what the stopped step wrote so far
+    panel = _panel(tmp_path, monkeypatch)
+    panel._build_step_plans = lambda items, coarse, labels=None: (False, {})
+
+    def script(step, callbacks):
+        if step.step_type == StepType.SEGMENT and len(launched) == 1:
+            callbacks["on_message"]("no live preview: unsaved work")
+            callbacks["on_message"]("no live preview: unsaved work")  # listed once
+            callbacks["on_stopped"]("sampleB: 4 of 20 timepoints done (t 0–3)")
+            if done_too:
+                callbacks["on_done"](None)  # late: the step stays stopped
+        else:
+            callbacks["on_done"](None)
+
+    launched = _stub_launch(monkeypatch, script)
+    panel._on_preset_selected("Segment + Track")
+    panel._on_run_queue()
+    _settle()
+    return panel, launched
+
+
+@pytest.mark.parametrize("done_too", [False, True])
+def test_a_page_stop_stops_the_queue_and_leaves_the_rest_waiting(tmp_path, monkeypatch, done_too):
+    panel, launched = _stopping_queue(tmp_path, monkeypatch, done_too=done_too)
+
+    seg, track = panel._steps
+    assert [s.step_type for s in launched] == [StepType.SEGMENT]
+    assert (seg.status, track.status) == (StepStatus.STOPPED, StepStatus.PENDING)
+    assert panel.engine.running is False
+    assert panel.messages == []  # a stopped step is not listed under "did not run"
+    assert seg.message.splitlines() == [
+        "no live preview: unsaved work", "sampleB: 4 of 20 timepoints done (t 0–3)"]
+    assert panel._stopped_by_user  # adding a step does not restart the queue
+
+
+def test_a_stopped_row_reads_stopped(tmp_path, monkeypatch):
+    panel, _ = _stopping_queue(tmp_path, monkeypatch)
+
+    row = panel._step_rows[0]
+    assert row.status_label.text() == "⏹"
+    assert row.time_label.text() == "stopped"
+    assert row.right_stack.currentWidget() is row.time_label
+    assert "no live preview: unsaved work" in row.toolTip()
+    assert not row.btn_up.isEnabled() and row.btn_remove.isEnabled()
+
+
+def test_run_queue_runs_a_stopped_step_again(tmp_path, monkeypatch):
+    panel, launched = _stopping_queue(tmp_path, monkeypatch)
+    assert panel.btn_run.isEnabled() and panel.btn_run.text() == "▶  Run Queue"
+
+    panel._on_run_queue()
+    _settle()
+
+    assert [s.step_type for s in launched] == [StepType.SEGMENT, StepType.SEGMENT, StepType.TRACK]
+    assert [s.status for s in panel._steps] == [StepStatus.DONE, StepStatus.DONE]
+    assert panel._steps[0].message == ""  # messages belong to one queue run
+
+
+def test_clear_finished_keeps_a_stopped_step(tmp_path, monkeypatch):
+    panel, _ = _stopping_queue(tmp_path, monkeypatch)
+    assert not panel.btn_clear_finished.isEnabled()  # nothing it would remove
+
+    panel.engine.clear_finished()
+    assert [s.status for s in panel._steps] == [StepStatus.STOPPED, StepStatus.PENDING]
+
+
+def test_a_row_message_stays_after_the_step_is_done(tmp_path, monkeypatch):
+    panel = _panel(tmp_path, monkeypatch)
+    panel._build_step_plans = lambda items, coarse, labels=None: (False, {})
+    hint = "Live preview: Stop and Follow latest are on the APOC page (Segmentation tab)"
+
+    def script(step, callbacks):
+        callbacks["on_message"](hint)
+        callbacks["on_message"]("")  # nothing to show
+        callbacks["on_done"](None)
+
+    _stub_launch(monkeypatch, script)
+    panel.add_step(StepType.DEAD_MASK)
+    panel._on_run_queue()
+    _settle()
+
+    step = panel._steps[0]
+    assert step.status == StepStatus.DONE
+    assert step.message == hint
+    assert hint in panel._step_rows[0].toolTip()
+
+
+def test_a_stop_reported_for_another_step_is_ignored(tmp_path, monkeypatch):
+    panel = _panel(tmp_path, monkeypatch)
+    panel.add_step(StepType.SEGMENT)
+    launched = _running(panel)
+
+    panel._on_step_stopped(launched[0].id + 99, "late")
+    assert panel.engine.running and launched[0].status == StepStatus.RUNNING
+    panel.engine.complete(launched[0].id)
+    panel._on_step_stopped(launched[0].id, "after it finished")
+    assert launched[0].status == StepStatus.DONE
+
+
+def test_the_queue_tabs_own_stop_keeps_its_look(tmp_path, monkeypatch):
+    panel = _panel(tmp_path, monkeypatch)
+    style = panel.btn_run.styleSheet()
+    panel.add_step(StepType.SEGMENT)
+    launched = _running(panel)
+
+    assert panel.btn_run.text() == "⏹  Stop after current step"
+    assert panel.btn_run.styleSheet() == style
+    panel._on_run_queue()  # the queue tab's own Stop
+    assert panel.btn_run.text() == "⏹  Stopping after this step…"
+    panel.engine.complete(launched[0].id)
+    assert launched[0].status == StepStatus.DONE  # it finishes the step: no STOPPED
+    assert panel.btn_run.styleSheet() == style
+
+
+# ── a page Stop while the queue waits behind a job started by hand ──────
+
+from qtpy.QtCore import QObject, Signal  # noqa: E402
+
+
+class _Controls(QObject):
+    """Stands in for a page's ``RunControls`` (only ``stop_requested`` is used)."""
+
+    stop_requested = Signal()
+
+
+def _stoppable_manual_run(tmp_path, monkeypatch, *, stopping_before=False):
+    """A manual APOC run with a page Stop; a tracking step waits behind it."""
+    controls = _Controls()
+    stop = SimpleNamespace(is_set=lambda: stopping_before)
+    apoc = SimpleNamespace(all_cell_types=["tcell"], run_controls=controls,
+                           live_session=SimpleNamespace(stop=stop))
+    _segments_on_disk(tmp_path)
+    panel = _panel(tmp_path, monkeypatch)
+    panel.segmentation_tab.apoc_page = apoc
+    jobs = ["APOC segmentation"]
+    live = _manual_run(monkeypatch, jobs)
+    monkeypatch.setattr(live, "failure_count", lambda: 0)
+    launched = []
+    panel.engine._launch = launched.append
+    panel.engine._defer = lambda fn: fn()
+    panel._build_step_plans = lambda items, coarse, labels=None: (False, {})
+    panel.add_step(StepType.TRACK)
+    assert [s.step_type for s in panel._steps] == [StepType.EXTERNAL, StepType.TRACK]
+    return panel, controls, jobs, launched
+
+
+@pytest.mark.parametrize("stopping_before", [False, True])
+def test_a_page_stop_of_a_manual_run_stops_the_queue(tmp_path, monkeypatch, stopping_before):
+    panel, controls, jobs, launched = _stoppable_manual_run(
+        tmp_path, monkeypatch, stopping_before=stopping_before)
+    if not stopping_before:
+        controls.stop_requested.emit()  # the page's Stop
+    jobs.clear()  # the run returned
+
+    panel._check_external(idle_before=True)
+
+    assert launched == [] and panel.engine.running is False
+    assert [s.status for s in panel._steps] == [StepStatus.STOPPED, StepStatus.PENDING]
+    assert "Stopped" in panel._steps[0].message
+    assert panel.messages == []  # no "did not run" or "failed" message for a Stop
+    assert panel._stopped_by_user
+    assert panel._watched_stops == []  # no longer listening to the page
+
+
+def test_a_manual_run_that_was_not_stopped_lets_the_queue_go_on(tmp_path, monkeypatch):
+    panel, controls, jobs, launched = _stoppable_manual_run(tmp_path, monkeypatch)
+    jobs.clear()
+
+    panel._check_external(idle_before=True)
+    controls.stop_requested.emit()  # a later Stop on the page is not about this queue
+
+    assert [s.step_type for s in launched] == [StepType.TRACK]
+    assert launched[0].status == StepStatus.RUNNING
+    panel.engine.complete(launched[0].id)
+
+
+def test_run_queue_after_a_stopped_manual_run_drops_its_row(tmp_path, monkeypatch):
+    panel, controls, jobs, launched = _stoppable_manual_run(tmp_path, monkeypatch)
+    controls.stop_requested.emit()
+    jobs.clear()
+    panel._check_external(idle_before=True)
+    monkeypatch.setattr("behav3d.napari._queue.warn_if_busy", lambda *a, **k: False)
+
+    panel._on_run_queue()  # the queue can't start a job started by hand
+
+    assert [s.step_type for s in panel._steps] == [StepType.TRACK]
+    assert [s.step_type for s in launched] == [StepType.TRACK]
+    panel.engine.complete(launched[0].id)

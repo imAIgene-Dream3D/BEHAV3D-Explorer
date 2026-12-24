@@ -69,6 +69,8 @@ A run on a timepoint range **replaces the whole segmentation** of that populatio
 | **☠ Run Dead Mask (Otsu)** | Only when the metadata declares a dead channel. Thresholds the channel mapped to `dead` (samples without a `dead` channel in the mapping are skipped). For each sample one automatic (Otsu) threshold is computed over all selected timepoints and applied to every timepoint, giving a binary dead mask. Uses the same timepoint setting as Section 2; timepoints outside the range stay empty. |
 | **+🛒** (next to it) | Adds **☠ Dead Mask (Otsu)** to the queue. |
 
+Cellpose has **no live preview** and no Stop-after-timepoint: it saves only at the end of each sample. Before a run replaces segments behind a hand-edited tracked zarr, you get the [manual-edit warning](./index.md#manual-edit-warning).
+
 ## What runs under the hood
 
 For each timepoint, the plugin passes the 3-D volume of the mapped channel to the model and writes the resulting instance labels. These settings are fixed (not in the GUI):

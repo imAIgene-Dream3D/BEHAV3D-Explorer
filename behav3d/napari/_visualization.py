@@ -52,6 +52,7 @@ from behav3d.napari._preview_dims import (
     disconnect_all_preview_dims_listeners,
     stop_dim_playback,
 )
+from behav3d.napari._run_dialogs import ask_manual_edits
 from behav3d.napari._track_colors import sync_tracks_colors_to_labels
 # Channel colormaps (cycled if there are many channels)
 _CHANNEL_COLORS = ["cyan", "yellow", "green", "red", "blue", "magenta"]
@@ -688,7 +689,11 @@ class VisualizationTab(QWidget):
         # Load death mask if present
         dead_col = "dead_mask_path"
         dead_path_val = row.get(dead_col)
-        if not pd.isna(dead_path_val) and str(dead_path_val).strip():
+        # An empty dead_mask_path cell is read from the CSV as the text "nan"
+        # (load_behav3d_metadata casts the column to str): that means "no dead
+        # mask yet", not a missing file.
+        if (not pd.isna(dead_path_val) and str(dead_path_val).strip()
+                and str(dead_path_val).strip().lower() != "nan"):
             dead_path = str(dead_path_val).strip()
             if Path(dead_path).exists():
                 try:
@@ -1167,7 +1172,7 @@ class VisualizationTab(QWidget):
         editor.start_materialisation()
         return True
 
-    def _close_editor(self, prompt: bool = True) -> bool:
+    def _close_editor(self, prompt: bool = True, reload: bool = True) -> bool:
         if self._editor is None:
             return True
         if prompt:
@@ -1175,6 +1180,11 @@ class VisualizationTab(QWidget):
                 return False
         else:
             self._editor._cleanup()
+        # A "Save and close" whose edit record failed: the editor's own log
+        # goes away with the widget, so repeat the line here.
+        note = getattr(self._editor, "exit_record_note", None)
+        if note:
+            self._log(f"  {note}")
         # Remove from layout + delete.
         self.edit_container_layout.removeWidget(self._editor)
         self._editor.setParent(None)
@@ -1183,8 +1193,85 @@ class VisualizationTab(QWidget):
         except Exception:
             pass
         self._editor = None
+        if not reload:
+            self._log("  Editing stopped.")
+            return True
         self._log("  Editing stopped. Reloading visualizer...")
         self._on_load_dataset()
+        return True
+
+    # ------------------------------------------------------------------
+    # Segment editor API for runs (used by the run session and the
+    # tracking, queue and Rebuild hooks)
+    # ------------------------------------------------------------------
+    def editor_unsaved_state(self) -> set:
+        """What the open Segment editor would lose if it were closed now.
+
+        ``"dirty"``: edits not yet saved; ``"in_progress"``: an edit operation
+        is still running. Empty when no editor is open or it is clean and idle.
+        """
+        state: set = set()
+        ed = self._editor
+        if ed is None:
+            return state
+        thread = getattr(ed, "_edit_thread", None)
+        try:
+            if thread is not None and thread.isRunning():
+                state.add("in_progress")
+        except RuntimeError:  # the QThread is already deleted
+            pass
+        if ed.buffer.is_dirty():
+            state.add("dirty")
+        return state
+
+    def editor_unsaved_unit(self):
+        """``(sample, cell_type, tracked_path)`` of the open editor's unsaved
+        work, or None when there is none."""
+        ed = self._editor
+        if ed is None or not self.editor_unsaved_state():
+            return None
+        return (ed.sample_name, ed.cell_type, Path(ed._zarr_path))
+
+    def save_editor_edits(self) -> bool:
+        """Save the open editor's edits, as its Save button does.
+
+        An edit still in progress is waited for first, so its result is saved
+        too. The editor stays open. True when nothing unsaved is left.
+        """
+        ed = self._editor
+        if ed is None:
+            return True
+        thread = getattr(ed, "_edit_thread", None)
+        if thread is not None and thread.isRunning():
+            from qtpy.QtWidgets import QApplication
+
+            # Keep the GUI thread's events flowing: the worker's result (which
+            # commits the edit) and its thread.quit() are queued to this thread,
+            # so a plain blocking wait() would never return.
+            while thread.isRunning():
+                QApplication.processEvents()
+                thread.wait(50)
+            QApplication.processEvents()
+        if ed.buffer.is_dirty():
+            ed._on_save()
+        return not ed.buffer.is_dirty()
+
+    def close_editor_for_run(self) -> bool:
+        """Close a clean, idle editor without a prompt and without reloading
+        the viewer (a run is about to clear it).
+
+        Refuses (returns False, editor left open) while the editor has unsaved
+        or in-progress edits, so a run can never discard them.
+        """
+        if self._editor is None:
+            return True
+        if self.editor_unsaved_state():
+            return False
+        self._close_editor(prompt=False, reload=False)
+        self.edit_toggle_btn.blockSignals(True)
+        self.edit_toggle_btn.setChecked(False)
+        self._style_edit_toggle(False)
+        self.edit_toggle_btn.blockSignals(False)
         return True
 
     # ------------------------------------------------------------------
@@ -1227,6 +1314,78 @@ class VisualizationTab(QWidget):
             "The merged output was rebuilt, so its TrackIDs changed.\n\n"
             f"Existing feature results for {names} are now out of date and must "
             "be re-extracted before analysis.",
+        )
+
+    def _confirm_rebuild_edits(self, metadata, output_dir, bases):
+        """Manual-edit warning before "Rebuild merged" (spec D21/D22, R-29).
+
+        Lists the edited ``<s>_<base>_merged`` files of every sample in the
+        metadata (B2). No unsaved editor unit is needed: the rebuild is refused
+        while the Segment editor is open (B31).
+
+        Returns the ``(sample, <base>_merged)`` keys to leave out ("Skip edited
+        samples"), an empty set when nothing is edited or on "Overwrite anyway"
+        (the rebuild replaces those files and their edit records), or ``None``
+        on Cancel (nothing changes).
+        """
+        from behav3d.core.manual_edits import (
+            describe_units,
+            format_row,
+            units_for_rebuild_merged,
+        )
+
+        units = units_for_rebuild_merged(metadata, output_dir, bases)
+        if not units:
+            return frozenset()
+        rows = [format_row(u) for u in units]
+        if len(rows) > 8:  # the dialog shows 8 rows; the full list goes to the log
+            self._log("Edited tracked segments affected:")
+            for row in rows:
+                self._log(f"  {row}")
+        answer = ask_manual_edits(self, "rebuild_merged", rows)
+        if answer == "overwrite":
+            self._log(f"Overwriting manual edits: {describe_units(units)}")
+            return frozenset()
+        if answer == "skip":
+            self._log(f"Skipping edited samples (manual edits): {describe_units(units)}")
+            keys = set()
+            for u in units:
+                keys.update(u.items or ((u.sample, u.cell_type),))
+            return frozenset(keys)
+        self._log("Rebuild merged cancelled: nothing changed.")
+        return None
+
+    @staticmethod
+    def _samples_left(metadata, merged_name: str, excluded) -> list:
+        """Samples of ``metadata`` whose ``merged_name`` merge is not excluded."""
+        skipped = {s for s, ct in excluded if ct == merged_name}
+        names = metadata["sample_name"].astype("string").str.strip().dropna()
+        return [s for s in dict.fromkeys(names) if s and s not in skipped]
+
+    @staticmethod
+    def _rebuild_plan(metadata, output_dir, merged_name: str, skipped):
+        """``RunPlan`` that rebuilds ``merged_name`` for every sample but ``skipped``.
+
+        Every sample is Overwrite (today's rebuild); the skipped samples are an
+        explicit user exclusion, so their merged output is kept as it is.
+        """
+        from behav3d.core.manual_edits import tracked_path_for
+        from behav3d.core.run_plan import PlanItem, RunPlan, Status
+
+        items, seen = [], set()
+        for _, row in metadata.iterrows():
+            name = row.get("sample_name")
+            if name is None or pd.isna(name) or not str(name).strip():
+                continue
+            name = str(name).strip()
+            if name in seen:
+                continue
+            seen.add(name)
+            exists = tracked_path_for(row, merged_name, output_dir).exists()
+            items.append(PlanItem(name, merged_name,
+                                  Status.COMPLETE if exists else Status.MISSING))
+        return RunPlan.overwrite_all(items).excluding(
+            (s, merged_name) for s in skipped
         )
 
     def _on_rebuild_merged(self) -> None:
@@ -1272,6 +1431,18 @@ class VisualizationTab(QWidget):
             )
             return
 
+        # Manual-edit warning (D21/D22, R-29): the rebuild replaces the merged
+        # file of every sample (B2), so list the edited ones first.
+        excluded = self._confirm_rebuild_edits(metadata, output_dir, bases)
+        if excluded is None:
+            return
+        if excluded and not any(
+            self._samples_left(metadata, f"{base}_merged", excluded)
+            for base in bases
+        ):
+            self._log("Nothing to run: all selected samples have manual edits")
+            return
+
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.rebuild_merged_btn.setEnabled(False)
         rebuilt: list[str] = []
@@ -1285,12 +1456,28 @@ class VisualizationTab(QWidget):
                     )
                     continue
                 merged_name = f"{base}_merged"
+                skipped = {s for s, ct in excluded if ct == merged_name}
+                plan = None
+                check_metadata = metadata
+                if skipped:
+                    # "Skip edited samples": those merges are excluded from the
+                    # rebuild, and their channels from the overlap pre-flight, so
+                    # an overlap there no longer blocks the other samples (B30).
+                    if not self._samples_left(metadata, merged_name, excluded):
+                        self._log(
+                            f"  ⏭ Skipping '{merged_name}': every sample has "
+                            "manual edits."
+                        )
+                        continue
+                    plan = self._rebuild_plan(metadata, output_dir, merged_name, skipped)
+                    names = metadata["sample_name"].astype("string").str.strip()
+                    check_metadata = metadata[~names.isin(skipped).fillna(False)]
                 self._log(
                     f"  🔎 Checking overlaps for '{base}' "
                     f"({', '.join(sources)})…"
                 )
                 records = check_multicolor_tracked_overlap(
-                    metadata, output_dir, sources
+                    check_metadata, output_dir, sources
                 )
                 if records:
                     blocked.append((merged_name, records))
@@ -1303,6 +1490,7 @@ class VisualizationTab(QWidget):
                     source_cell_types=sources,
                     combined_cell_type=merged_name,
                     overwrite=True,
+                    plan=plan,
                 )
                 rebuilt.append(base)
         except Exception as exc:

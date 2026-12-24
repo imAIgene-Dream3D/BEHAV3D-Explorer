@@ -74,7 +74,7 @@ Each sub-tab lists the feature families as checkboxes. Families that downstream 
 | **Preview sample:** | first sample | Sample loaded by the preview button below. |
 | **👁  Preview Dead Threshold in Viewer** | — | Green/red alive/dead overlay — see [below](#preview-dead-threshold-in-viewer). |
 | **⚙ Advanced Configuration → Propagate dead signal** | `on` for organoids, `off` for immune / other | **On:** once a track crosses the threshold it stays dead for the rest of the track. **Off:** only timepoints at/above threshold are dead, so the cell can return to alive — appropriate for immune cells that transiently pick up dead dye while killing. *Only with a dead channel.* |
-| **Workers:** | half the CPU cores (at least 4), never more than cores − 1 | Parallel workers for the image-based measurements (morphology, intensity, contact, dead mask). Range 1 – (cores − 1). Set per cell type, not linked to the shared [Workers](../plugin_essentials/running_steps.md#workers) setting of the other tabs. |
+| **Workers:** | half the CPU cores (at least 4), never more than cores − 1 | Parallel workers for the image-based measurements (morphology, intensity, contact, dead mask). With more than 1, the worker processes start once per sample and cell type, when needed, and are reused for all of its image measurements. Range 1 – (cores − 1). Set per cell type, not linked to the shared [Workers](../plugin_essentials/running_steps.md#workers) setting of the other tabs. |
 
 ```{important}
 The **Dead mask % threshold** is **shared across all organoid sub-tabs** (*"One threshold applies to ALL organoid types equally"*): changing it on one organoid sub-tab updates every other organoid sub-tab. Immune and Other cell types each have their own threshold.

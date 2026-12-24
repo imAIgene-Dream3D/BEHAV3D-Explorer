@@ -11,6 +11,12 @@
 #   conda env create -f environment.yml
 #   conda activate behav3d
 #   python install_behav3d.py --pytorch-only
+#
+# The conda route is the supported one on macOS/Linux: there the installer takes
+# PyTorch from conda-forge, so scikit-learn and PyTorch share one OpenMP library.
+# A pip PyTorch brings its own OpenMP copy, and the two can crash or freeze napari
+# when scikit-learn and PyTorch are used in one session.
+# Existing environment: python install_behav3d.py --update (or --dry-run to preview).
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -139,13 +145,16 @@ wheel>=0.40
 # PYTORCH INSTALLATION (do this BEFORE pip install -r requirements.txt)
 # =============================================================================
 #
-# CPU only (all platforms):
-#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+# This pip-only route is mainly for Windows. On macOS/Linux, pip PyTorch next to
+# scikit-learn loads two OpenMP libraries (see the header); use the conda route.
 #
-# CUDA 12.1 (Windows/Linux with NVIDIA GPU):
-#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# CPU only:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#
+# CUDA 12.8 (Windows/Linux with NVIDIA GPU):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 #
 # macOS (MPS acceleration for Apple Silicon):
-#   pip install torch torchvision torchaudio
+#   pip install torch torchvision
 #
 # =============================================================================

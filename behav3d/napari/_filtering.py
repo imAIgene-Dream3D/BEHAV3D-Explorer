@@ -321,12 +321,10 @@ class CellTypeFilterPanel(QWidget):
         max_row.addWidget(self.en_max_length)
         max_row.addWidget(HelpButton(
             "Trim Long Tracks",
-            "Cut tracks longer than 'Max length' down to that length, starting from "
-            "their first timepoint. Useful for analyses that work best with tracks of "
-            "equal length.\n"
+            "Limit tracks to 'Max length', counted from their first timepoint.\n"
             "\n"
-            "What happens to the cut-off part depends on 'Split long tracks into "
-            "chunks' below."
+            "What happens to the rest of a longer track depends on 'Split long "
+            "tracks into chunks' below."
         ))
         max_row.addStretch()
         layout.addLayout(max_row)
@@ -343,21 +341,21 @@ class CellTypeFilterPanel(QWidget):
             self.spin_max_length,
             "Maximum Track Length",
             "Tracks longer than this value (from each track's own start) "
-            "are trimmed. A track of exactly this length is left "
+            "are cut. A track of exactly this length or shorter is left "
             "untouched.\n\n"
-            "Useful for DTW which works best with equal-length tracks. Unit "
-            "follows the frames/hours toggle below; the underlying filter "
-            "always runs on frames."
+            "Unit follows the frames/hours toggle below; the underlying "
+            "filter always runs on frames."
         ))
-        # Split long tracks into consecutive chunks (new TrackIDs) instead of
+        # Split long tracks into consecutive pieces (new TrackIDs) instead of
         # discarding everything past the first window.
         self.check_split_long_tracks = QCheckBox("Split long tracks into chunks")
         self.check_split_long_tracks.setChecked(bool(cfg.get("split_long_tracks", True)))
         self.check_split_long_tracks.setToolTip(
-            "When a track is longer than the maximum length, split it into "
-            "consecutive full-length chunks: the first keeps the original "
-            "TrackID, each following full window gets a new unique TrackID, "
-            "and only the final partial window is discarded.\n\n"
+            "When a track is longer than the maximum length, cut it into "
+            "pieces of the maximum length: the first keeps the original "
+            "TrackID and each following piece gets a new unique TrackID. The "
+            "last, shorter piece is kept as its own track if it meets the "
+            "minimum length.\n\n"
             "When off, only the first window is kept (legacy crop)."
         )
         split_row = QHBoxLayout()
@@ -365,8 +363,9 @@ class CellTypeFilterPanel(QWidget):
         split_row.addWidget(self.check_split_long_tracks)
         split_row.addWidget(HelpButton(
             "Split Long Tracks Into Chunks",
-            "ON: a long track is split into several tracks of 'Max length' each, so "
-            "less data is thrown away. Only the last, shorter piece is dropped.\n"
+            "ON: long tracks are cut into pieces of the maximum length; the last, "
+            "shorter piece is kept as its own track if it meets the minimum length "
+            "('Min length', when that filter is on).\n"
             "\n"
             "OFF: only the first 'Max length' timepoints of each track are kept.\n"
             "\n"

@@ -43,7 +43,7 @@ The numbers below are the section numbers shown in the tab.
 | APOC's foreground mask stays wrong after more labels (subtle texture, low contrast) | **ConvPaint (DL pixel classifier)** |
 | No GPU available | **Pixel Classifier (Random Forest)** |
 
-**Pixel classifiers (APOC / ConvPaint / Pixel Classifier):** **Generate Training Data** (wait for the progress bar) → paint a few background / foreground pixels → train (**▶ Train <Cell type> classifier** in APOC) → preview with **Run instance segmentation** (**Test Segmentation Parameters** in Pixel Classifier) → tune post-processing → batch run (untick **Process ALL timepoints**, or **All timepoints** in Pixel Classifier, only to set a range). With a dead channel, also paint and train the **Dead** labels.
+**Pixel classifiers (APOC / ConvPaint / Pixel Classifier):** **Generate Training Data** (wait for the progress bar) → paint a few background / foreground pixels → train (**▶ Train <Cell type> classifier** in APOC) → preview with **Rerun instance segmentation** (**🔁 Re-run preview** in ConvPaint, **Test Segmentation Parameters** in Pixel Classifier) → tune post-processing → batch run in the **Apply** panel (click **Apply** to unfold it; untick **Process ALL timepoints** only to set a range). With a dead channel, also paint and train the **Dead** labels.
 
 **Cellpose-SAM:** **Set up Cellpose-SAM environment** (once per BEHAV3D EXPLORER environment) → tick the channel(s) of each population → **👁 Preview segmentation** and set **Min size:** / **Max size:** → **▶ Run Cellpose-SAM**.
 
@@ -116,7 +116,7 @@ Computes, for every cell at every timepoint, the features every later step reads
 Run it for every cell type **even with no filters**: the analyses read its filtered table (Population Dynamics cannot run without it; the others fall back to the unfiltered table). Re-run it after every Feature Extraction, **🔄  Re-run death** or Active Killing run.
 
 1. **📊 See Track Length Distributions** to choose the lengths.
-2. Check the filters. Fresh-project defaults: **Trim full time series to max timepoints** `350`, **Filter tracks shorter than minimal length** `30`, and **Trim tracks to maximum length** `30` with **Split long tracks into chunks** — untick the last one to keep full-length tracks.
+2. Check the filters. Fresh-project defaults: **Trim full time series to max timepoints** `350`, **Filter tracks shorter than minimal length** `30`, and **Trim tracks to maximum length** `30` with **Split long tracks into chunks** (longer tracks are cut into 30-timepoint pieces; a shorter last piece is kept if it meets the minimum length) — untick the last one to keep full-length tracks.
 3. **Filter <Cell type> Tracks & Summarize**, or **Run Batch Filtering (All Cell Types)**.
 
 ## 📊 Analysis

@@ -7,6 +7,15 @@ from pathlib import Path
 from behav3d.napari._queue_steps import QueueStep
 
 
+def _live_preview(step: QueueStep) -> bool:
+    """The "Show live preview" setting the step was added with (spec D7, R-21).
+
+    Passed as ``live_preview=`` so the run never reads the page's box, which the
+    user may have changed since; a step that has none runs without preview.
+    """
+    return bool((step.params or {}).get("live_preview", False))
+
+
 def _all_invasiveness_targets(out_dir: Path, immune) -> list:
     """Every target present in the filtered data of the given immune types."""
     from behav3d.napari._analysis import _filtered_csv, _invasiveness_targets_in_csv
@@ -51,7 +60,7 @@ class QueueRunnersMixin:
         pc.run_batch_segmentation(
             interactive=False, skip_existing=skip_existing, block=False,
             extra_callbacks=extra_callbacks, plan=plan,
-            run_params=step.params.get("run_params"),
+            run_params=step.params.get("run_params"), live_preview=_live_preview(step),
         )
         return pc
 
@@ -222,7 +231,7 @@ class QueueRunnersMixin:
         cp.run_batch_cellpose_sam(
             interactive=False, skip_existing=skip_existing, block=False,
             cell_type_override=cell_type,
-            extra_callbacks=extra_callbacks, plan=plan,
+            extra_callbacks=extra_callbacks, plan=plan, live_preview=_live_preview(step),
         )
         return cp
 
@@ -387,7 +396,20 @@ class QueueRunnersMixin:
 
         force_cpu = p.get("force_cpu", False)
         if hasattr(apoc_widget, "btn_force_cpu"):
-            apoc_widget.btn_force_cpu.setChecked(force_cpu)
+            # Without a GPU the CPU stays forced, whatever the step was saved with.
+            no_gpu = not getattr(apoc_widget, "_apoc_gpu_devices", True)
+            apoc_widget.btn_force_cpu.setChecked(bool(force_cpu) or no_gpu)
+
+        # Classifier mode (one per cell type / one shared). Steps queued before
+        # the mode existed have none and keep running whatever is set now.
+        mode = p.get("apoc_classifier_mode")
+        if mode in ("separate", "shared"):
+            if tw is not None and hasattr(tw, "set_classifier_mode"):
+                tw.set_classifier_mode(mode)
+            else:
+                params = getattr(getattr(apoc_widget, "metadata_loader", None), "behav3d_parameters", None)
+                if isinstance(params, dict):
+                    params.setdefault("apoc", {})["apoc_classifier_mode"] = mode
 
         # Strategy: snapshot stored ``strategy_name`` / ``strategy_index``.
         if tw is not None and tw.strategy_combo is not None:
@@ -438,7 +460,7 @@ class QueueRunnersMixin:
         # so it does not carry over into later manual runs.
         apoc_widget._on_run_segmentation(
             interactive=False, block=False, extra_callbacks=extra_callbacks, plan=plan,
-            overwrite_existing=not skip_existing,
+            overwrite_existing=not skip_existing, live_preview=_live_preview(step),
         )
         return apoc_widget
 
@@ -544,7 +566,7 @@ class QueueRunnersMixin:
 
         convpaint_widget._on_run_segmentation(
             interactive=False, block=False, extra_callbacks=extra_callbacks, plan=plan,
-            overwrite_existing=not skip_existing,
+            overwrite_existing=not skip_existing, live_preview=_live_preview(step),
         )
         return convpaint_widget
 

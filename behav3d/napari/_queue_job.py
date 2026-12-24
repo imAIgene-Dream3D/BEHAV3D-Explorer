@@ -22,6 +22,7 @@ from behav3d.napari._background_runner import (
     fire_extra_callback,
     guarded,
 )
+from behav3d.napari._run_controls import is_stop_button
 
 
 @dataclass(frozen=True)
@@ -287,7 +288,10 @@ class _QueueOffer(QObject):
     """While work runs, a press on a Run button offers to queue the step instead.
 
     A disabled button still passes its events to this filter, so the offer is
-    also there on the button of the job that is running.
+    also there on a Run button that a running job has disabled. The exception
+    is a segmentation page's Run button while it reads "⏹  Stop after this
+    timepoint" (or "Stopping…"): that press belongs to ``RunControls`` and must
+    stop the run, so it is let through (:func:`is_stop_button`).
     """
 
     def __init__(self, run_button: QPushButton, cart: QPushButton) -> None:
@@ -308,6 +312,8 @@ class _QueueOffer(QObject):
         )
         if not pressed or _queue_offer is None or not any_background_work():
             return False
+        if is_stop_button(self._run_button):
+            return False  # it is the Stop button of the running job: let RunControls stop it
         if self._cart.isHidden() or not self._cart.isEnabled():
             return False  # it cannot be queued: the usual notice applies
         QTimer.singleShot(0, self._offer)

@@ -57,7 +57,7 @@ from qtpy.QtGui import QColor
 
 from behav3d.io.images import load_image, load_zarr, save_as_zarr
 from behav3d.preprocessing import zeropad_image_to_match_shape
-from behav3d.core.qt_help import HelpButton, make_help_row
+from behav3d.core.qt_help import HelpButton, StatusLabel, add_pairs_one_per_line, make_help_row
 from behav3d.preprocessing.segmentation.convpaint_postprocess import (
     segment_per_z,
     predict_probas_per_z,
@@ -78,6 +78,7 @@ from behav3d.preprocessing.segmentation.convpaint_label_map import (
     death_input_channels_path,
     save_input_channels,
     load_input_channels,
+    unified_user_labels_map_path,
     unified_user_labels_path,
     unified_predicted_labels_path,
 )
@@ -241,6 +242,24 @@ def _probability_map_path(pixel_class_outdir, cell_type):
 def _death_model_path(pixel_class_outdir):
     """Death model retains its own binary classifier (separate from the unified one)."""
     return Path(pixel_class_outdir) / "ConvPaintModel_Dead.pkl"
+
+
+def build_death_model(main_model):
+    """Return a new, untrained ConvPaint model for the binary death classifier.
+
+    It copies every setting of ``main_model`` (feature extractor, layers,
+    normalisation, classifier settings, ...) through ``get_params()``, but
+    always uses channel mode "multi": the death model's input channels are
+    chosen separately and need not fit the main model's mode (for example
+    "rgb" needs exactly 3 channels, and "single" would read the channels of a
+    2-D slice as Z). The trained classifier is not copied.
+    """
+    from napari_convpaint import ConvpaintModel
+
+    param = main_model.get_params()
+    param.channel_mode = "multi"
+    param.classifier = None
+    return ConvpaintModel(param=param)
 
 
 def _unique_valid_dead_channels(metadata, n_channels):
@@ -486,7 +505,11 @@ class AnnotationLegendTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.table.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        # The table is as tall as its rows (see _fit_table_height): no inner
+        # vertical scrollbar covering the counts, no empty space below the rows.
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.table.horizontalScrollBar().rangeChanged.connect(lambda *_: self._fit_table_height())
         self.table.setMinimumWidth(0)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -499,11 +522,12 @@ class AnnotationLegendTab(QWidget):
         layout.addWidget(self.table)
 
         button_row = QHBoxLayout()
-        self.btn_refresh = QtPushButton("Refresh counts & colors")
+        self.btn_refresh = QtPushButton("Refresh counts && colors")  # "&&": a lone "&" is a shortcut marker
         self.btn_refresh.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.btn_refresh.clicked.connect(self.refresh)
         button_row.addWidget(self.btn_refresh)
         button_row.addStretch()
+        layout.addLayout(button_row)  # right under the table it refreshes
         self.note = QLabel(
             "<i>Death is a separate binary classifier — annotate it on the "
             "<b>User Provided Labels (Dead)</b> layer.</i>"
@@ -530,7 +554,6 @@ class AnnotationLegendTab(QWidget):
             dead_row.addWidget(create_button("2: Foreground", "#00ffff", layer_name, 2))
             layout.addLayout(dead_row)
 
-        layout.addLayout(button_row)
         layout.addStretch()
         self.setLayout(layout)
 
@@ -593,8 +616,31 @@ class AnnotationLegendTab(QWidget):
             self.table.setItem(row, 3, count_item)
 
         self.table.resizeColumnsToContents()
+        self.table.resizeRowsToContents()
+        self._fit_table_height()
+
+    def _fit_table_height(self):
+        """Make the table exactly tall enough for its header and rows."""
+        table = self.table
+        height = table.horizontalHeader().sizeHint().height() + 2 * table.frameWidth()
+        height += sum(table.rowHeight(r) for r in range(table.rowCount()))
+        scrollbar = table.horizontalScrollBar()
+        if scrollbar.maximum() > 0:  # columns wider than the table: room for the scrollbar
+            height += scrollbar.sizeHint().height()
+        table.setFixedHeight(height)
 
     # ── Click handler ───────────────────────────────────────────────
+
+    def _focus_user_layer(self, layer):
+        """Show the layer that the click paints on and hide the other user label layers.
+
+        Only one user label layer is painted on at a time (the shared layer or the Dead
+        layer). Unlike the per-class legend of APOC, prediction layers are left alone.
+        """
+        for lyr in self.viewer.layers:
+            if lyr is not layer and lyr.name.startswith("User Provided Labels"):
+                lyr.visible = False
+        layer.visible = True
 
     def _on_cell_clicked(self, row, _col):
         idx_item = self.table.item(row, 0)
@@ -613,6 +659,7 @@ class AnnotationLegendTab(QWidget):
         if layer is None:
             return
 
+        self._focus_user_layer(layer)
         layer.selected_label = label_idx
         try:
             layer.mode = "paint"
@@ -634,7 +681,8 @@ class AnnotationLegendTab(QWidget):
                 break
         if layer is None:
             return
-        
+
+        self._focus_user_layer(layer)
         layer.selected_label = label_idx
         try:
             layer.mode = "paint"
@@ -672,9 +720,12 @@ class CellTypeConvPaintTab(QWidget):
                  show_strategy_combo=False,
                  per_tab_strategies=None,
                  on_per_tab_strategy_changed=None,
-                 pixel_sizes=None):
+                 pixel_sizes=None,
+                 show_preview_btn=True):
         super().__init__(parent)
         self.cell_type = cell_type
+        # False when the host's "Re-run preview" button previews the active tab instead.
+        self._show_preview_btn = bool(show_preview_btn)
         self.strategy = _normalize_strategy(strategy)
         self._on_params_changed = on_params_changed
         self._run_preview_callback = run_preview_callback
@@ -713,6 +764,7 @@ class CellTypeConvPaintTab(QWidget):
             self.btn_preview = QtPushButton("Run preview (death mask)")
             self.btn_preview.clicked.connect(self._on_run_preview)
             self._root_layout.addWidget(self.btn_preview)
+            self.btn_preview.setVisible(self._show_preview_btn)
             self._root_layout.addStretch()
             self.setLayout(self._root_layout)
             self.edt_threshold_spin = None
@@ -1101,6 +1153,9 @@ class CellTypeConvPaintTab(QWidget):
         )
         self.btn_preview.clicked.connect(self._on_run_preview)
         layout.addWidget(self.btn_preview)
+        # The hint describes this button; both go when the host previews instead.
+        hint.setVisible(self._show_preview_btn)
+        self.btn_preview.setVisible(self._show_preview_btn)
 
         for spin in [
             self.edt_threshold_spin, self.opening_nr_pixels_spin,
@@ -1222,8 +1277,13 @@ class ConvPaintTrainingWidget(QWidget):
                  show_device=True,
                  external_log=None,
                  show_legend=False,
-                 pixel_sizes=None):
+                 pixel_sizes=None,
+                 external_action_buttons=False):
         super().__init__(parent)
+        # True when the host page places ``btn_train``, ``btn_rerun_preview`` and
+        # ``btn_save_labels`` itself; the tabs then show no preview button of
+        # their own ("Re-run preview" previews the active tab).
+        self._external_action_buttons = bool(external_action_buttons)
         self.viewer = viewer
         self.all_images = all_images
         self.pixel_class_outdir = Path(pixel_class_outdir)
@@ -1262,6 +1322,13 @@ class ConvPaintTrainingWidget(QWidget):
         self.strategy_combo = None
         self.strategy_help_button = None
         self._bg = BackgroundOperation(self)
+        # Background progress ("Saving …"); the host page shows it in its "Training"
+        # panel. Standalone, progress goes to ``log_box`` instead.
+        self.status_label = StatusLabel("")
+        if self._external_action_buttons:
+            self._bg.progress.connect(
+                lambda cur, tot, lbl: self.status_label.setText(lbl), Qt.QueuedConnection
+            )
         self._build_ui()
         if self._external_log is not None and hasattr(self, "log_box"):
             self.log_box.hide()
@@ -1353,7 +1420,7 @@ class ConvPaintTrainingWidget(QWidget):
             "Switching models invalidates the trained CatBoost classifier — "
             "retrain after changing this."
         ))
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
 
         r = QHBoxLayout()
         r.addWidget(QLabel("Channels:"))
@@ -1376,7 +1443,7 @@ class ConvPaintTrainingWidget(QWidget):
             "  • RGB: exactly three channels fed together as one colour image.\n"
             "When in doubt keep 'multi' for multi-channel fluorescence."
         ))
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
 
         r = QHBoxLayout()
         r.addWidget(QLabel("Normalize:"))
@@ -1388,7 +1455,7 @@ class ConvPaintTrainingWidget(QWidget):
             self.normalize_combo.setCurrentIndex(idx)
         _compact_combo(self.normalize_combo, min_chars=8)
         r.addWidget(self.normalize_combo)
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
 
         r = QHBoxLayout()
         r.addWidget(QLabel("Downsample:"))
@@ -1414,7 +1481,7 @@ class ConvPaintTrainingWidget(QWidget):
             "each Z slice (0 and 1 = no smoothing).\n"
             "Reduces single-pixel noise but can erode thin structures."
         ))
-        fe_layout.addLayout(r)
+        add_pairs_one_per_line(fe_layout, r)
         fe_group.setLayout(fe_layout)
         self.fe_group = fe_group
         root.addWidget(fe_group)
@@ -1445,7 +1512,7 @@ class ConvPaintTrainingWidget(QWidget):
             "Shallow trees (3–6) generalise better; deeper trees fit more "
             "complex decision boundaries."
         ))
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
         r = QHBoxLayout()
         r.addWidget(QLabel("Learning rate:"))
         self.lr_spin = QDoubleSpinBox()
@@ -1460,7 +1527,7 @@ class ConvPaintTrainingWidget(QWidget):
             "Lower values (e.g. 0.03) need more iterations but often generalise "
             "better; higher values train faster but may overshoot."
         ))
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
         r = QHBoxLayout()
         r.addWidget(QLabel("Class weights:"))
         self.class_weights_combo = QComboBox()
@@ -1481,7 +1548,7 @@ class ConvPaintTrainingWidget(QWidget):
             "  • Balanced: inverse-frequency weights (boost rare classes).\n"
             "  • SqrtBalanced: square root of Balanced, milder adjustment."
         ))
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
 
         # Tile annotations lives here (not in the prediction-performance
         # group below) because it only affects *training*: it crops feature
@@ -1512,7 +1579,7 @@ class ConvPaintTrainingWidget(QWidget):
             "when no training images are loaded."
         ))
         r.addStretch()
-        clf_layout.addLayout(r)
+        add_pairs_one_per_line(clf_layout, r)
 
         clf_group.setLayout(clf_layout)
         self.clf_group = clf_group
@@ -1545,7 +1612,7 @@ class ConvPaintTrainingWidget(QWidget):
         # training-only and lives in clf_group instead). Never disabled by
         # disable_training_params().
         perf_group = QGroupBox("Prediction Performance (large images)")
-        perf_layout = QHBoxLayout()
+        perf_row = QHBoxLayout()
         self.tile_image_cb = QCheckBox("Tile image")
         self.tile_image_cb.setToolTip(
             "Extract features in tiles during prediction "
@@ -1554,8 +1621,8 @@ class ConvPaintTrainingWidget(QWidget):
         self.tile_image_cb.setChecked(
             bool(self.ip.get("convpaint_tile_image", False))
         )
-        perf_layout.addWidget(self.tile_image_cb)
-        perf_layout.addWidget(HelpButton(
+        perf_row.addWidget(self.tile_image_cb)
+        perf_row.addWidget(HelpButton(
             "Tile image",
             "Applies to prediction (Run instance segmentation / Re-run "
             "preview / batch processing) \u2014 available whether or not "
@@ -1582,8 +1649,8 @@ class ConvPaintTrainingWidget(QWidget):
             bool(self.ip.get("convpaint_use_dask", False))
         )
         self.use_dask_cb.toggled.connect(self._on_use_dask_toggled)
-        perf_layout.addWidget(self.use_dask_cb)
-        perf_layout.addWidget(HelpButton(
+        perf_row.addWidget(self.use_dask_cb)
+        perf_row.addWidget(HelpButton(
             "Use Dask (beta)",
             "Only takes effect when 'Tile image' is also on \u2014 checking "
             "this automatically checks 'Tile image' for you.\n\n"
@@ -1597,7 +1664,8 @@ class ConvPaintTrainingWidget(QWidget):
             "Beta feature in napari-convpaint \u2014 "
             "may not be fully optimized."
         ))
-        perf_layout.addStretch()
+        perf_layout = QVBoxLayout()
+        add_pairs_one_per_line(perf_layout, perf_row)
         perf_group.setLayout(perf_layout)
         self.perf_group = perf_group
         root.addWidget(perf_group)
@@ -1611,7 +1679,7 @@ class ConvPaintTrainingWidget(QWidget):
                 root.addLayout(item)
 
         # Tabs: per-cell-type segmentation params, then Dead.
-        seg_group = QGroupBox("Annotation & Segmentation")
+        seg_group = QGroupBox("Annotation && Segmentation")  # "&&": a lone "&" is a shortcut marker
         seg_layout = QVBoxLayout()
         self.tab_widget = QTabWidget()
         self.tab_widget.setElideMode(Qt.ElideRight)
@@ -1630,6 +1698,7 @@ class ConvPaintTrainingWidget(QWidget):
                 per_tab_strategies=per_tab_strategies,
                 on_per_tab_strategy_changed=self._on_per_tab_strategy_changed,
                 pixel_sizes=self._pixel_sizes,
+                show_preview_btn=not self._external_action_buttons,
             )
             self.tabs[ct] = tab
             self.tab_widget.addTab(tab, ct.capitalize())
@@ -1641,7 +1710,8 @@ class ConvPaintTrainingWidget(QWidget):
         line = QFrame()
         line.setFrameShape(QFrame.HLine)
         line.setFrameShadow(QFrame.Sunken)
-        root.addWidget(line)
+        if not self._external_action_buttons:  # it only separates the buttons below
+            root.addWidget(line)
 
         self.btn_train = QtPushButton("\u25B6 Train Classifier")
         self.btn_train.setStyleSheet(
@@ -1652,7 +1722,8 @@ class ConvPaintTrainingWidget(QWidget):
             "(and the binary death classifier if applicable)."
         )
         self.btn_train.clicked.connect(self._on_train_clicked)
-        root.addWidget(self.btn_train)
+        if not self._external_action_buttons:
+            root.addWidget(self.btn_train)
 
         # Re-run preview (uses cached unified labels / probability map, no FE)
         self.btn_rerun_preview = QtPushButton("\U0001F501 Re-run preview")
@@ -1664,7 +1735,8 @@ class ConvPaintTrainingWidget(QWidget):
             "classifier output (no feature extraction)."
         )
         self.btn_rerun_preview.clicked.connect(self._on_rerun_preview)
-        root.addWidget(self.btn_rerun_preview)
+        if not self._external_action_buttons:
+            root.addWidget(self.btn_rerun_preview)
 
         # Save labels
         self.btn_save_labels = QtPushButton("\U0001F4BE Save User Labels")
@@ -1672,7 +1744,8 @@ class ConvPaintTrainingWidget(QWidget):
             "background-color: #FF9800; color: white; font-weight: bold; padding: 6px;"
         )
         self.btn_save_labels.clicked.connect(self._on_save_labels)
-        root.addWidget(self.btn_save_labels)
+        if not self._external_action_buttons:
+            root.addWidget(self.btn_save_labels)
 
         hint = QLabel(
             "<i>Labels: 1=background, 2..N+1=one per cell type "
@@ -1688,15 +1761,18 @@ class ConvPaintTrainingWidget(QWidget):
         root.addWidget(self.log_box)
         root.addStretch()
 
-        scroll = QScrollArea()
-        scroll.setWidget(self.content_widget)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
-        outer_layout.addWidget(scroll)
+        if self._external_action_buttons:
+            # Hosted in a page that scrolls already: no second scroll area inside it.
+            outer_layout.addWidget(self.content_widget)
+        else:
+            scroll = QScrollArea()
+            scroll.setWidget(self.content_widget)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            outer_layout.addWidget(scroll)
 
     # ── Callbacks ───────────────────────────────────────────────────
 
@@ -2030,7 +2106,6 @@ class ConvPaintTrainingWidget(QWidget):
         pixel_class_outdir     = Path(self.pixel_class_outdir)
         all_images             = list(self.all_images)  # references; data is lazy
         convpaint_strategy     = self.convpaint_strategy
-        fe_alias               = self.fe_combo.currentData()  # for death model
 
         # Snapshot per-tab params (Qt thread only). Distance/volume spinboxes
         # (edt_threshold_spin, segment_size_min_spin, peak_min_distance_spin)
@@ -2258,14 +2333,9 @@ class ConvPaintTrainingWidget(QWidget):
 
                 if train_d_images:
                     try:
-                        # Build a second model with the same params (already
-                        # saved the unified model above so model.save is safe).
-                        from napari_convpaint import ConvpaintModel
-                        d_model = ConvpaintModel(fe_alias)
-                        try:
-                            d_model.set_params(**model.params)
-                        except Exception:
-                            pass  # older ConvpaintModel may not support all params
+                        # Second model with the main model's settings in
+                        # "multi" channel mode (see build_death_model).
+                        d_model = build_death_model(model)
                         d_model.train(
                             train_d_images, train_d_annots,
                             fe_use_device=fe_device, clf_use_device=fe_device,
@@ -2632,17 +2702,12 @@ class ConvPaintTrainingWidget(QWidget):
     # ── Instance-segmentation preview (post-hoc, no feature extraction) ──
 
     def _on_rerun_preview(self):
-        idx = self.tab_widget.currentIndex()
-        # Tabs are: [0]=Legend, [1..]=cell types (+ optional dead).
-        if idx <= 0:
-            self._log(
-                "\u2139\ufe0f Switch to a cell-type tab to re-run its preview."
-            )
+        """Re-run the preview of the active tab (a cell type or Dead)."""
+        ct = getattr(self.tab_widget.currentWidget(), "cell_type", None)
+        if ct is None:
+            self._log("\u2139\ufe0f Switch to a cell-type tab to re-run its preview.")
             return
-        ct_idx = idx - 1
-        if 0 <= ct_idx < len(self._tab_cell_types):
-            ct = self._tab_cell_types[ct_idx]
-            self._run_instance_preview(ct)
+        self._run_instance_preview(ct)
 
     def _run_instance_preview(self, cell_type):
         """Re-run post-processing for ``cell_type`` from cached classifier output."""
@@ -2862,6 +2927,7 @@ class ConvPaintTrainingWidget(QWidget):
                     unified_label_map_path(self.pixel_class_outdir),
                     self.label_map,
                 )
+                save_label_map(unified_user_labels_map_path(self.pixel_class_outdir), self.label_map)
             except Exception:
                 pass
 
@@ -2908,6 +2974,11 @@ class ConvPaintTrainingWidget(QWidget):
                     "label": "label map",
                     "fn": lambda p=map_path, m=label_map: save_label_map(p, m),
                 })
+                items.append({
+                    "label": "labels' label map",
+                    "fn": lambda p=unified_user_labels_map_path(self.pixel_class_outdir), m=label_map:
+                        save_label_map(p, m),
+                })
                 break
         if self.has_death:
             for lyr in self.viewer.layers:
@@ -2934,6 +3005,8 @@ class ConvPaintTrainingWidget(QWidget):
             return False
 
         def _refresh_legend():
+            if self._external_action_buttons:
+                self.status_label.setText("✅ User labels saved.")
             if self.legend_tab is not None:
                 self.legend_tab.refresh()
 

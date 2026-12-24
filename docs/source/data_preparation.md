@@ -179,7 +179,7 @@ The starting methods and settings (including the Pixel Classifier's post-process
 
 ### Required columns (every row, every sample)
 
-These 9 columns, plus one `{prefix}_{ct}_line_condition` column per population ([Per-population columns](#per-population-columns)), must be present and non-empty for every sample; loading or saving is refused otherwise. Each population's three path columns must also be present, but they may stay empty. The builder writes all of them for you.
+These 9 columns, plus one `{prefix}_{ct}_line_condition` column per population ([Per-population columns](#per-population-columns)), must be present and non-empty for every sample; loading or saving is refused otherwise. Each population's three path columns may stay empty, and a CSV you made yourself may leave them out: segmentation and tracking fill them in. The builder writes all of them for you.
 
 | Column | Description | Example |
 |---|---|---|
@@ -199,7 +199,7 @@ These 9 columns, plus one `{prefix}_{ct}_line_condition` column per population (
 |---|---|---|
 | `dimension_order` | Optional | Axis order of the raw image (e.g. `TCZYX`). Normally set in section 5, not typed by hand. |
 | `dead_channel` | Only if you have a dead-dye channel | 0-based channel index of the dead dye. Written when **Include dead channel** is ticked. |
-| `dead_mask_path` | Only if `dead_channel` is set | Path to the dead mask. Empty on a first run; filled by the dead-mask step in the Segmentation tab. |
+| `dead_mask_path` | Only if `dead_channel` is set | Path to the dead mask. Empty on a first run, and may be left out; filled by the dead-mask step in the Segmentation tab. |
 
 ### Per-population columns
 
@@ -208,9 +208,9 @@ For every population (`{prefix}` = `or` / `im` / `ot`, `{ct}` = population name)
 | Column | Required? | Description |
 |---|---|---|
 | `{prefix}_{ct}_line_condition` | **Yes**, filled | Your label for the sample (e.g. `lineA_untreated`), used to split plots and comparisons. You enter **Line** and **Condition** separately in the builder; they are joined with `_` when the CSV is saved. |
-| `{prefix}_{ct}_segments_image_path` | Column yes, value optional | Segmentation result for this sample. |
-| `{prefix}_{ct}_tracks_image_path` | Column yes, value optional | Tracked-labels image for this sample. |
-| `{prefix}_{ct}_tracks_csv_path` | Column yes, value optional | Tracks table for this sample. |
+| `{prefix}_{ct}_segments_image_path` | Optional; filled by segmentation | Segmentation result for this sample. |
+| `{prefix}_{ct}_tracks_image_path` | Optional; filled by tracking | Tracked-labels image for this sample. |
+| `{prefix}_{ct}_tracks_csv_path` | Optional; filled by tracking | Tracks table for this sample. |
 
 ```{note}
 The three path columns (and `dead_mask_path`) are **blank on a first run**. When a Segmentation, Tracking or dead-mask run finishes, BEHAV3D EXPLORER writes the produced paths into metadata.csv for you.

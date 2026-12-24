@@ -294,16 +294,12 @@ def run_bounded_propagation_tracking(
         tracked_img_outdir = Path(output_dir, "images", sample_name)
         tracked_csv_outdir = Path(output_dir, "trackdata", sample_name, cell_type)
 
-        segments_col, segments_path = _resolve_segments_column(sample, cell_type)
-
-        if pd.isna(segments_path) or segments_path is None:
-            print(f"Warning: No segmentation data found for {sample_name}, {cell_type}. Skipping tracking.")
+        # Raises MissingSegmentationError when the sample has no segmentation.
+        segments_col, segments_path = _resolve_segments_column(sample, cell_type, plan=plan)
+        if segments_col is None:  # the plan skips this sample: nothing to track
             continue
 
         segments_path = Path(segments_path)
-        if not segments_path.exists():
-            print(f"Warning: Segmentation file not found: {segments_path}. Skipping tracking.")
-            continue
 
         tracked_img_outpath = Path(tracked_img_outdir, f"{sample_name}_{cell_type}_tracked.zarr")
         tracked_csv_outpath = Path(tracked_csv_outdir, f"{sample_name}_{cell_type}_tracks.csv")

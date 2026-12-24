@@ -215,25 +215,68 @@ class WorkerOutOfMemoryError(RuntimeError):
     sample would produce an incomplete/incorrect combined result."""
 
 
-def _run_parallel_with_fallback(fn, args_list, n_workers, use_processes=True):
+class _SamplePool:
+    """One spawn process pool, shared by all feature steps of one
+    (sample, cell type), created on first use.
+
+    ``get()`` returns the pool, starting it on the first call; it returns
+    None when ``n_workers <= 1`` (the callers then run serially). ``close()``
+    shuts the pool down (waiting for running tasks, cancelling queued ones)
+    and is safe to call when no pool was started. Starting the worker
+    interpreters once instead of once per feature step saves the repeated
+    spawn and import cost.
+    """
+
+    def __init__(self, n_workers):
+        self.n_workers = int(n_workers or 1)
+        self._executor = None
+
+    def get(self):
+        if self.n_workers <= 1:
+            return None
+        if self._executor is None:
+            ctx = multiprocessing.get_context("spawn")
+            self._executor = ProcessPoolExecutor(max_workers=self.n_workers, mp_context=ctx)
+        return self._executor
+
+    def close(self):
+        ex, self._executor = self._executor, None
+        if ex is not None:
+            ex.shutdown(wait=True, cancel_futures=True)
+
+
+def _worker_crash_error(n_workers):
+    return WorkerOutOfMemoryError(
+        f"Worker processes crashed while using {n_workers} workers "
+        f"(likely out of memory). Please lower the number of workers "
+        f"and try again."
+    )
+
+
+def _run_parallel_with_fallback(fn, args_list, n_workers, use_processes=True, executor=None):
     """
     Run fn over args_list in parallel with n_workers.
 
-    By default uses ThreadPoolExecutor (shared memory, no fork overhead).
-    Set use_processes=True for ProcessPoolExecutor with spawn context
-    (full CPU parallelism but higher memory per worker).
+    By default (``use_processes=True``) uses a ProcessPoolExecutor with spawn
+    context (full CPU parallelism but higher memory per worker). With
+    ``executor`` (an executor, or a :class:`_SamplePool` whose ``get()`` is
+    called here) that shared pool is used instead of starting a new one for
+    this call. Set ``use_processes=False`` for a ThreadPoolExecutor (shared
+    memory, no spawn overhead); ``executor`` is then ignored.
+
+    A crashed worker (``BrokenProcessPool``, most likely out of memory) is
+    raised as :class:`WorkerOutOfMemoryError`.
     """
     if use_processes:
+        shared = executor.get() if hasattr(executor, "get") else executor
         try:
+            if shared is not None:
+                return list(tqdm(shared.map(fn, args_list), total=len(args_list)))
             ctx = multiprocessing.get_context("spawn")
             with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx) as ex:
                 return list(tqdm(ex.map(fn, args_list), total=len(args_list)))
         except BrokenProcessPool:
-            raise WorkerOutOfMemoryError(
-                f"Worker processes crashed while using {n_workers} workers "
-                f"(likely out of memory). Please lower the number of workers "
-                f"and try again."
-            )
+            raise _worker_crash_error(n_workers)
     with ThreadPoolExecutor(max_workers=n_workers) as ex:
         return list(tqdm(ex.map(fn, args_list), total=len(args_list)))
 
@@ -744,29 +787,36 @@ def run_feature_extraction(
                         distance_unit=distance_unit,
                     )
                 else:
-                    df_tracks=calculate_image_based_track_features(
-                        df_tracks=df_tracks,
-                        cell_type=cell_type,
-                        features_choice=features_choice,
-                        df_dead_mask_outpath=df_dead_mask_outpath,
-                        df_morphology_outpath=df_morphology_outpath,
-                        df_intensity_outpath=df_intensity_outpath,
-                        df_top_quantile_intensity_outpath=df_top_quantile_intensity_outpath,
-                        df_contacts_outpath=df_contacts_outpath,
-                        dead_channel=dead_channel,
-                        contact_threshold=contact_threshold,
-                        element_size_x=element_size_x,
-                        element_size_y=element_size_y,
-                        element_size_z=element_size_z,
-                        raw_image_path=raw_image_path,
-                        dead_mask_path=dead_mask_path,
-                        current_cell_segments_path=current_cell_segments_path,
-                        organoid_segments_paths=organoid_segments_paths,
-                        immune_segments_paths=immune_segments_paths,
-                        other_segments_paths=other_segments_paths,
-                        overwrite=sample_overwrite,
-                        n_workers=n_workers
-                    )
+                    # One worker pool for all feature steps of this sample
+                    # and cell type, started only if a step needs it.
+                    sample_pool = _SamplePool(n_workers)
+                    try:
+                        df_tracks=calculate_image_based_track_features(
+                            df_tracks=df_tracks,
+                            cell_type=cell_type,
+                            features_choice=features_choice,
+                            df_dead_mask_outpath=df_dead_mask_outpath,
+                            df_morphology_outpath=df_morphology_outpath,
+                            df_intensity_outpath=df_intensity_outpath,
+                            df_top_quantile_intensity_outpath=df_top_quantile_intensity_outpath,
+                            df_contacts_outpath=df_contacts_outpath,
+                            dead_channel=dead_channel,
+                            contact_threshold=contact_threshold,
+                            element_size_x=element_size_x,
+                            element_size_y=element_size_y,
+                            element_size_z=element_size_z,
+                            raw_image_path=raw_image_path,
+                            dead_mask_path=dead_mask_path,
+                            current_cell_segments_path=current_cell_segments_path,
+                            organoid_segments_paths=organoid_segments_paths,
+                            immune_segments_paths=immune_segments_paths,
+                            other_segments_paths=other_segments_paths,
+                            overwrite=sample_overwrite,
+                            n_workers=n_workers,
+                            executor=sample_pool,
+                        )
+                    finally:
+                        sample_pool.close()
             else:
                 print(f"{get_current_time()} - Skipping image-based features as none requested in features_choice (morphology, intensity, contact, death)")
 
@@ -908,12 +958,17 @@ def calculate_image_based_track_features(
     dead_mask_percentage_threshold=None,
     n_workers=1,
     overwrite=False,
+    executor=None,
     ):
     """
     This code calculates the various features for each timepoint in a track for each 
     separate experiment.
     
     Fully flexible - works with any cell type from metadata.
+
+    ``executor`` (optional, a :class:`_SamplePool` or an executor) is shared
+    by all parallel feature steps when ``n_workers > 1``, instead of each
+    step starting its own worker pool.
     
     Output:
     - A .csv file containing all timepoints of all TrackIDs and their time-related 
@@ -961,6 +1016,7 @@ def calculate_image_based_track_features(
             df_morphology=calculate_morphology_features(
                 segments_path=segments_path,
                 n_workers=n_workers,
+                executor=executor,
                 voxel_spacing=(element_size_z, element_size_y, element_size_x)
             )
             if df_morphology_outpath != "":
@@ -982,6 +1038,7 @@ def calculate_image_based_track_features(
             segments_path=segments_path,
             voxel_spacing=(element_size_z, element_size_y, element_size_x),
             n_workers=n_workers,
+            executor=executor,
         )
 
         basic_dtypes = {
@@ -1005,6 +1062,7 @@ def calculate_image_based_track_features(
                 segments=segments_path,
                 intensity_image=raw_image_path,
                 n_workers=n_workers,
+                executor=executor,
             )
             if dead_channel is not None and pd.notna(dead_channel):
                 df_intensity = df_intensity.rename(columns={f"mean_intensity_ch{dead_channel}":"mean_dead_dye"})
@@ -1028,6 +1086,7 @@ def calculate_image_based_track_features(
                 segments=segments_path,
                 intensity_image=raw_image_path,
                 n_workers=n_workers,
+                executor=executor,
             )
             if df_top_quantile_intensity_outpath != "":
                 df_top_quantile_intensity.to_csv(df_top_quantile_intensity_outpath, sep=",", index=False)
@@ -1064,6 +1123,7 @@ def calculate_image_based_track_features(
                     dead_mask=dead_mask_path,
                     n_workers=n_workers,
                     immune_segments_paths=immune_segments_paths if exclude_immune_from_dead else None,
+                    executor=executor,
                 )
                 if df_dead_mask_outpath != "":
                     df_dead_mask.to_csv(df_dead_mask_outpath, sep=",", index=False)
@@ -1121,7 +1181,8 @@ def calculate_image_based_track_features(
                 contact_threshold=contact_threshold,
                 calculate_from=cell_type,
                 n_workers=n_workers,
-                calculate_invasiveness=should_calculate_invasiveness
+                calculate_invasiveness=should_calculate_invasiveness,
+                executor=executor,
             )
             if df_contacts_outpath != "":
                 df_contacts.to_csv(df_contacts_outpath, sep=",", index=False)
@@ -1985,7 +2046,8 @@ def calculate_contact_features(
     element_size_z=None,
     calculate_from=None,
     n_workers=1,
-    calculate_invasiveness=False
+    calculate_invasiveness=False,
+    executor=None,
     ):
     """
     Flexible contact calculation - works with any cell types from metadata.
@@ -2023,7 +2085,7 @@ def calculate_contact_features(
     ]
 
     if n_workers > 1:
-        results = _run_parallel_with_fallback(_calculate_contact_single_timepoint, args_list, n_workers)
+        results = _run_parallel_with_fallback(_calculate_contact_single_timepoint, args_list, n_workers, executor=executor)
     else:
         results = [_calculate_contact_single_timepoint(args) for args in tqdm(args_list)]
 
@@ -2048,7 +2110,7 @@ def _calculate_segment_intensity_single_timepoint(args):
     return properties
 
 
-def calculate_segment_intensity(segments, intensity_image, calculation="mean", n_workers=1):
+def calculate_segment_intensity(segments, intensity_image, calculation="mean", n_workers=1, executor=None):
     """
     Calculates the intensity of a specific marker features for each segment.
     The calculation can be the minimum, maximum, mean or median
@@ -2058,7 +2120,7 @@ def calculate_segment_intensity(segments, intensity_image, calculation="mean", n
         timepoints = int(load_image(segments).shape[0])
         args_list = [(t, segments, intensity_image, calculation) for t in range(timepoints)]
         if n_workers > 1:
-            results = _run_parallel_with_fallback(_calculate_segment_intensity_single_timepoint, args_list, n_workers)
+            results = _run_parallel_with_fallback(_calculate_segment_intensity_single_timepoint, args_list, n_workers, executor=executor)
         else:
             results = [_calculate_segment_intensity_single_timepoint(args) for args in tqdm(args_list)]
     else:
@@ -2127,7 +2189,7 @@ def _calculate_segment_top_quantile_intensity_single_timepoint(args):
     return pd.DataFrame(rows)
 
 
-def calculate_segment_top_quantile_intensity(segments, intensity_image, quantiles=(0.75, 0.9), n_workers=1):
+def calculate_segment_top_quantile_intensity(segments, intensity_image, quantiles=(0.75, 0.9), n_workers=1, executor=None):
     """Per-segment, per-timepoint mean intensity of the pixels at/above each
     given quantile of that segment's own pixel intensity distribution (e.g.
     quantile=0.75 -> mean of the brightest 25% of pixels, quantile=0.9 ->
@@ -2149,7 +2211,7 @@ def calculate_segment_top_quantile_intensity(segments, intensity_image, quantile
     timepoints = int(load_image(segments).shape[0])
     args_list = [(t, segments, intensity_image, quantiles) for t in range(timepoints)]
     if n_workers > 1:
-        results = _run_parallel_with_fallback(_calculate_segment_top_quantile_intensity_single_timepoint, args_list, n_workers)
+        results = _run_parallel_with_fallback(_calculate_segment_top_quantile_intensity_single_timepoint, args_list, n_workers, executor=executor)
     else:
         results = [_calculate_segment_top_quantile_intensity_single_timepoint(args) for args in tqdm(args_list)]
 
@@ -2319,7 +2381,7 @@ def _calculate_dead_mask_single_timepoint(args):
     return properties[["TrackID", "position_t", "percentage_dead_mask", "nr_dead_mask_pixels"]]
 
 
-def calculate_dead_mask(segments, dead_mask, n_workers=1, immune_segments_paths=None):
+def calculate_dead_mask(segments, dead_mask, n_workers=1, immune_segments_paths=None, executor=None):
     """
     Calculates the intensity of a specific marker features for each segment.
     The calculation can be the minimum, maximum, mean or median
@@ -2343,7 +2405,7 @@ def calculate_dead_mask(segments, dead_mask, n_workers=1, immune_segments_paths=
         timepoints = int(load_image(segments).shape[0])
         args_list = [(t, segments, dead_mask, immune_segments_paths) for t in range(timepoints)]
         if n_workers > 1:
-            results = _run_parallel_with_fallback(_calculate_dead_mask_single_timepoint, args_list, n_workers)
+            results = _run_parallel_with_fallback(_calculate_dead_mask_single_timepoint, args_list, n_workers, executor=executor)
         else:
             results = [_calculate_dead_mask_single_timepoint(args) for args in tqdm(args_list)]
     else:
@@ -2431,7 +2493,7 @@ def _basic_counts_single_timepoint(args):
         }
     )
 
-def calculate_basic_morphology(segments_path, voxel_spacing=(1.0, 1.0, 1.0), n_workers=8):
+def calculate_basic_morphology(segments_path, voxel_spacing=(1.0, 1.0, 1.0), n_workers=8, executor=None):
     """
     Fast calculation of nr_pixels and volume per object per timepoint.
 
@@ -2450,7 +2512,7 @@ def calculate_basic_morphology(segments_path, voxel_spacing=(1.0, 1.0, 1.0), n_w
 
     args_list = [(t, segments_path, voxel_volume) for t in range(timepoints)]
     if n_workers and n_workers > 1:
-        results = _run_parallel_with_fallback(_basic_counts_single_timepoint, args_list, int(n_workers))
+        results = _run_parallel_with_fallback(_basic_counts_single_timepoint, args_list, int(n_workers), executor=executor)
     else:
         results = [
             _basic_counts_single_timepoint(args)
@@ -2648,7 +2710,7 @@ def _calculate_morphology_single_timepoint(args):
 
     return properties
 
-def calculate_morphology_features(segments_path, voxel_spacing=(1.0, 1.0, 1.0), n_workers=8):
+def calculate_morphology_features(segments_path, voxel_spacing=(1.0, 1.0, 1.0), n_workers=8, executor=None):
     """
     Calculates morphological features (volume, shape, sphericity, etc.) for 3D segments.
     
@@ -2663,7 +2725,7 @@ def calculate_morphology_features(segments_path, voxel_spacing=(1.0, 1.0, 1.0), 
     timepoints = segments.shape[0]
     args_list = [(t, segments_path, voxel_spacing) for t in range(timepoints)]
     if n_workers > 1:
-        results = _run_parallel_with_fallback(_calculate_morphology_single_timepoint, args_list, n_workers)
+        results = _run_parallel_with_fallback(_calculate_morphology_single_timepoint, args_list, n_workers, executor=executor)
     else:
         results = [_calculate_morphology_single_timepoint(args) for args in tqdm(args_list)]
 

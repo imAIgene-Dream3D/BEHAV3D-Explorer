@@ -187,10 +187,19 @@ def prepare_tracking_sample(
     Returns ``True`` when the caller must run the tracker for this sample, and
     ``False`` when the sample is handled (already complete, skipped by the plan,
     or its csv was just rebuilt from an intact tracked zarr).
+
+    An item the user excluded explicitly ("Skip edited samples",
+    ``RunPlan.excluding``) is left untouched whatever its status: nothing is
+    removed, re-tracked or rebuilt, even when it is incomplete.
     """
     from behav3d.core.run_plan import (
         Action, Status, resolve_action, tracking_status_for_paths,
     )
+
+    is_excluded = getattr(plan, "is_excluded", None)
+    if is_excluded is not None and is_excluded(sample_name, cell_type):
+        log(f"Skipping {sample_name} / {cell_type}: excluded by the user (manual edits kept).")
+        return False
 
     action = resolve_action(plan, overwrite, sample_name, cell_type)
     if action is Action.OVERWRITE:

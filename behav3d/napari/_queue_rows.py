@@ -15,6 +15,7 @@ _STATUS_ICONS = {
     StepStatus.DONE: "✅",
     StepStatus.FAILED: "❌",
     StepStatus.SKIPPED: "⏭",
+    StepStatus.STOPPED: "⏹",
 }
 
 _SMALL_BUTTON_STYLE = (
@@ -107,6 +108,8 @@ class QueueStepRow(QFrame):
             text, colour = "failed", "#dc3545"
         elif step.status == StepStatus.SKIPPED:
             text, colour = "skipped", "#ffc107"
+        elif step.status == StepStatus.STOPPED:
+            text, colour = "stopped", "#9aa1aa"  # the page's grey "Stopped at …" label
         self.time_label.setText(text)
         self.time_label.setStyleSheet(f"color: {colour}; font-size: 9px;")
         running = step.status == StepStatus.RUNNING

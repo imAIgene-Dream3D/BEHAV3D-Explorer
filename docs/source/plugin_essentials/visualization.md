@@ -81,6 +81,8 @@ The editor itself is documented in [Manual Editing](../processing/tracking/manua
 If you try to switch tabs while the editor has unsaved changes, BEHAV3D EXPLORER asks whether to save, discard or cancel. Read the dialog before clicking, or you may lose your corrections.
 ```
 
+**🔁 Rebuild merged** replaces the merged output of every sample, not only the one on screen. If a merged tracked file was edited by hand, the [manual-edit warning](../processing/tracking/manual_editing.md#warning-before-your-edits-are-replaced) lists those samples and lets you **Overwrite anyway**, **Skip edited samples** or **Cancel** before anything is rebuilt.
+
 ## What to inspect after each step
 
 | After this step… | …check that |

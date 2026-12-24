@@ -44,7 +44,7 @@ There's no one-size-fits-all solution, so BEHAV3D-Explorer is built as a set of 
 2. Open the `installation` folder and double-click the installer for your system:
    - **Windows:** `install_behav3d_windows.bat`
    - **macOS:** `install_behav3d_macOS.command`
-3. Follow the on-screen prompts. The installer handles everything (conda, GPU, PyTorch, Cellpose) automatically.
+3. Follow the on-screen prompts. The installer handles everything (conda, GPU, PyTorch, Cellpose) automatically. Already installed? Run it again and choose **[1] Update** (the default): it installs only what is missing or outdated.
 
 > Using Linux, or prefer the terminal? See the manual installation and advanced options below.
 
@@ -84,19 +84,19 @@ Developers extending the assistant should start with the
 <details>
 <summary><strong>The installer doesn't work / PyTorch errors out</strong></summary>
 
-Try one of these two options from the terminal, inside the `behav3d` environment:
+Run the installer again and choose **[1] Update** (or run `python install_behav3d.py --update` in the `installation` folder). `python install_behav3d.py --dry-run` shows what it would change, without changing anything.
 
-**Option 1:** Install `nomkl` **before** installing PyTorch (avoids conflicts with OpenMP)
+If a manual fix is needed, install `nomkl` **before** PyTorch, from the terminal inside the `behav3d` environment:
 ```bash
 mamba install -c conda-forge igraph "blas=*=openblas"
 mamba install nomkl
 ```
+</details>
 
-**Option 2:** Reinstall Cellpose with conda instead of pip
-```bash
-pip uninstall cellpose -y
-mamba install -c conda-forge cellpose
-```
+<details>
+<summary><strong>napari crashes or freezes after using a classifier and then Cellpose or ConvPaint (macOS/Linux)</strong></summary>
+
+scikit-learn and PyTorch each use OpenMP to run on several cores. The pip PyTorch package brings its own OpenMP copy, and two copies in one napari session can crash or freeze it. The installer therefore takes PyTorch from conda-forge on macOS and Linux, so PyTorch and scikit-learn then share one copy. For an environment installed before this change, run the installer again and choose **[1] Update**: it replaces the pip PyTorch with the conda-forge build. Windows keeps the pip PyTorch (unchanged). To check an environment, activate it and run `python openmp_check.py --clash` from the `installation` folder; it prints one line ending in `PASS` or `FAIL`.
 </details>
 
 ---
@@ -144,19 +144,21 @@ cd /path/to/BEHAV3D
 mamba env create -f environment.yml
 mamba activate behav3d
 
-# Install Cellpose and ConvPaint
-pip install cellpose>=3.0 napari-convpaint
+# Avoid OpenMP/MKL conflicts (before PyTorch)
+mamba install -c conda-forge igraph "blas=*=openblas"
+mamba install nomkl
 
-# Install PyTorch (choose ONE option based on your system):
+# Install PyTorch (choose ONE option based on your system).
+# macOS/Linux: from conda-forge, so PyTorch and scikit-learn share one OpenMP library.
+mamba install -c conda-forge pytorch torchvision nomkl "blas=*=openblas"            # macOS
+mamba install -c conda-forge "pytorch=*=cuda*" torchvision nomkl "blas=*=openblas"  # Linux, NVIDIA GPU (driver for CUDA 12+)
+mamba install -c conda-forge "pytorch=*=cpu*" torchvision nomkl "blas=*=openblas"   # Linux, CPU only
+# Windows: pip wheel
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128    # NVIDIA GPU
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu      # CPU only
 
-# First remove any preexisting pytorch installations:
-mamba remove pytorch torchvision torchaudio
-
-# CPU only (all platforms):
-mamba install pytorch=2.4.1 torchvision=0.19.1 torchaudio=2.4.1 -c pytorch
-
-# CUDA 12.1 (Windows/Linux with NVIDIA GPU):
-mamba install pytorch=2.4.1 torchvision=0.19.1 torchaudio=2.4.1 pytorch-cuda=12.1 -c pytorch -c nvidia
+# Install Cellpose and ConvPaint (after PyTorch)
+pip install "cellpose[gui]==3.1.1.2" napari-convpaint
 
 # Install the BEHAV3D package
 pip install -e .
@@ -176,6 +178,12 @@ python install_behav3d.py --cpu-only
 
 # Only install PyTorch/Cellpose (if the environment already exists)
 python install_behav3d.py --pytorch-only
+
+# Update an existing environment: only what is missing, outdated or from the wrong source
+python install_behav3d.py --update
+
+# Show what --update would change, without changing anything
+python install_behav3d.py --dry-run
 ```
 
 ### Manual napari launch
@@ -431,6 +439,42 @@ if os.environ.get("BEHAV3D_DEV_MODE") == "1":
 ```
 
 > **Note:** The `.behav3d_dev` file is listed in `.gitignore` and will never be committed to version control. It is a purely local, per-machine toggle.
+
+### Running the tests
+
+The end-to-end tests run every segmentation backend and every tracking method on tiny synthetic data. One case per backend goes on through tracking, feature extraction and filtering, and ends by loading the result in the napari viewer. The other cases check their own step only. The Analysis-tab analyses run on the Pixel Classifier result, and a separate test (`test/test_e2e_app_chain.py`) drives the whole app from loading the metadata to the analyses, the way a user does. Each step is checked against known answers: object counts, track identities, speeds, contact and death. Everything runs offline, and a GPU (OpenCL, CUDA or Apple MPS) is used when one is available. The test summary lists the device each backend asked for and the device it actually used.
+
+Use the `behav3d` environment:
+
+```bash
+export BEHAV3D_PYTHON=~/miniforge3/envs/behav3d/bin/python   # or activate the environment
+test/run_tests.sh --smoke     # every non-large-model segmentation step, every tracker, the app chain: while editing
+test/run_tests.sh --quick     # everything except the large models (ConvPaint DINOv2, Cellpose): before handing work back
+test/run_tests.sh             # all end-to-end cases, after touching a large-model backend
+test/run_tests.sh --all       # the whole suite: unit tests and all end-to-end cases
+```
+
+| Option | What it does |
+|---|---|
+| `--allow-skips` | Turns a missing backend or uncached model weights into a skip. By default these fail, so a run cannot look complete when it is not. |
+| `BEHAV3D_E2E_DEVICE=cpu` | Forces the CPU paths (PoCL for APOC, CPU for torch) instead of the GPU. |
+| `--update-manifest` | Runs the full end-to-end tier and then refreshes `test/e2e_manifest.json` (see below). It cannot be combined with `--all`, `--smoke`, `--quick` or `-k`. |
+| other arguments | Passed to pytest, for example `-k apoc` or `-x`. |
+
+Every run prints a list of what was not tested: deselected cases, unavailable backends, and device paths this machine did not take.
+
+The full tier fails on a machine without a CUDA GPU (Cellpose-SAM in 3D) or without the cached DINOv2 weights (ConvPaint DINOv2). There, add `--allow-skips`, also to `--update-manifest`; the cases that could not run are then listed as skipped. Once the DINOv2 weights are cached, check the first `convpaint-dino` run: ConvPaint asks GitHub for the DINOv2 code, and the offline guard reports that request as a failure. This path could not be tested here.
+
+The tests run with one OpenMP thread (`OMP_NUM_THREADS=1`), so an older environment cannot crash the whole run. In an environment where torch comes from pip and scikit-learn from conda, two OpenMP runtimes are loaded, and using one after the other crashes or hangs the process. `test_openmp_runtime_clash` checks this with more than one thread and fails on such an environment; `python installation/install_behav3d.py --update` fixes it by moving torch to conda-forge (macOS and Linux).
+
+The Pixel Classifier case runs feature extraction with 2 worker processes, so its first run takes a few seconds longer while the workers start.
+
+**Keeping the tests in sync with the code.** `test/e2e_manifest.json` records a hash of every `behav3d` file the end-to-end tests run, together with the test cases that use it. When one of those files changes (segmentation, tracking, features, analysis, IO or UI code), `test_e2e_in_sync` fails and names the cases to review. To clear it:
+
+1. Update the checks of those cases in `test/test_e2e_pipeline.py` (or `test/test_e2e_app_chain.py` for `test_app_chain`) so they cover the change.
+2. Run `test/run_tests.sh --update-manifest`.
+
+An edited file is only accepted when every case that uses it ran and passed in that run, and the git diff of the manifest shows what changed. A new tracker, preset, strategy, backend or pipeline step makes `test_every_method_has_a_case` fail until it has an end-to-end case or a recorded reason why it is not tested.
 
 </details>
 

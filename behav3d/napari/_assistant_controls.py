@@ -366,7 +366,11 @@ def _segmentation_bindings(main_widget) -> list[dict]:
     # grounded in the active method, cell type, and watershed strategy.
     apoc = getattr(seg, "apoc_page", None)
     apoc_training = getattr(apoc, "_training_widget", None) if apoc is not None else None
+    apoc_mode = _safe(getattr(apoc_training, "classifier_mode", None) or (lambda: "separate"), "separate")
     for cell_type, tab in (getattr(apoc_training, "tabs", {}) or {}).items():
+        # Channels, features and forest size belong to the classifier being
+        # trained: the shared panel in shared mode, each cell type's tab otherwise.
+        trains_here = cell_type == "dead" or ((cell_type == "shared") == (apoc_mode == "shared"))
         def persist_apoc(page=apoc):
             page._save_apoc_params_to_yaml(
                 updated_apoc_params=page._collect_apoc_tab_config()
@@ -384,7 +388,7 @@ def _segmentation_bindings(main_widget) -> list[dict]:
                 f"{cell_type}: APOC image channel inputs",
                 channel_checks,
                 step="segmentation", method="APOC",
-                cell_type=str(cell_type), visible=apoc_visible,
+                cell_type=str(cell_type), visible=apoc_visible and trains_here,
                 persist=persist_apoc,
             ))
 
@@ -414,7 +418,7 @@ def _segmentation_bindings(main_widget) -> list[dict]:
                 f"{cell_type}: APOC feature scale preset",
                 preset_widget,
                 step="segmentation", method="APOC",
-                cell_type=str(cell_type), visible=apoc_visible,
+                cell_type=str(cell_type), visible=apoc_visible and trains_here,
                 getter=get_preset, setter=set_preset, persist=persist_apoc,
             )
             item["choices"] = list(preset_labels.values())
@@ -427,7 +431,7 @@ def _segmentation_bindings(main_widget) -> list[dict]:
                 f"{cell_type}: show APOC custom feature tuning",
                 tune_group,
                 step="segmentation", method="APOC",
-                cell_type=str(cell_type), visible=apoc_visible,
+                cell_type=str(cell_type), visible=apoc_visible and trains_here,
             ))
 
         sigma_input = getattr(tab, "sigma_input", None)
@@ -446,7 +450,7 @@ def _segmentation_bindings(main_widget) -> list[dict]:
                 f"{cell_type}: APOC custom feature scales",
                 sigma_input,
                 step="segmentation", unit="pixels", method="APOC",
-                cell_type=str(cell_type), visible=apoc_visible,
+                cell_type=str(cell_type), visible=apoc_visible and trains_here,
                 setter=set_sigmas, persist=persist_apoc,
             ))
 
@@ -456,7 +460,7 @@ def _segmentation_bindings(main_widget) -> list[dict]:
                 f"{cell_type}: APOC custom feature filters",
                 tab,
                 step="segmentation", method="APOC",
-                cell_type=str(cell_type), visible=apoc_visible,
+                cell_type=str(cell_type), visible=apoc_visible and trains_here,
                 persist=persist_apoc,
             ))
 
@@ -474,7 +478,7 @@ def _segmentation_bindings(main_widget) -> list[dict]:
                     f"{cell_type}: APOC {label}",
                     widget,
                     step="segmentation", default=default, method="APOC",
-                    cell_type=str(cell_type), visible=apoc_visible,
+                    cell_type=str(cell_type), visible=apoc_visible and trains_here,
                     persist=persist_apoc,
                 ))
 
@@ -933,9 +937,9 @@ def _filter_bindings(main_widget) -> list[dict]:
         ("trim_to_maximum.timepoints", "Maximum timepoints", "spin_exp_duration", "timepoints"),
         ("minimum_length.enabled", "Filter short tracks", "en_min_length", None),
         ("minimum_length.timepoints", "Minimum track length", "spin_min_length", "timepoints"),
-        ("maximum_length.enabled", "Trim retained tracks to a common length", "en_max_length", None),
-        ("maximum_length.timepoints", "Common output track length", "spin_max_length", "timepoints"),
-        ("maximum_length.split_long_tracks", "Split long tracks into full-length chunks",
+        ("maximum_length.enabled", "Cut retained tracks to at most this length", "en_max_length", None),
+        ("maximum_length.timepoints", "Maximum track length", "spin_max_length", "timepoints"),
+        ("maximum_length.split_long_tracks", "Split long tracks into chunks",
          "check_split_long_tracks", None),
         ("minimum_initial_size.enabled", "Filter by initial size", "check_filter_min_size", None),
         ("minimum_initial_size.pixels", "Minimum initial size", "spin_min_size_t1", "pixels"),
@@ -1151,6 +1155,9 @@ def active_cell_type(main_widget, step: str) -> str | None:
         page = getattr(segmentation, page_attr, None) if page_attr else None
         training = getattr(page, "_training_widget", None) if page is not None else None
         tabs = getattr(training, "tab_widget", None) if training is not None else None
+        current = _safe(lambda: tabs.currentWidget(), None) if tabs is not None else None
+        if getattr(current, "cell_type", None):
+            return str(current.cell_type)
         index = _safe(tabs.currentIndex, -1) if tabs is not None else -1
         cell_types = getattr(training, "_tab_cell_types", []) or []
         if 0 <= index < len(cell_types):

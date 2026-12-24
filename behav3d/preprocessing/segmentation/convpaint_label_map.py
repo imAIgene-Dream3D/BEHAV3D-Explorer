@@ -44,6 +44,10 @@ UNIFIED_LABEL_MAP_FILENAME = "ConvPaintModel_Unified_LabelMap.json"
 UNIFIED_INPUT_CHANNELS_FILENAME = "ConvPaintModel_Unified_InputChannels.json"
 DEATH_INPUT_CHANNELS_FILENAME = "ConvPaintModel_Dead_InputChannels.json"
 UNIFIED_USER_LABELS_FILENAME = "PixelClassifier_UserUnifiedLabels.zarr"
+# The numbering of the painted unified labels themselves (ConvPaint and APOC's
+# shared classifier paint the same labels). Kept apart from the ConvPaint
+# model's map, which describes what a trained model outputs.
+UNIFIED_USER_LABELS_MAP_FILENAME = "PixelClassifier_UserUnifiedLabels_LabelMap.json"
 UNIFIED_PREDICTED_LABELS_FILENAME = "ConvPaintModel_Unified_PredictedLabels.zarr"
 
 
@@ -74,6 +78,27 @@ def death_input_channels_path(pixel_class_outdir) -> Path:
 def unified_user_labels_path(pixel_class_outdir) -> Path:
     """Path to the unified ``User Provided Labels`` zarr cache."""
     return Path(pixel_class_outdir) / UNIFIED_USER_LABELS_FILENAME
+
+
+def unified_user_labels_map_path(pixel_class_outdir) -> Path:
+    """Path to the label-map sidecar of the unified ``User Provided Labels`` zarr."""
+    return Path(pixel_class_outdir) / UNIFIED_USER_LABELS_MAP_FILENAME
+
+
+def saved_user_labels_map(pixel_class_outdir) -> Optional[dict]:
+    """The numbering the saved unified labels were painted with, or None when unknown.
+
+    The labels' own sidecar wins; labels saved before it existed fall back to the
+    ConvPaint model map, which ConvPaint used to write next to them.
+    """
+    for path in (unified_user_labels_map_path(pixel_class_outdir),
+                 unified_label_map_path(pixel_class_outdir)):
+        if Path(path).exists():
+            try:
+                return load_label_map(path)
+            except (OSError, ValueError):
+                continue
+    return None
 
 
 def unified_predicted_labels_path(pixel_class_outdir) -> Path:

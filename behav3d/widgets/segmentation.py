@@ -1314,7 +1314,7 @@ class PixelClassifierPanel:
         is which.
         """
         from behav3d.preprocessing.segmentation.segment_journal import (
-            describe_state, journal_state,
+            UNVERIFIED_NOTE, describe_state, is_unverified, journal_state,
         )
 
         md = self.metadata_loader.metadata
@@ -1336,6 +1336,8 @@ class PixelClassifierPanel:
         print("Existing outputs:")
         for row in rows:
             print(row)
+        if any(is_unverified(row) for row in rows):
+            print(UNVERIFIED_NOTE)
         if not self.overwrite_existing.value:
             print(
                 "  ('Overwrite existing' is off: complete outputs are skipped and "

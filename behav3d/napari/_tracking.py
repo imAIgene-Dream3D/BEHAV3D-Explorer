@@ -45,6 +45,7 @@ from behav3d.napari._widgets import (
     prompt_axis_order,
     resolve_external_path,
 )
+from behav3d.napari._run_dialogs import ask_manual_edits
 from behav3d.napari._units import UnitGroupManager
 from behav3d.napari._btrack_panel import (
     apply_btrack_params,
@@ -81,6 +82,161 @@ _METHOD_LABELS = {
     "import": "Import tracking",
 }
 _METHOD_IDX = {k: i for i, k in enumerate(_METHOD_ORDER)}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Manual-edit warning (spec D21/D22, R-29) for tracking runs and imports
+# ═══════════════════════════════════════════════════════════════════════════
+_LOG_ROWS_MAX = 8  # the dialog lists 8 rows; longer lists also go to the log
+
+
+def _find_visualization_tab(widget):
+    """The Visualization tab of the main widget that holds ``widget`` (or None)."""
+    p = widget
+    while p is not None:
+        viz = getattr(p, "visualization_tab", None)
+        if viz is not None:
+            return viz
+        parent = getattr(p, "parent", None)
+        if not callable(parent):  # not a widget (e.g. a stand-in object)
+            return None
+        try:
+            p = parent()
+        except RuntimeError:  # the widget is already deleted
+            return None
+    return None
+
+
+def _editor_unsaved_unit(viz):
+    """``(sample, cell_type, tracked_path)`` of the open Segment editor's unsaved work."""
+    fn = getattr(viz, "editor_unsaved_unit", None)
+    if not callable(fn):
+        return None
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
+def _editor_prompt_first(viz) -> bool:
+    """Show the open Segment editor's own save prompt (Save / Discard / Cancel).
+
+    Used when the action replaces the file the editor has unsaved edits on: the
+    editor's prompt comes before the manual-edit warning (D22). After Save or
+    Discard the editor is closed without reloading the viewer. False on Cancel
+    (or while an edit is still being applied).
+    """
+    editor = getattr(viz, "_editor", None)
+    if editor is None:
+        return True
+    if not editor.request_exit():
+        return False
+    try:
+        viz.close_editor_for_run()
+    except Exception:
+        traceback.print_exc()
+    return True
+
+
+def _ask_manual_edits_for(widget, kind, collect_units, log, *, single_file=False):
+    """Run the manual-edit check for one action (interactive only).
+
+    ``collect_units(unsaved)`` returns the edited units the action touches
+    (a ``units_for_*`` call). When the open Segment editor has unsaved edits on
+    one of them, its own save prompt comes first; then the units are collected
+    again (a save there writes an edit record).
+
+    Returns ``(answer, units)``: ``answer`` is ``None`` when nothing edited is
+    touched, else ``"overwrite"``, ``"skip"`` or ``"cancel"``.
+    """
+    from behav3d.core.manual_edits import describe_units, format_row
+
+    viz = _find_visualization_tab(widget)
+    units = list(collect_units(_editor_unsaved_unit(viz)))
+    if viz is not None and any(u.unsaved for u in units):
+        if not _editor_prompt_first(viz):
+            return "cancel", units
+        units = list(collect_units(_editor_unsaved_unit(viz)))
+    if not units:
+        return None, units
+    rows = [format_row(u) for u in units]
+    if len(rows) > _LOG_ROWS_MAX:
+        log("Edited tracked segments affected:")
+        for r in rows:
+            log(f"  {r}")
+    answer = ask_manual_edits(widget, kind, rows, single_file=single_file)
+    if answer == "overwrite":
+        log(f"Overwriting manual edits: {describe_units(units)}")
+    elif answer == "skip" and not single_file:
+        log(f"Skipping edited samples (manual edits): {describe_units(units)}")
+    else:
+        answer = "cancel"
+    return answer, units
+
+
+def _confirm_tracking_edits(widget, plan, collect_units, log, cancelled_msg):
+    """Manual-edit warning for a tracking run, after the existing-outputs prompt.
+
+    Returns the plan to run (with the edited items excluded on "Skip edited
+    samples"), or ``None`` when the run must not start (Cancel, or nothing left).
+    """
+    from behav3d.core.manual_edits import apply_skip
+
+    answer, units = _ask_manual_edits_for(widget, "tracking", collect_units, log)
+    if answer is None or answer == "overwrite":
+        return plan
+    if answer == "cancel":
+        log(cancelled_msg)
+        return None
+    plan = apply_skip(plan, units)
+    if not plan.any_work():
+        log("Nothing to run: all selected samples have manual edits")
+        return None
+    return plan
+
+
+def _report_missing_segmentation(widget, metadata, out_dir, cell_types, log, plan=None,
+                                 show_dialog=True, joint_types=()):
+    """Report samples that would be tracked without segmentation, or whose recorded file is gone.
+
+    Returns the message, or ``None`` when every sample to track has its segmentation on disk.
+
+    Call before a run starts; when this returns a message the caller must not start the run.
+    ``plan`` (the run's skip / run / overwrite choices) decides which samples are tracked;
+    without one, samples whose tracking is already complete are left out.  The message goes
+    to the page's log and, when ``show_dialog``, to one warning box (not under
+    ``BEHAV3D_NO_BUSY_DIALOG``).  ``joint_types`` are organoid types tracked together in
+    one joint run: every one of them needs a segmentation for each sample.
+    """
+    from behav3d.napari._background_runner import _dialogs_suppressed
+    from behav3d.preprocessing.tracking.segments_lookup import (
+        find_missing_files, find_missing_segmentation, format_missing_report,
+    )
+
+    cell_types, joint_types = list(cell_types), list(joint_types)
+    if metadata is None or not (cell_types or joint_types):
+        return None
+    if plan is None and out_dir:
+        items = scan_tracking_items(metadata, Path(out_dir), cell_types)
+        if joint_types:
+            items += scan_all_organoids_items(metadata, Path(out_dir), joint_types)
+        plan = RunPlan.skip_existing(items)
+    missing = find_missing_segmentation(metadata, cell_types, plan, joint_types=joint_types)
+    files = find_missing_files(metadata, cell_types, plan, joint_types=joint_types)
+    if not missing and not files:
+        return None
+    text = format_missing_report(missing, files)
+    log(f"\u26a0\ufe0f {text}")
+    if show_dialog and not _dialogs_suppressed():
+        QMessageBox.warning(widget, "No segmentation found", text)
+    return text
+
+
+def _same_path(a, b) -> bool:
+    try:
+        return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
+    except OSError:
+        return str(a) == str(b)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -450,7 +606,44 @@ class _ImportTrackingPage(QWidget):
         self._refresh_row_status(sample_name)
 
     # ── processing ──────────────────────────────────────────────────────
-    def _process_single(self, sample_name: str, row_idx: int, _=None, save: bool = True):
+    def _edited_import_units(self, targets, unsaved=None):
+        """Edited tracked files importing ``targets`` would replace or make stale.
+
+        ``targets``: ``[(sample, src_path)]``. Re-importing a tracked zarr onto
+        itself replaces nothing, so such a target is left out.
+        """
+        from behav3d.core.manual_edits import units_for_import
+
+        md = self.metadata_loader.metadata
+        out_dir = getattr(self.metadata_loader, "output_dir", None)
+        if md is None or not out_dir:
+            return []
+        wanted = [
+            (s, self.cell_type, self._dest_zarr(s))
+            for s, src in targets
+            if not _same_path(src, self._dest_zarr(s))
+        ]
+        if not wanted:
+            return []
+        return units_for_import(wanted, md, Path(out_dir), unsaved=unsaved)
+
+    def _ask_import_edits(self, targets, single_file):
+        """Manual-edit warning for an import (D22). See :func:`_ask_manual_edits_for`."""
+        return _ask_manual_edits_for(
+            self, "import",
+            lambda unsaved: self._edited_import_units(targets, unsaved),
+            lambda msg: print(f"  {msg}", flush=True),
+            single_file=single_file,
+        )
+
+    def _process_single(self, sample_name: str, row_idx: int, _=None, save: bool = True,
+                        edits_confirmed=None):
+        """Import one sample's tracking source.
+
+        ``edits_confirmed``: ``None`` asks about manual edits here (a single
+        import). "Process all" has asked already and passes ``True`` (edited,
+        overwrite chosen) or ``False`` (nothing edited touched).
+        """
         import shutil
         from behav3d.io.images import load_image, save_as_zarr, convert_label_file_to_zarr, normalize_label_zarr
         from behav3d.preprocessing.tracking import convert_tracked_image_to_csv
@@ -465,11 +658,23 @@ class _ImportTrackingPage(QWidget):
 
         dest_z = self._dest_zarr(sample_name)
         dest_c = self._dest_csv(sample_name)
+
+        # Manual-edit warning (D22): when the import replaces an edited tracked
+        # zarr it is the one question (Overwrite anyway / Cancel) and replaces
+        # "Overwrite existing tracking?".
+        edits_asked = bool(edits_confirmed)
+        if edits_confirmed is None:
+            answer, _units = self._ask_import_edits([(sample_name, src)], single_file=True)
+            if answer == "cancel":
+                print(f"  Import for {sample_name} cancelled.", flush=True)
+                return
+            edits_asked = answer is not None
+
         dest_z.parent.mkdir(parents=True, exist_ok=True)
         dest_c.parent.mkdir(parents=True, exist_ok=True)
 
         # Warn only if the destination zarr already exists
-        if dest_z.exists():
+        if dest_z.exists() and not edits_asked:
             res = QMessageBox.question(
                 self,
                 "Overwrite existing tracking?",
@@ -482,6 +687,7 @@ class _ImportTrackingPage(QWidget):
 
         try:
             # Step 1 — ensure valid zarr at dest_z
+            copied = False
             zarr_ok = False
             if src.suffix == ".zarr" or src.is_dir():
                 zarr_ok, _ = self._check_zarr_structure(src)
@@ -507,6 +713,7 @@ class _ImportTrackingPage(QWidget):
                     if dest_z.exists():
                         shutil.rmtree(dest_z)
                     shutil.copytree(str(src), str(dest_z))
+                    copied = True
 
             zarr_path = dest_z
 
@@ -514,6 +721,17 @@ class _ImportTrackingPage(QWidget):
             # later edits don't overflow; negative labels are remapped.  Keep a
             # backup when the zarr is the user's own file rather than a copy.
             normalize_label_zarr(zarr_path, keep_backup=src.resolve() == dest_z.resolve())
+
+            # Step 1c — a zarr copied in from another path may carry that file's
+            # edit record; the edits were not made here, so drop it (B17).  An
+            # in-place re-import keeps its own, real record (B32).
+            if copied:
+                from behav3d.core.manual_edits import RecordNotWritable, strip_record
+                try:
+                    strip_record(zarr_path)
+                except RecordNotWritable as exc:
+                    print(f"  ⚠ Could not remove the copied edit record from "
+                          f"{zarr_path.name}: {exc}", flush=True)
 
             # Step 2 — generate tracks CSV (unchanged: already-correct logic)
             md_row = self.metadata_loader.metadata.iloc[row_idx]
@@ -559,6 +777,7 @@ class _ImportTrackingPage(QWidget):
         md = self.metadata_loader.metadata
         if md is None:
             return
+        todo = []  # (sample_name, row index, source path)
         for idx, row in md.iterrows():
             sample_name = str(row.get("sample_name", f"Row {idx + 1}"))
             info = self._rows.get(sample_name)
@@ -570,7 +789,25 @@ class _ImportTrackingPage(QWidget):
             fp = self._resolve_path(path_str)
             if fp is None or not fp.exists():
                 continue
-            self._process_single(sample_name, int(idx), save=False)
+            todo.append((sample_name, int(idx), fp))
+
+        # Manual-edit warning (D22): asked once for all samples, three buttons.
+        # Skip leaves out the samples whose import touches an edited file;
+        # Overwrite anyway replaces their "Overwrite existing tracking?" question.
+        answer, units = self._ask_import_edits([(s, fp) for s, _i, fp in todo], single_file=False)
+        if answer == "cancel":
+            print("  Import cancelled.", flush=True)
+            return
+        edited = {u.sample for u in units}
+        if answer == "skip":
+            todo = [t for t in todo if t[0] not in edited]
+            if not todo:
+                print("  Nothing to run: all selected samples have manual edits", flush=True)
+                return
+
+        for sample_name, idx, _fp in todo:
+            self._process_single(sample_name, idx, save=False,
+                                 edits_confirmed=sample_name in edited)
         self._save_metadata(self.metadata_loader.metadata)
 
     def _save_metadata(self, md):
@@ -1419,6 +1656,11 @@ class CellTypeTrackingPanel(QWidget):
         if refuse_if_busy(self, "starting tracking", bg=self._bg):
             return
 
+        if _report_missing_segmentation(
+                self, self.metadata_loader.metadata, self.metadata_loader.output_dir,
+                [self.cell_type], self.log):
+            return
+
         self._persist()
         method = self._get_method_key()
         self.log(f"Running {method.upper()} tracking for: {self.cell_type}")
@@ -1432,6 +1674,25 @@ class CellTypeTrackingPanel(QWidget):
         if not plan.any_work():
             self.log(f"Tracking for {self.cell_type}: everything is already complete — nothing to do.")
             return
+        if _report_missing_segmentation(
+                self, self.metadata_loader.metadata, self.metadata_loader.output_dir,
+                [self.cell_type], self.log, plan=plan):
+            return
+
+        # Manual-edit warning (D22): after the existing-outputs prompt.
+        from behav3d.core.manual_edits import units_for_tracking
+
+        md = self.metadata_loader.metadata
+        out_dir = self.metadata_loader.output_dir
+        if md is not None and out_dir:
+            plan = _confirm_tracking_edits(
+                self, plan,
+                lambda unsaved, p=plan: units_for_tracking(
+                    "cell_type", p, md, Path(out_dir), [self.cell_type], unsaved=unsaved),
+                self.log, f"Tracking for {self.cell_type} cancelled.",
+            )
+            if plan is None:
+                return
 
         # Snapshot all Qt widget values now — the worker must not touch them.
         params = self.collect_runtime_params()
@@ -1609,6 +1870,10 @@ class AllOrganoidsPropagationPanel(QWidget):
         out_path = Path(out_dir)
         from behav3d.napari._overwrite_prompt import plan_needs_prompt, prompt_run_plan
 
+        if _report_missing_segmentation(
+                self, md, out_dir, [], self.log, joint_types=self.organoid_types):
+            return
+
         items = scan_all_organoids_items(md, out_path, self.organoid_types)
         plan = RunPlan.skip_existing(items)
         if plan_needs_prompt(items):
@@ -1618,6 +1883,21 @@ class AllOrganoidsPropagationPanel(QWidget):
                 return
         if not plan.any_work():
             self.log("All-organoids tracking: everything is already complete — nothing to do.")
+            return
+        if _report_missing_segmentation(
+                self, md, out_dir, [], self.log, plan=plan, joint_types=self.organoid_types):
+            return
+
+        # Manual-edit warning (D22): the split files of the joint group.
+        from behav3d.core.manual_edits import units_for_tracking
+
+        plan = _confirm_tracking_edits(
+            self, plan,
+            lambda unsaved, p=plan: units_for_tracking(
+                "all_organoids", p, md, out_path, self.organoid_types, unsaved=unsaved),
+            self.log, "All-organoids tracking cancelled.",
+        )
+        if plan is None:
             return
 
         types_str = ", ".join(self.organoid_types)
@@ -1838,6 +2118,11 @@ class MulticolorTrackingPanel(QWidget):
         if refuse_if_busy(self, "starting tracking", bg=inner._bg):
             return
 
+        if _report_missing_segmentation(
+                self, self.metadata_loader.metadata, self.metadata_loader.output_dir,
+                self.channel_types, self.log):
+            return
+
         self._persist()
         merged_name = f"{self.base_name}_merged"
         method = inner._get_method_key()
@@ -1869,6 +2154,23 @@ class MulticolorTrackingPanel(QWidget):
                 "complete — nothing to do."
             )
             return
+        if _report_missing_segmentation(
+                self, md, out_dir, self.channel_types, self.log, plan=plan):
+            return
+
+        # Manual-edit warning (D22): every channel's tracked file and the merge.
+        from behav3d.core.manual_edits import units_for_tracking
+
+        if md is not None and out_dir:
+            plan = _confirm_tracking_edits(
+                self, plan,
+                lambda unsaved, p=plan: units_for_tracking(
+                    "multicolor", p, md, Path(out_dir), list(self.channel_types),
+                    merged_name=merged_name, unsaved=unsaved),
+                self.log, f"Multicolor tracking for {self.base_name} cancelled.",
+            )
+            if plan is None:
+                return
 
         # Snapshot Qt widget values now — the worker must not touch them.
         params = inner.collect_runtime_params()
@@ -2330,6 +2632,36 @@ class TrackingTab(QWidget):
             )
         return items
 
+    def _batch_edited_units(self, plan, md, out_dir, panels, all_organoids_mode, multicolor,
+                            unsaved=None):
+        """Edited tracked files a batch run with ``plan`` would replace (D21), once each."""
+        from behav3d.core.manual_edits import units_for_tracking
+
+        out_dir = Path(out_dir)
+        organoids = set(self._organoid_types) if all_organoids_mode else set()
+        units = []
+        single = [ct for ct in panels if ct not in organoids]
+        if single:
+            units += units_for_tracking("cell_type", plan, md, out_dir, single, unsaved=unsaved)
+        if all_organoids_mode and self._organoid_types:
+            units += units_for_tracking("all_organoids", plan, md, out_dir,
+                                        list(self._organoid_types), unsaved=unsaved)
+        for base, mc_panel in multicolor.items():
+            units += units_for_tracking("multicolor", plan, md, out_dir,
+                                        list(mc_panel.channel_types),
+                                        merged_name=f"{base}_merged", unsaved=unsaved)
+        from dataclasses import replace
+
+        merged = {}
+        for u in units:
+            old = merged.get(u.key)
+            if old is None:
+                merged[u.key] = u
+            else:  # keep one row, but skip every item that touches it
+                items = tuple(dict.fromkeys(tuple(old.items) + tuple(u.items)))
+                merged[u.key] = replace(old, items=items, unsaved=old.unsaved or u.unsaved)
+        return list(merged.values())
+
     def plan_members(self):
         """Group key -> member cell types (used to propagate changes through groups)."""
         members = {
@@ -2429,6 +2761,29 @@ class TrackingTab(QWidget):
         md = self.metadata_loader.metadata
         items = self.scan_plan_items()
 
+        # Cell types that need a segmentation: those tracked on their own, the channels
+        # of multicolor groups, and the organoid types of a joint run.  The merged
+        # multicolor outputs only combine the channels' tracked outputs.
+        joint = set(self._organoid_types) if all_organoids_mode else set()
+        joint_types = list(self._organoid_types) if all_organoids_mode else []
+        seg_types = [ct for ct in panels if ct not in joint]
+        for mc_panel in multicolor.values():
+            seg_types += [c for c in mc_panel.channel_types if c not in seg_types]
+
+        def _blocked_by_missing_segmentation(for_plan):
+            text = _report_missing_segmentation(
+                self, md, out_dir, seg_types, self._log, plan=for_plan,
+                show_dialog=interactive, joint_types=joint_types)
+            if text is None:
+                return False
+            from behav3d.preprocessing.tracking.segments_lookup import one_line
+
+            fire_extra_callback(extra_callbacks, "on_failed", one_line(text))
+            return True
+
+        if plan is None and _blocked_by_missing_segmentation(None):
+            return
+
         if plan is None:
             plan = (
                 RunPlan.skip_existing(items) if skip_existing
@@ -2442,6 +2797,21 @@ class TrackingTab(QWidget):
                         self._log("Batch tracking cancelled by user.")
                         fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
                         return
+
+                # Manual-edit warning (D22), one dialog for the whole batch.
+                if md is not None:
+                    plan = _confirm_tracking_edits(
+                        self, plan,
+                        lambda unsaved, p=plan: self._batch_edited_units(
+                            p, md, out_dir, panels, all_organoids_mode, multicolor, unsaved),
+                        self._log, "Batch tracking cancelled by user.",
+                    )
+                    if plan is None:
+                        fire_extra_callback(extra_callbacks, "on_failed", "cancelled")
+                        return
+
+        if _blocked_by_missing_segmentation(plan):
+            return
 
         # Persist and snapshot every panel's Qt widget state so the worker thread
         # never has to read from Qt. The queue passes the snapshot it took when

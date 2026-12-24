@@ -229,6 +229,27 @@ def journal_state(out_zarr):
     return ("partial", n_done, t_total)
 
 
+#: Row text for an array that exists but has no (readable) journal. Usually it was
+#: written before journalling existed. Shared so the overwrite dialog can recognise
+#: such rows and explain them once below the list.
+UNVERIFIED_DETAIL = "not verified (no progress record)"
+
+#: The explanation shown once under a list that has an :data:`UNVERIFIED_DETAIL` row.
+#: Pre-wrapped because the dialog label does not word-wrap.
+UNVERIFIED_NOTE = (
+    "Not verified: these outputs have no progress record, usually because an\n"
+    "older version of BEHAV3D made them. They count as complete, but it cannot\n"
+    "be checked that every timepoint was finished, or with which model and\n"
+    "settings. Skipping keeps them as they are; overwriting redoes them with\n"
+    "the current model and settings."
+)
+
+
+def is_unverified(detail: str) -> bool:
+    """True when a status *detail* text contains :data:`UNVERIFIED_DETAIL`."""
+    return UNVERIFIED_DETAIL in (detail or "")
+
+
 def describe_state(state: str, n_done: int, t_total: int) -> str:
     """Human-readable suffix for one entry in the overwrite prompt."""
     if state == "complete":
@@ -236,7 +257,7 @@ def describe_state(state: str, n_done: int, t_total: int) -> str:
     if state == "partial":
         return f"INCOMPLETE ({n_done}/{t_total})"
     if state == "unknown":
-        return "unknown (no journal)"
+        return UNVERIFIED_DETAIL
     return "not present"
 
 
@@ -412,3 +433,59 @@ def open_output_zarr(path, dtype, shape, recreate: bool):
         str(path), mode="w", shape=shape, dtype=dtype,
         chunks=(1,) + tuple(shape[1:]),  # one chunk per timepoint
     )
+
+
+def _is_blank(value) -> bool:
+    """True for a metadata cell without a path (NaN / NA / None / empty / 'nan')."""
+    if value is None:
+        return True
+    try:
+        import pandas as pd
+
+        if pd.isna(value):
+            return True
+    except (TypeError, ValueError):  # not a scalar
+        return False
+    text = str(value).strip()
+    return not text or text.lower() == "nan"
+
+
+def fill_complete_output_paths(metadata, output_dir, path_columns, dead_mask=False):
+    """Fill the empty path cells of ``metadata`` whose output is complete on disk (F6).
+
+    A sample whose outputs a run skips as already complete (Skip & Resume, or "Keep"
+    in the run plan) gets no path from that run. When the run that produced them never
+    saved its metadata (the app was closed during or after a Stop), the samples stayed
+    without a path, so tracking treated them as not segmented. This fills such a cell
+    with ``<output_dir>/images/<sample>/<sample>_<ct>_segments.zarr`` (``path_columns``
+    maps cell type -> column) or, with ``dead_mask``, ``<sample>_mask_dead.zarr`` ->
+    ``dead_mask_path``, but only when that array's journal says *complete*: a partial
+    (stopped) array or one without a journal stays without a path. A cell that holds a
+    path is never changed. Edits ``metadata`` in place; returns the ``(sample, column)``
+    pairs filled.
+    """
+    if metadata is None or "sample_name" not in metadata.columns:
+        return []
+    images = Path(output_dir) / "images"
+    targets = [(f"{{s}}_{ct}_segments.zarr", col) for ct, col in path_columns.items() if col]
+    if dead_mask:
+        targets.append(("{s}_mask_dead.zarr", "dead_mask_path"))
+    filled = []
+    for pos in range(len(metadata)):  # by position: index labels may repeat
+        sample = metadata["sample_name"].iat[pos]
+        if _is_blank(sample):
+            continue
+        sample = str(sample).strip()
+        for pattern, col in targets:
+            if col in metadata.columns and not _is_blank(metadata[col].iat[pos]):
+                continue
+            path = images / sample / pattern.format(s=sample)
+            if journal_state(path)[0] != "complete":
+                continue
+            if col not in metadata.columns:
+                metadata[col] = None
+            if metadata[col].dtype != "object":
+                metadata[col] = metadata[col].astype("object")
+            metadata.iloc[pos, metadata.columns.get_loc(col)] = str(path)
+            filled.append((sample, col))
+    return filled

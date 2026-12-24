@@ -16,6 +16,7 @@ from behav3d.core.run_plan import (
 )
 from behav3d.io.images import append_to_zarr, load_image
 from behav3d.preprocessing.tracking import convert_tracked_image_to_csv
+from behav3d.preprocessing.tracking.segments_lookup import resolve_segments
 from behav3d.preprocessing.tracking.propagation_tracking import (
     _ensure_metadata_output_columns,
     _resolve_tracking_output_columns,
@@ -33,21 +34,22 @@ def _remove_output(path):
         path.unlink()
 
 
-def _resolve_organoid_segments(sample, organoid_types):
+def _resolve_organoid_segments(sample, organoid_types, plan=None):
+    """Segmentation path of every organoid type of the joint run for one sample.
+
+    Raises MissingSegmentationError when a type has none, or its recorded file is not on
+    disk (the group is tracked together, so every type is needed).  Returns ``{}`` when
+    the plan skips the sample.
+    """
     paths = {}
     for organoid_type in organoid_types:
-        col_name = f"or_{organoid_type}_segments_image_path"
-        segments_path = sample.get(col_name)
-        if pd.isna(segments_path) or segments_path is None:
-            print(f"Warning: No segmentation data found for {sample['sample_name']}, {organoid_type}. Skipping this organoid type.")
-            continue
+        col, value = resolve_segments(
+            sample, organoid_type, plan=plan, plan_cell_type=ALL_ORGANOIDS
+        )
+        if col is None:  # the plan skips this sample: nothing to track
+            return {}
 
-        segments_path = Path(segments_path)
-        if not segments_path.exists():
-            print(f"Warning: Segmentation file not found: {segments_path}. Skipping {organoid_type}.")
-            continue
-
-        paths[organoid_type] = segments_path
+        paths[organoid_type] = Path(value)
     return paths
 
 
@@ -186,6 +188,8 @@ def run_propagation_tracking_all_organoids(
     ``plan`` (a ``RunPlan``) is keyed by ``(sample_name, ALL_ORGANOIDS)``: the
     combined output and every per-type output are one group, because TrackIDs are
     shared across types.  Without a plan, ``overwrite`` applies to every sample.
+    A sample whose item the user excluded (``RunPlan.excluding``) is left as it is
+    on disk and in the metadata.
     """
     organoid_types = list(organoid_types or detect_organoid_types_from_metadata(metadata))
     if not organoid_types:
@@ -202,9 +206,16 @@ def run_propagation_tracking_all_organoids(
                 pass
         print(f"Tracking sample with all organoids: {sample_name}")
 
-        segments_paths = _resolve_organoid_segments(sample, organoid_types)
+        segments_paths = _resolve_organoid_segments(sample, organoid_types, plan=plan)
         if not segments_paths:
-            print(f"Warning: No organoid segmentations available for {sample_name}. Skipping sample.")
+            print(f"Skipping {sample_name}: skipped by the run plan.")
+            continue
+
+        if plan is not None and plan.is_excluded(sample_name, ALL_ORGANOIDS):
+            # "Skip edited samples": keep the combined and split files as they
+            # are, even when the group is incomplete (no removal, no re-track,
+            # no csv rebuild).
+            print(f"Skipping all-organoids tracking for {sample_name}: excluded by the user (manual edits kept).")
             continue
 
         available_types = list(segments_paths.keys())

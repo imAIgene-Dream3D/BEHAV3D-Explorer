@@ -22,6 +22,8 @@ from pathlib import Path
 from qtpy.QtWidgets import (
     QPushButton,
     QMessageBox,
+    QCheckBox,
+    QFormLayout,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -215,6 +217,68 @@ def make_help_row(widget: QWidget, title: str, description: str) -> QHBoxLayout:
 
 
 _wheel_scroll_disabled = False
+
+
+class StatusLabel(QLabel):
+    """A short status line (what a button is doing or just did).
+
+    Hidden while it has no text, at most two lines high; the full text is in
+    its tooltip.
+    """
+
+    def __init__(self, text="", parent=None):
+        super().__init__("", parent)
+        self.setWordWrap(True)
+        self.setStyleSheet("color: #9aa1aa; font-size: 11px;")
+        self.setMaximumHeight(2 * self.fontMetrics().lineSpacing() + 4)
+        self.setText(text)
+
+    def setText(self, text):
+        text = str(text or "")
+        super().setText(text)
+        self.setToolTip(text)
+        self.setVisible(bool(text))
+
+
+def add_pairs_one_per_line(group_layout, row):
+    """Add a row of "label, field, ?" pairs to *group_layout* as one pair per line.
+
+    The pairs go into a form shared with the previous call on the same group,
+    so the fields line up; this keeps parameter groups within a narrow dock.
+    A checkbox starts a line of its own (it is its own label).
+    """
+    last = group_layout.itemAt(group_layout.count() - 1) if group_layout.count() else None
+    form = last.layout() if last is not None else None
+    if not getattr(form, "_behav3d_pairs_form", False):
+        form = QFormLayout()
+        form._behav3d_pairs_form = True
+        # A field that does not fit next to its label goes on the line below it.
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(4)
+        group_layout.addLayout(form)
+    lines = []  # [label or None, [widgets]]
+    while row.count():
+        w = row.takeAt(0).widget()
+        if w is None:  # stretches / spacers
+            continue
+        if isinstance(w, QLabel):
+            lines.append([w, []])
+        elif isinstance(w, QCheckBox) or not lines:
+            lines.append([None, [w]])
+        else:
+            lines[-1][1].append(w)
+    for label, widgets in lines:
+        fields = QHBoxLayout()
+        fields.setContentsMargins(0, 0, 0, 0)
+        fields.setSpacing(4)
+        for w in widgets:
+            fields.addWidget(w)
+        fields.addStretch(1)
+        if label is None:
+            form.addRow(fields)
+        else:
+            form.addRow(label, fields)
 
 
 def disable_spinbox_wheel_scroll() -> None:

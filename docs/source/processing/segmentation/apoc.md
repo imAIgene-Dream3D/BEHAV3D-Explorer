@@ -3,7 +3,7 @@
 APOC ([Accelerated Pixel and Object Classifiers](https://github.com/haesleinhuepf/apoc)) is the **GPU pixel classifier** option in BEHAV3D EXPLORER. It computes 3-D image features on an OpenCL GPU, trains a Random Forest classifier on the features of the painted voxels, and runs that classifier on the GPU to predict the class of every voxel.
 
 ```{important}
-APOC trains a separate binary classifier (foreground vs. background) for each cell type. If you set up N cell types in BEHAV3D EXPLORER, APOC trains N classifiers — plus one for the dead channel when one is declared in the metadata.
+By default APOC trains a separate binary classifier (foreground vs. background) for each cell type. If you set up N cell types in BEHAV3D EXPLORER, APOC trains N classifiers — plus one for the dead channel when one is declared in the metadata. With two or more cell types you can instead train [one shared classifier](#one-classifier-per-cell-type-or-one-shared-classifier) that tells all cell types apart; the dead channel keeps its own classifier.
 ```
 
 For method choice across all six segmentation options, see the [segmentation overview](./index.md#how-to-pick-a-method). No pixel classifier is best on every dataset — APOC, [ConvPaint](convpaint.md) and the Pixel Classifier can each win depending on the data, and with APOC the choice of features (see [Tuning the parameters](#tuning-the-parameters)) usually matters more than the method itself.
@@ -33,11 +33,11 @@ The plugin opens on **APOC Probability Map + Watershed**: it places the split be
    2. Paint a few foreground and background pixels on the label layer of each cell type, using the **Annotation legend** buttons (see [Labeling foreground and background](./index.md#labeling-foreground-and-background)).
    3. (Optional) [Reuse training data](#5--reusing-training-data-import--export) from a previous experiment.
 5. [Review each cell-type tab](#3--per-cell-type-tab): **Image Channel Inputs**, **Preset:** / **Tune Features** and the Random Forest parameters. Defaults are sensible; the most common change is unchecking irrelevant channels. Use **⬇ Apply config to all tabs** to copy one tab's settings to the others.
-6. [Train and preview](#4--train--preview): click **▶ Train <Cell type> classifier** for the active tab, or **▶▶ Train ALL classifiers**. The prediction appears as `<Cell type> Segments` and a **Classifier Statistics** window opens.
+6. [Train and preview](#4--train--preview): in the **Training** panel at the bottom of the page, click **▶ Train <Cell type> classifier** for the active tab, or **▶▶ Train ALL classifiers**. The prediction appears as `<Cell type> Segments` and a **Classifier Statistics** window opens.
 7. [Tune the result](#tuning-the-parameters) and repeat steps 4–6 until it holds up:
-   - For the watershed strategies, adjust the **Instance Segmentation Preview** group and click **Run instance segmentation** to re-apply it without retraining.
+   - For the watershed strategies, adjust the **Instance Segmentation Preview** group and click **Rerun instance segmentation** in the **Training** panel to re-apply it without retraining.
    - With **APOC (Direct Instance Segmentation)** there is nothing to tune after the classifier; switch to a watershed strategy if you need splitting.
-8. [Batch segmentation](#6--batch-segmentation): choose the timepoint range, then click **▶ Run APOC Batch Segmentation** to run now or **+🛒** to queue. To (re)segment just one cell type, use **▶ Run <Cell type> Segmentation**.
+8. [Batch segmentation](#6--batch-segmentation): in the **Apply** panel at the bottom of the page, choose the timepoint range, then click **▶ Run APOC Batch Segmentation** to run now or **+🛒** to queue. To (re)segment just one cell type, use **▶ Run <Cell type> Segmentation**.
 
 Each numbered step is described in the sections below.
 
@@ -47,8 +47,8 @@ Each numbered step is described in the sections below.
 
 | Control | Default | Effect |
 |---|---|---|
-| **GPU Device:** | First OpenCL device found (your last choice is remembered) | Lists every OpenCL device the system can see. Pick a discrete GPU if you have one; integrated GPUs work but are much slower for large volumes. Shows **Auto (default OpenCL device)** (greyed out) when no device can be listed. |
-| **Force CPU-only processing** | OFF | Ignores the GPU selection and runs APOC on the CPU. Needs an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL); without one, APOC falls back to whatever OpenCL device it finds and a warning is logged. Use it when no compatible GPU is available or GPU processing is unstable. |
+| **GPU Device:** | Best GPU found (your last choice is remembered) | Lists every GPU that OpenCL can see, best first. Pick a discrete GPU if you have one; integrated GPUs work but are much slower for large volumes. Shows **No GPU detected** (greyed out) when there is none. |
+| **Force CPU-only processing** | OFF (ON if no GPU is detected) | Ignores the GPU selection and runs APOC on the CPU. Use it when GPU processing is unstable. If no GPU is detected, it is ticked and locked automatically and a warning appears below it. Needs an OpenCL CPU runtime (e.g. Intel CPU Runtime for OpenCL); without one, APOC falls back to whatever OpenCL device it finds and a warning is logged. |
 
 The device cannot be changed while a training or segmentation run is in progress.
 
@@ -65,7 +65,32 @@ All of these live in the **🎯 APOC Classifier Training** group.
 | **Strategy:** | APOC Probability Map + Watershed | One of the strategies listed above. Changing it rebuilds the **Instance Segmentation Preview** group in every tab. |
 | **⛓ Apply same settings to all organoids** | OFF | Only shown when the metadata has two or more organoid cell types. When checked, copies the first organoid tab's configuration (channels, features, strategy, post-processing parameters) to the other organoid tabs, and keeps mirroring edits made on an organoid tab while it stays checked. Immune and other cell types are not affected. |
 
-APOC is a binary classifier with one label layer per cell type (`1` = background, `2` = foreground; the hint **Labels: 1 = background 2 = foreground** is repeated in each tab). See [Labeling foreground and background](./index.md#labeling-foreground-and-background) for the painting convention and labeling tips shared by all pixel-classifier methods.
+With one classifier per cell type (the default), APOC is a binary classifier with one label layer per cell type (`1` = background, `2` = foreground; the hint **Labels: 1 = background 2 = foreground** is repeated in each tab). See [Labeling foreground and background](./index.md#labeling-foreground-and-background) for the painting convention and labeling tips shared by all pixel-classifier methods.
+
+#### One classifier per cell type or one shared classifier
+
+With two or more cell types, a **Classifier** box right under **Export Training Bundle…** offers two choices. They can be changed once training data is loaded:
+
+| Choice | What is trained | What you paint |
+|---|---|---|
+| **One classifier per cell type** (default) | One foreground/background classifier per cell type. | One `User Provided Labels (<Cell type>)` layer per cell type. |
+| **Shared classifier for all cell types** | One classifier that assigns each voxel to background or to one of the cell types. | One `User Provided Labels` layer for all cell types: `1` = background, `2`, `3`, … = the cell types, as listed in the shared legend. This is the same layer ConvPaint uses, so labels painted there serve both methods. |
+
+When to use which:
+
+- **One classifier per cell type** when cell types can overlap: a voxel can belong to several cell types at once, so each cell type is decided on its own. This also helps when cell types lie very close together and the resolution blurs the border between them: each cell type can still claim the border voxels, instead of one of them losing them.
+- **One shared classifier** when cell types are mutually exclusive: a voxel belongs to at most one cell type. The classifier then weighs the cell types against each other and gives each voxel a single cell type (or background), so two cell types never claim the same voxel.
+
+In shared mode:
+
+- **The shared legend replaces the per-cell-type legend.** Click a row to paint that label on `User Provided Labels`; **Refresh counts & colors** updates the voxel counts. The **Dead** brush row stays below it, because the dead channel keeps its own layer and classifier.
+- **The classifier tabs become Shared classifier and Dead.** Each holds its own channels, features and forest settings. Below them, **Instance segmentation per cell type** has one tab per cell type with its strategy and post-processing.
+- **Paint background and every cell type** at least once in `User Provided Labels`. Training is refused with a message naming what is missing, because the shared classifier must learn every class.
+- **Copy per-cell-type labels into the shared layer…** fills the shared layer from labels you already painted per cell type. In the dialog, order the cell types by priority (drag, or ▲ / ▼): where several cell types painted the same voxel as foreground, the higher one wins (for example T cells above organoids, so a T cell on an organoid stays a T cell). A cell type's background becomes background only where no cell type painted foreground. Voxels already painted in the shared layer are kept. The log lists how many voxels were copied and how many overlaps the priority settled.
+- The train button follows the classifier tab: **▶ Train shared classifier** on the **Shared classifier** tab, **▶ Train Dead classifier** on the **Dead** tab. **▶▶ Train ALL classifiers** trains both.
+- The probability of a cell type is now measured against every other cell type, not only against background. A probability threshold tuned in the other mode may need adjusting.
+
+Switching modes keeps both sets of labels and both kinds of classifiers. Only the layers of the current mode are shown. The batch run uses the classifier(s) of the mode selected when it starts, also for queued runs.
 
 ### 3 · Per cell-type tab
 
@@ -84,7 +109,7 @@ A tab is created for each cell type detected in the metadata (and a **Dead** tab
 
 Channel inputs, preset, features and forest parameters are only visible once training data is loaded; the **Instance Segmentation Preview** group is always visible so you can set post-processing in advance.
 
-**Instance Segmentation Preview** (cell-type tabs only, not shown for Direct strategy or on the **Dead** tab) holds a **Units:** px ⇄ µm switch, the post-processing parameters of the active strategy, and the **Run instance segmentation** button.
+**Instance Segmentation Preview** (cell-type tabs only, not shown for Direct strategy or on the **Dead** tab) holds a **Units:** px ⇄ µm switch and the post-processing parameters of the active strategy. The preview is run with **Rerun instance segmentation** in the **Training** panel.
 
 ```{seealso}
 **These instance post-processing parameters are explained once, centrally — read them there.** What each control does (EDT threshold, Mask/Seed threshold, Min size, Opening px, Fill holes, Units): [Instance post-processing parameters](./index.md#instance-post-processing-parameters). What to change when the result looks wrong: [Tuning (failure mode → fix)](./index.md#instance-post-processing-tuning). Starting points for large vs small objects: [Advice: large vs small objects](./index.md#advice-large-vs-small-objects). The table below just lists which controls each strategy shows and their APOC defaults.
@@ -103,8 +128,16 @@ The `0.3` and `0.5` entries in **Tune Features** are filter scales in pixels. Th
 ### 4 · Train + Preview
 
 - **▶ Train <Cell type> classifier** (the label follows the active tab) / **▶▶ Train ALL classifiers** fit the classifier(s) in the background. Labels are saved first. Tabs without any painted label are skipped. After training, the classifier is run on all loaded training frames and the result is shown in the viewer; a **Classifier Statistics** window opens for each trained cell type.
-- **Run instance segmentation** (per cell-type tab, enabled once training data is loaded) re-applies the tab's post-processing to the classifier output on all loaded training frames, so you can iterate on EDT / Mask & Seed thresholds, Opening and Min size without retraining. With the probability strategy the stored probability map is reused (fast); with Mask + EDT the classifier is re-run first.
+  - Training computes image features only on the training frames you painted on. The log shows how many, e.g. *Features on 2 of 30 example timepoint(s) (those with labels)*.
+  - When cell types share a channel and a feature (e.g. T cells on channels 1 + 2 and organoids on channels 2 + 3, both with DoG σ 5), that feature is computed once and used by both classifiers, in training, in the preview and in the batch run. The log shows how many feature images were reused.
+- **No changes since last training.** If a classifier's labels, training images, channels, features and forest settings are all unchanged since it was last trained, a dialog lists it before training starts:
+  - **Retrain anyway** trains it again.
+  - **Skip unchanged** (**Only refresh preview** when training one cell type) keeps the saved classifier and only refreshes its preview with the current post-processing settings. Changed cell types are still trained.
+  - **Cancel** trains nothing; your labels are still saved.
+- **Rerun instance segmentation** (enabled once training data is loaded) re-applies the post-processing of the active cell-type tab (in shared-classifier mode: the visible tab under **Instance segmentation per cell type**) to the classifier output on all loaded training frames, so you can iterate on EDT / Mask & Seed thresholds, Opening and Min size without retraining. With the probability strategy the stored probability map is reused (fast); with Mask + EDT the classifier is re-run first.
 - **Save User Labels** saves all label layers (see [Labeling tips](./index.md#labeling-foreground-and-background)).
+
+These buttons sit in the **Training** panel pinned at the bottom of the page, so they stay in view while you scroll the settings (see [Training and Apply panels](./index.md#training-and-apply-panels)). The panel is shown once training data is loaded. From top to bottom: **Save User Labels**, **▶ Train <Cell type> classifier**, **▶▶ Train ALL classifiers** and **Rerun instance segmentation**, then a status line with the progress of a save and the result of the last training run or preview. Folded, the panel keeps **Save User Labels**, **▶▶ Train ALL classifiers** and the status line.
 
 Preview layers in the viewer:
 
@@ -122,11 +155,13 @@ Every training run also stores the labelled pixels in a training bundle (`PixelC
 3. If cell-type names differ, a **Cell Type Mapping** dialog lets you map each imported type to a local one, or **(skip)** it. If the pixel sizes differ by more than 10 %, a **Pixel Size Mismatch** warning asks whether to proceed (feature scales are in pixels, so the same sigma covers a different physical size).
 4. A summary dialog lists the imported pixels per cell type (**Total px**, **Fg / Bg**); untick a row to exclude it, then click **Proceed with Import**.
 
+A bundle made with one shared classifier can only be imported in shared mode, and a bundle made with one classifier per cell type only in that mode; switch the **Classifier** choice first if needed. Imported shared labels are matched to your cell types by name, so a different cell-type order in the source experiment is fine.
+
 After import, the **📦 Imported Training Data** panel shows the source and pixel counts, and each mapped tab's features and sigmas are **locked** to those of the imported classifier. Paint at least a few labels for each cell type you want to train — the imported pixels are added to your new labels when you click **▶ Train …**, and the combined set is saved so this experiment can itself be exported later. **Clear Import** removes the imported data and unlocks the feature controls.
 
 ## Tuning the parameters
 
-Use the per-cell-type **Run instance segmentation** button between every post-processing change, and retrain after classifier changes. Two groups of parameters matter: the **classifier** (features + random forest) and the **post-processing** (the watershed parameters of the chosen strategy).
+Use **Rerun instance segmentation** between every post-processing change, and retrain after classifier changes. Two groups of parameters matter: the **classifier** (features + random forest) and the **post-processing** (the watershed parameters of the chosen strategy).
 
 **Classifier — Preset and the Tune Features grid**
 
@@ -217,9 +252,17 @@ Start with the proposed preset and, when object scale is uncertain, a broader ca
 
 ### 6 · Batch segmentation
 
-Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch segmentation controls](./index.md#batch-segmentation-controls). The run/queue buttons here are **▶ Run APOC Batch Segmentation** and **+🛒**. The batch uses each tab's strategy, channels and post-processing parameters, and refuses to start if a classifier was trained with an incompatible feature set (retrain the listed cell types). With **Advanced (per cell type)**, queuing requires a trained classifier for every cell type.
+The **Apply** panel at the bottom of the page is always visible and starts folded; click its title to open it. It holds the batch controls — see [Batch segmentation controls](./index.md#batch-segmentation-controls). From top to bottom it contains:
 
-**Segmenting a single cell type.** Below the train buttons, **▶ Run <Cell type> Segmentation** (the label follows the active tab) runs the full batch — all samples — for the **active tab only**. It has its own **Process all timepoints** checkbox (ON) with **From t:** / **to t:** fields (`0`–`0`) when unchecked, and asks about existing results for that cell type.
+- **Process ALL timepoints** (ON) with **Workers:** on the same line; unticked, **From t:** / **to t:** fields (`0`–`100`) set the range.
+- **All cell types**: **▶ Run APOC Batch Segmentation** (green) and **+🛒**. The batch uses each tab's strategy, channels and post-processing parameters, and refuses to start if a classifier was trained with an incompatible feature set (retrain the listed cell types). With **Advanced (per cell type)**, queuing requires a trained classifier for every cell type.
+- **Current cell type**: **▶ Run <Cell type> Segmentation** (the label follows the active tab). It is shown once metadata is loaded and the cell-type tabs exist.
+
+Folded, the panel shows only **▶ Run APOC Batch Segmentation** and **+🛒**, with the timepoints and workers in its title line.
+
+**Live preview.** With **Show live preview** ticked (default, below the timepoint range; the title line then ends *· preview*) the viewer shows each finished timepoint while the run goes, with a **Follow latest** checkbox under the run button; the run button that started the run turns into **⏹  Stop after this timepoint**. Finished timepoints are kept; run again with **Skip & Resume** to continue. Details: [Live preview and Stop](./index.md#live-preview-and-stop). Before the run replaces segments behind an edited tracked zarr you get the [manual-edit warning](./index.md#manual-edit-warning).
+
+**Segmenting a single cell type.** **▶ Run <Cell type> Segmentation** runs the full batch — all samples — for the **active tab only**. It uses the same timepoint range and **Workers:** setting as **▶ Run APOC Batch Segmentation**, and asks about existing results for that cell type. In shared mode it follows the classifier tabs: on the **Shared classifier** tab it reads **▶ Run All Cell Types Segmentation** and segments every cell type; the **Instance segmentation per cell type** tabs do not change it.
 
 - Only that cell type's classifier is used, and only its `…_segments.zarr` / `…_mask.zarr` are written. Other cell types' outputs are not touched.
 - The **Dead** tab runs only the death mask; a cell-type tab never recomputes the death mask.
@@ -233,7 +276,7 @@ Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch 
 | Per-cell-type instance labels | `<output_dir>/images/<sample>/<sample>_<cell_type>_segments.zarr` |
 | Per-cell-type foreground mask | `<output_dir>/images/<sample>/<sample>_<cell_type>_mask.zarr` |
 | Death mask (dead channel only) | `<output_dir>/images/<sample>/<sample>_mask_dead.zarr` |
-| Trained APOC classifiers | `<output_dir>/images/PixelClassification/PixelClassifier_<CellType>.cl` (one per cell type; `PixelClassifier_Death.cl` for the dead channel) |
+| Trained APOC classifiers | `<output_dir>/images/PixelClassification/PixelClassifier_<CellType>.cl` (one per cell type; `PixelClassifier_Death.cl` for the dead channel). Each file also stores its strategy and post-processing settings (saved at training and when you run the instance preview). |
 | Training bundle (for Import / Export) | `<output_dir>/images/PixelClassification/PixelClassifier_TrainingData.zip` |
 | Saved labels and previews | `<output_dir>/images/PixelClassification/` |
 
@@ -246,6 +289,8 @@ Standard batch controls in the **🚀 Batch Segmentation** group — see [Batch 
 - **Workers do not speed up APOC.** APOC inference is GPU-bound and runs sample by sample, so **Workers:** has no effect here. How long each timepoint takes depends mostly on your GPU, the volume size and the number of checked channels and features, so time a short timepoint range on your own data before queuing a full batch. The setting is shared: changing it also changes it for Zarr conversion and the Pixel Classifier (see [Workers](../../plugin_essentials/running_steps.md#workers)).
 - **Several cell types (large and small)?** See [Advice: large vs small objects](./index.md#advice-large-vs-small-objects) on the overview; use **Advanced (per cell type)** when each type needs a different strategy, and **⛓ Apply same settings to all organoids** when several organoid types should share one setup.
 - **Reuse labels across experiments** with the same imaging setup via **Export Training Bundle…** / **Import Training Data** (section 5) instead of repainting from scratch.
+- **Settings travel with the classifier file.** A `.cl` file copied into another project brings its strategy and post-processing settings along; they fill in only what that project has not set itself. Settings you choose in the plugin always win, and saving them into the file does not make finished segmentations count as out of date.
+- **Sharing a channel between cell types is cheaper.** Features that several cell types compute on the same channel are computed once per timepoint, and the cell types (and the dead-cell classifier) run in the order that keeps the fewest shared features in GPU memory at once. With many channels and features on large volumes this can still need more GPU memory than one cell type alone; if the GPU runs out, the affected timepoints automatically fall back to computing features per cell type (slower, same result) and a warning is logged.
 
 ## See also
 

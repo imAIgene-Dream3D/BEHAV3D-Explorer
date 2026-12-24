@@ -1,7 +1,7 @@
 """Run state machine of the processing queue (no Qt)."""
 
 from behav3d.core.queue_engine import QueueEngine
-from behav3d.core.queue_model import ItemStatus, QueueItem, step_io
+from behav3d.core.queue_model import ItemStatus, QueueItem, missing_inputs, step_io
 
 
 def item(step_id, cts=("tcell",), params=None):
@@ -189,3 +189,112 @@ def test_additions_after_stop_wait_for_run_to_be_pressed():
     h.engine.complete(first.id)
     assert h.engine.running is False
     assert h.engine.get(added.id).status is ItemStatus.PENDING
+
+
+# ── STOPPED: the user stopped a step part-way (R-14, D10) ──────────────────────
+
+
+def test_stopping_a_step_stops_the_whole_queue_and_leaves_its_dependents_waiting():
+    h = Harness()
+    seg = h.engine.add(item("cellpose_segment"))
+    track = h.engine.add(item("track"))
+    other = h.engine.add(item("cellpose_segment", cts=("bcell",)))
+    h.engine.start()
+    h.engine.stop_item(seg.id, "Stopped at s1 (3 of 20 timepoints)")
+    assert seg.status is ItemStatus.STOPPED
+    assert seg.message == "Stopped at s1 (3 of 20 timepoints)"
+    assert track.status is ItemStatus.PENDING  # not SKIPPED as after a failure
+    assert other.status is ItemStatus.PENDING  # the queue stops, it does not move on
+    assert [i.id for i in h.launched] == [seg.id]
+    assert (h.engine.running, h.engine.stop_requested, h.engine.current) == (False, False, None)
+    assert h.finished == 1
+
+
+def test_next_start_requeues_the_stopped_step_before_its_dependents():
+    h = Harness()
+    seg = h.engine.add(item("cellpose_segment"))
+    track = h.engine.add(item("track"))
+    h.engine.start()
+    h.engine.stop_item(seg.id, "stopped")
+    h.engine.start()
+    assert [i.id for i in h.launched] == [seg.id, seg.id]
+    assert (seg.status, seg.message) == (ItemStatus.RUNNING, "")
+    h.engine.complete(seg.id)
+    assert h.launched[-1].id == track.id
+    h.engine.complete(track.id)
+    assert h.statuses() == [ItemStatus.DONE, ItemStatus.DONE]
+
+
+def test_reset_failed_requeues_stopped_steps_only_while_idle():
+    h = Harness()
+    seg = h.engine.add(item("cellpose_segment"))
+    h.engine.start()
+    h.engine.stop_item(seg.id, "stopped")
+    h.engine.reset_failed()
+    assert (seg.status, seg.message) == (ItemStatus.PENDING, "")
+
+    h2 = Harness()
+    a = h2.engine.add(item("cellpose_segment"))
+    b = h2.engine.add(item("cellpose_segment", cts=("bcell",)))
+    h2.engine.start()
+    b.status = ItemStatus.STOPPED  # left over from an earlier run
+    h2.engine.reset_failed()  # running: nothing changes
+    assert (a.status, b.status) == (ItemStatus.RUNNING, ItemStatus.STOPPED)
+
+
+def test_clear_finished_keeps_stopped_steps():
+    h = Harness()
+    done = h.engine.add(item("cellpose_segment", cts=("bcell",)))
+    seg = h.engine.add(item("cellpose_segment"))
+    track = h.engine.add(item("track"))
+    h.engine.start()
+    h.engine.complete(done.id)
+    h.engine.stop_item(seg.id, "stopped")
+    h.engine.clear_finished()
+    assert h.engine.items == [seg, track]
+
+
+def test_late_stop_report_is_ignored():
+    h = Harness()
+    first = h.engine.add(item("cellpose_segment"))
+    second = h.engine.add(item("track"))
+    h.engine.start()
+    h.engine.complete(first.id)
+    h.engine.stop_item(first.id, "late")
+    assert first.status is ItemStatus.DONE
+    assert second.status is ItemStatus.RUNNING
+    assert h.engine.running is True
+
+
+def test_stopping_an_adopted_job_stops_the_queue_and_leaves_waiting_steps():
+    h = Harness()
+    manual = h.engine.adopt(item("cellpose_segment"))
+    waiting = h.engine.add(item("track"))
+    h.engine.stop_item(manual.id, "stopped")
+    assert manual.status is ItemStatus.STOPPED
+    assert waiting.status is ItemStatus.PENDING
+    assert h.engine.running is False
+    assert h.launched == []
+    assert h.finished == 1
+
+
+def test_stop_reported_while_held_finishes_when_the_hold_ends():
+    h = Harness()
+    seg = h.engine.add(item("cellpose_segment"))
+    h.engine.add(item("cellpose_segment", cts=("bcell",)))
+    h.engine.start()
+    with h.engine.hold():
+        h.engine.stop_item(seg.id, "stopped")
+        assert h.finished == 0
+    assert h.engine.running is False
+    assert h.finished == 1
+    assert len(h.launched) == 1
+
+
+def test_a_stopped_step_does_not_count_as_providing_its_outputs():
+    seg = item("cellpose_segment")
+    seg.status = ItemStatus.STOPPED
+    track = item("track")
+    assert missing_inputs([seg], track, exists=lambda a: False) == (track.io.requires[0][0],)
+    seg.status = ItemStatus.PENDING
+    assert missing_inputs([seg], track, exists=lambda a: False) == ()

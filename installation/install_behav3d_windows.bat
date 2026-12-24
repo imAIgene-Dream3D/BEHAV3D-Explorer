@@ -9,7 +9,9 @@ REM Options (pass as arguments):
 REM   -n NAME        Set custom environment name (default: behav3d)
 REM   --cpu-only     Force CPU-only installation
 REM   --reinstall    Remove and reinstall if environment exists
-REM   --keep-existing  Keep existing environment, only update PyTorch/Cellpose
+REM   --update       Update existing environment: only what is missing/outdated
+REM   --dry-run      Show what --update would change; change nothing
+REM   --keep-existing  Keep existing environment, re-run PyTorch/Cellpose/ConvPaint steps
 REM   --check        Only check system information
 REM
 REM Examples:

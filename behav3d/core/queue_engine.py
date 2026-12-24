@@ -2,8 +2,8 @@
 
 Rows are identified by a stable id, so steps can be added, inserted or removed
 while one is running.  ``launch(item)`` starts a step and returns at once; the
-owner reports the outcome with :meth:`QueueEngine.complete` or
-:meth:`QueueEngine.fail`.
+owner reports the outcome with :meth:`QueueEngine.complete`,
+:meth:`QueueEngine.fail` or :meth:`QueueEngine.stop_item`.
 """
 
 from __future__ import annotations
@@ -79,24 +79,26 @@ class QueueEngine:
             self._changed()
 
     def clear_finished(self) -> None:
-        keep = (ItemStatus.PENDING, ItemStatus.RUNNING)
+        # A stopped step is not finished: it runs again on the next start.
+        keep = (ItemStatus.PENDING, ItemStatus.RUNNING, ItemStatus.STOPPED)
         self.items = [i for i in self.items if i.status in keep]
         self._changed()
 
     # ── running ───────────────────────────────────────────────────────────
 
     def reset_failed(self) -> None:
-        """Put failed and skipped steps back in line (only while idle)."""
+        """Put failed, skipped and stopped steps back in line (only while idle)."""
         if self.running:
             return
-        retry = [i for i in self.items if i.status in (ItemStatus.FAILED, ItemStatus.SKIPPED)]
+        again = (ItemStatus.FAILED, ItemStatus.SKIPPED, ItemStatus.STOPPED)
+        retry = [i for i in self.items if i.status in again]
         for item in retry:
             item.status, item.message = ItemStatus.PENDING, ""
         if retry:
             self._changed()
 
     def start(self) -> None:
-        """Run every waiting step; failed and skipped ones are tried again."""
+        """Run every waiting step; failed, skipped and stopped ones are tried again."""
         if self.running:
             return
         self.reset_failed()
@@ -165,6 +167,14 @@ class QueueEngine:
     def fail(self, item_id: int, error: str) -> None:
         self._settle(item_id, ItemStatus.FAILED, str(error))
 
+    def stop_item(self, item_id: int, message: str) -> None:
+        """The user stopped the current step part-way: stop the whole queue.
+
+        The step becomes STOPPED and the steps that depend on it stay waiting,
+        so the next start re-queues it and carries on from there.
+        """
+        self._settle(item_id, ItemStatus.STOPPED, str(message))
+
     def _settle(self, item_id: int, status: ItemStatus, message: str) -> None:
         if item_id != self._current:
             return  # late or repeated callback
@@ -172,7 +182,9 @@ class QueueEngine:
         item = self.get(item_id)
         item.status, item.message = status, message
         item.elapsed = time.time() - self._started_at
-        if status is not ItemStatus.DONE:
+        if status is ItemStatus.STOPPED:
+            self.stop_requested = True  # _advance then finishes the run
+        elif status is not ItemStatus.DONE:
             for dependent in consumers_of(self.items, item):
                 dependent.status = ItemStatus.SKIPPED
                 dependent.message = "A step it depends on did not finish."

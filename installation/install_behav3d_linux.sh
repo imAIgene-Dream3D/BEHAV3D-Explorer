@@ -9,7 +9,9 @@
 #   ./install_behav3d.sh -n myenv           # Install with custom environment name
 #   ./install_behav3d.sh --cpu-only         # Force CPU-only
 #   ./install_behav3d.sh --reinstall        # Remove and reinstall if exists
-#   ./install_behav3d.sh --keep-existing    # Keep existing, update PyTorch/Cellpose
+#   ./install_behav3d.sh --update           # Update existing env: only what is missing/outdated
+#   ./install_behav3d.sh --dry-run          # Show what --update would change; change nothing
+#   ./install_behav3d.sh --keep-existing    # Keep existing, re-run PyTorch/Cellpose/ConvPaint steps
 #   ./install_behav3d.sh --check            # Check system info only
 #
 # Examples:

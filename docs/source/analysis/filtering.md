@@ -62,7 +62,7 @@ Every filter has its own checkbox; when a filter is unchecked, its settings are 
 | **Filter dead cells at first timepoint** | off — *only shown when the metadata declares a dead channel* |
 | **Unit for time-based filters:** | `frames` |
 
-Filters are applied in this order, each one seeing only what the previous ones left: **timepoint range → max timepoints → min size → min length → max length → dead at first timepoint**.
+Filters are applied in this order, each one seeing only what the previous ones left: **timepoint range → max timepoints → min size → min length → max length → dead at first timepoint**. When **Split long tracks into chunks** is on, the min length is applied once more, to the last piece of each split track.
 
 ### Restrict to a timepoint range
 
@@ -120,10 +120,10 @@ Drops whole tracks that span fewer than **Min length** timepoints (measured afte
 
 For each track longer than **Max length**:
 
-- **Split long tracks into chunks** on: the track is cut into **consecutive full-length chunks**. The first chunk keeps the original `TrackID`; each following full chunk becomes a **new** track with a new `TrackID` (and its `relative_time` restarts at 1); a final remainder shorter than **Max length** is discarded. E.g. a 100-timepoint track at max length 30 yields three 30-timepoint tracks. The `original_TrackID` column keeps the real track number, so backprojection can still find the cell.
+- **Split long tracks into chunks** on: the track is cut into **consecutive pieces of Max length**. The first piece keeps the original `TrackID`; each following piece becomes a **new** track with a new `TrackID` (and its `relative_time` restarts at 1). The last, shorter piece is kept as its own track if it meets **Min length** (always, when **Filter tracks shorter than minimal length** is off); otherwise it is removed. E.g. a 100-timepoint track at max length 30 yields 30 + 30 + 30 + 10 timepoints when **Min length** is 10 or less, and three 30-timepoint tracks with a higher minimum. Tracks no longer than **Max length** are not changed. The `original_TrackID` column keeps the real track number, so backprojection can still find the cell.
 - **Split long tracks into chunks** off: the track is simply **cropped** to its first **Max length** timepoints.
 
-Use it for track-level analyses that need equal-length inputs; [State Trajectory](single_cell/track_classification.md) offers an equivalent option, so this can be done here or there.
+Use it for track-level analyses that need tracks of limited length. For pieces of exactly **Max length**, set **Min length** to the same value: shorter tracks and shorter last pieces are then removed. [State Trajectory](single_cell/track_classification.md) offers a similar option, so this can be done here or there.
 
 ### Filter by minimum size at the first timepoint
 
@@ -135,7 +135,7 @@ Drops whole tracks whose cell is smaller than **Min size** at its first timepoin
 
 > ☐ **Filter dead cells at first timepoint**
 
-Drops every track that is already `dead` at its first timepoint — useful to study **dying** rather than **already-dead** cells. Only shown when the metadata declares a dead channel, and needs the `dead` column from Feature Extraction (a **Dead mask % threshold** above 0).
+Drops every track that is already `dead` at its first timepoint — useful to study **dying** rather than **already-dead** cells. With **Split long tracks into chunks** on, each piece counts as its own track: pieces that start after the cell has died are removed. Only shown when the metadata declares a dead channel, and needs the `dead` column from Feature Extraction (a **Dead mask % threshold** above 0).
 
 ### Unit for time-based filters
 
@@ -214,7 +214,7 @@ Always written, one folder per cell type:
 ## Tips & best practices
 
 - **Look at `BEHAV3D_filter_counts.pdf` after every run.** The per-stage bar chart is the fastest way to spot a filter that removes far too many or far too few tracks.
-- **Mind the default max-length split.** It is on by default and turns every track longer than 30 timepoints into 30-timepoint pieces. Untick **Trim tracks to maximum length** if you want to keep full-length tracks.
+- **Mind the default max-length split.** It is on by default and cuts every track longer than 30 timepoints into 30-timepoint pieces, plus a shorter last piece when it meets **Min length**. Untick **Trim tracks to maximum length** if you want to keep full-length tracks.
 - **Minimum track length is usually the most impactful filter** for behavioural analyses; check the length histograms before choosing it.
 - **Re-run Filtering whenever its inputs change** (Feature Extraction, **🔄  Re-run death**, Active Killing); downstream analyses otherwise keep reading the old filtered table.
 
@@ -224,7 +224,7 @@ Always written, one folder per cell type:
 - **Organoids** are usually tracked accurately and rarely need filtering — at most a small minimum length to drop fragments, or a large one (close to the experiment duration) to keep only organoids followed from start to end.
 - **T cells / immune cells:** drop tracks shorter than roughly **10–30 timepoints**; these short fragments are typically junk.
 - **Keep the minimum permissive for Behavioral State.** A strict minimum length mostly removes the cells that are hardest to follow continuously (fast-moving, or only briefly in contact) and keeps the easy ones (often static or dead), which shifts per-timepoint state proportions. Drop only fragments here; when an analysis needs fixed-length windows, let [State Trajectory](single_cell/track_classification.md#track-clustering-controls) cut them with **Divide long tracks**.
-- **Often tracks are not trimmed to max length at filtering already.** At some analysis steps you can choose to also trim the tracks, so you can use full length tracks for other analysis steps where full tracks are needed
+- **Often tracks are not cut to a maximum length at filtering already.** Some analysis steps can cut them later, so other analysis steps can still use the full-length tracks.
 - **Trim full time series** is the right tool when the dead dye bleaches or the signal degrades late in the movie.
 ```
 

@@ -51,21 +51,45 @@ class PlanItem:
         return (self.sample, self.cell_type)
 
 
+def _plan_key(key) -> Tuple[str, str]:
+    """``(sample, cell_type)`` as strings, from a 2-tuple or a :class:`PlanItem`."""
+    if isinstance(key, PlanItem):
+        return key.key
+    sample, cell_type = key
+    return (str(sample), str(cell_type))
+
+
 class RunPlan:
     """Immutable mapping ``(sample, cell_type) -> Action``.
 
     An item the plan does not know about gets :attr:`Action.RUN`, so a plan can
     never silently drop work it was not told about.
+
+    ``excluded`` holds explicit user exclusions ("Skip edited samples" in the
+    manual-edit warning): those keys are always :attr:`Action.SKIP`, whatever the
+    item's status and even for keys the plan has no item for.  They are carried
+    through :meth:`for_cell_type`, :meth:`excluding`, :func:`cascade_plans` and
+    :func:`merge_plan_for_multicolor`, and nothing turns them back into work.
     """
 
-    def __init__(self, items: Iterable[PlanItem], actions: Mapping[Tuple[str, str], Action]):
+    def __init__(
+        self,
+        items: Iterable[PlanItem],
+        actions: Mapping[Tuple[str, str], Action],
+        excluded: Iterable[Tuple[str, str]] = (),
+    ):
         self.items: Tuple[PlanItem, ...] = tuple(items)
+        self._excluded = frozenset(_plan_key(k) for k in excluded)
         status = {it.key: it.status for it in self.items}
         resolved: Dict[Tuple[str, str], Action] = {}
         for it in self.items:
+            if it.key in self._excluded:
+                resolved[it.key] = Action.SKIP
+                continue
             act = Action(actions.get(it.key, Action.RUN))
             # Invariant: only COMPLETE items may be skipped, so after any run
-            # everything is complete and later steps never see holes.
+            # everything is complete and later steps never see holes.  An
+            # explicit user exclusion (above) is the one exception.
             if act is Action.SKIP and status[it.key] is not Status.COMPLETE:
                 act = Action.RUN
             resolved[it.key] = act
@@ -92,13 +116,36 @@ class RunPlan:
     def custom(cls, items: Iterable[PlanItem], choices: Mapping[Tuple[str, str], Action]) -> "RunPlan":
         return cls(list(items), choices)
 
+    def excluding(self, keys: Iterable[Tuple[str, str]]) -> "RunPlan":
+        """A copy of this plan with ``keys`` excluded by the user (always Skip)."""
+        extra = {_plan_key(k) for k in keys}
+        return RunPlan(self.items, self._actions, excluded=self._excluded | extra)
+
     # -- queries -----------------------------------------------------------
+    @property
+    def excluded(self) -> frozenset:
+        """Keys the user excluded explicitly (see :meth:`excluding`)."""
+        return self._excluded
+
+    def is_excluded(self, key, cell_type: Optional[str] = None) -> bool:
+        """True for an explicit user exclusion.
+
+        Takes a ``(sample, cell_type)`` key, or ``sample, cell_type`` as two arguments.
+        """
+        if cell_type is not None:
+            key = (key, cell_type)
+        return _plan_key(key) in self._excluded
+
     def action(self, sample: str, cell_type: str) -> Action:
-        return self._actions.get((str(sample), str(cell_type)), Action.RUN)
+        key = (str(sample), str(cell_type))
+        if key in self._excluded:
+            return Action.SKIP
+        return self._actions.get(key, Action.RUN)
 
     def for_cell_type(self, cell_type: str) -> "RunPlan":
         keep = [it for it in self.items if it.cell_type == cell_type]
-        return RunPlan(keep, {it.key: self._actions[it.key] for it in keep})
+        excluded = {k for k in self._excluded if k[1] == str(cell_type)}
+        return RunPlan(keep, {it.key: self._actions[it.key] for it in keep}, excluded=excluded)
 
     def any_work(self) -> bool:
         return any(a is not Action.SKIP for a in self._actions.values()) or not self._actions
@@ -113,7 +160,7 @@ class RunPlan:
         c = self.counts()
         return (
             f"RunPlan(skip={c[Action.SKIP]}, run={c[Action.RUN]}, "
-            f"overwrite={c[Action.OVERWRITE]})"
+            f"overwrite={c[Action.OVERWRITE]}, excluded={len(self._excluded)})"
         )
 
 
@@ -321,18 +368,22 @@ def merge_plan_for_multicolor(
 
     The merged output is built from the channel outputs, so it must be rebuilt
     for any sample where a channel is (re)tracked, even if the merged output is
-    otherwise complete and marked Skip.
+    otherwise complete and marked Skip.  An explicit user exclusion of the merged
+    item is the exception: it stays Skip while a channel runs.  Exclusions are
+    carried over to the returned plan.
     """
     items = [it for it in plan.items if it.cell_type == merged_name]
     choices = {}
     for it in items:
         act = plan.action(it.sample, merged_name)
-        if act is Action.SKIP and any(
-            plan.action(it.sample, ch) is not Action.SKIP for ch in channels
+        if (
+            act is Action.SKIP
+            and not plan.is_excluded(it.key)
+            and any(plan.action(it.sample, ch) is not Action.SKIP for ch in channels)
         ):
             act = Action.RUN
         choices[it.key] = act
-    return RunPlan(items, choices)
+    return RunPlan(items, choices, excluded=plan.excluded)
 
 
 # Pseudo-sample for steps whose output is one file per cell type.
@@ -469,7 +520,8 @@ def cascade_plans(ordered_plans: Sequence[RunPlan], members: Optional[Mapping[st
     all-organoids key to the organoid types, ``<base>_merged`` to its channels), so
     a change to a member also invalidates the group and vice versa.  Filtering
     items (keyed by :data:`ALL_SAMPLES`) go stale when any sample of that cell
-    type changed.
+    type changed.  An item the user excluded explicitly (:meth:`RunPlan.excluding`)
+    is never forced to re-run, and every plan keeps its exclusions.
 
     Returns ``(plans, notes)`` where ``notes`` describe each forced re-run.
     """
@@ -491,12 +543,16 @@ def cascade_plans(ordered_plans: Sequence[RunPlan], members: Optional[Mapping[st
         actions = {}
         for it in plan.items:
             act = plan.action(it.sample, it.cell_type)
-            if act is Action.SKIP and stale(it.sample, it.cell_type):
+            if (
+                act is Action.SKIP
+                and not plan.is_excluded(it.key)
+                and stale(it.sample, it.cell_type)
+            ):
                 act = Action.OVERWRITE
                 label = f"{it.step + ': ' if it.step else ''}{it.sample} / {_label(it.cell_type)}"
                 notes.append(f"{label} will be re-run because an earlier step changes its input")
             actions[it.key] = act
-        new_plan = RunPlan(plan.items, actions)
+        new_plan = RunPlan(plan.items, actions, excluded=plan.excluded)
         out_plans.append(new_plan)
         for it in new_plan.items:
             if new_plan.action(it.sample, it.cell_type) is Action.SKIP:

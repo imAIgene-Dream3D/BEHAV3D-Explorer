@@ -28,7 +28,8 @@ Full decision tree: [How to pick a method](./index.md#how-to-pick-a-method).
 | Good on trained timepoints, poor elsewhere | Raise **Examples/sample**, generate new training data, retrain. If it still fits the painted pixels much better than the rest, the model may be overfitting: **lower Max depth** (e.g. 2–3) and retrain |
 | Mask fragmented / speckled | Switch **Preset:** to `large_preset`, or add larger σ in **Tune Features** |
 | Training/preview slow, GPU low on memory | Switch to `small_preset`/`medium_preset`, uncheck unneeded channels in **Image Channel Inputs** |
-| No GPU listed / GPU unstable | Tick **Force CPU-only processing** (needs an OpenCL CPU runtime), or use the Pixel Classifier |
+| **No GPU detected** | Update the GPU driver and restart. Without a GPU, APOC switches to **Force CPU-only processing** by itself (needs an OpenCL CPU runtime); the Pixel Classifier is an alternative |
+| GPU unstable | Tick **Force CPU-only processing** (needs an OpenCL CPU runtime), or use the Pixel Classifier |
 
 ```{tip}
 Filter rows: **Gauss** = smoothed intensity (large/soft objects), **DoG** and **LoG** = spot/line responses of about σ size (nuclei, cores, thin processes), **SoG** = edge strength in any direction (cell borders, membranes). σ scales roughly with **half the pixel-diameter** of the structure you want that filter to describe. Full table: [APOC — Tuning the parameters](apoc.md#tuning-the-parameters).
@@ -150,6 +151,17 @@ Zero-shot — no model to load or train. Tuning means the two thresholds, do_3D 
 
 ---
 
+## Live preview
+
+| Symptom | Fix |
+|---|---|
+| Label ends *· no preview (see log)* | The run went on without a live preview. Read the log line: *no live preview: unsaved work* means a labeling session or Segment editor edit appeared after you clicked Run. Save or close it and run again with **Skip & Resume**. |
+| Preview does not start when run from the queue | A queue step shows a preview only if the viewer is empty or holds just an earlier preview (*no live preview: viewer in use*). Clear the viewer before the queue reaches the step. |
+| Viewer stays on an old sample | **Follow latest** is unticked (you moved the slider). Tick it again. |
+| Run stopped or failed part-way | Finished timepoints are kept. Run again and choose **Skip & Resume**. |
+
+---
+
 (common-post-processing-problems-any-method)=
 ## Common post-processing problems (any method)
 
@@ -173,7 +185,7 @@ There's a working **range**, not just a direction — both extremes look "merged
 - **Too low**: the seed region for a touching pair is still one connected blob → no split happens, same visible result as "merged." (EDT threshold up to 1 px, or Seed threshold at or below Mask threshold, never splits.)
 - **Too high**: the smaller cell's core, and eventually every core, falls below the threshold → fewer than two seeds are left → the object is kept *whole, unsplit* → again looks "merged," even though you raised the threshold.
 
-So raising EDT/Seed threshold and seeing no change doesn't necessarily mean you're going the wrong direction — you may have overshot past the object's own range. **Step through values with Run instance segmentation (Test Segmentation Parameters in Pixel Classifier) and watch the `<Cell type> Segments` layer** (for the probability strategies, the `Probability Map (<Cell type>)` layer shows where the cores are): merged (one seed) → split (two or more) → merged again (fewer than two) is the expected shape of the curve, and the sweet spot is the middle range, not one edge. In APOC and ConvPaint, an EDT threshold above about half the number of Z slices an object spans leaves it no seed (see [How the distance is measured](./index.md#instance-post-processing-parameters)).
+So raising EDT/Seed threshold and seeing no change doesn't necessarily mean you're going the wrong direction — you may have overshot past the object's own range. **Step through values with Rerun instance segmentation (🔁 Re-run preview in ConvPaint, Test Segmentation Parameters in Pixel Classifier) and watch the `<Cell type> Segments` layer** (for the probability strategies, the `Probability Map (<Cell type>)` layer shows where the cores are): merged (one seed) → split (two or more) → merged again (fewer than two) is the expected shape of the curve, and the sweet spot is the middle range, not one edge. In APOC and ConvPaint, an EDT threshold above about half the number of Z slices an object spans leaves it no seed (see [How the distance is measured](./index.md#instance-post-processing-parameters)).
 
 ## Big vs small objects — starting points
 
